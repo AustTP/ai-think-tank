@@ -11,6 +11,7 @@ converged after a few sweeps.
 import os
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import sim  # noqa: E402
@@ -94,6 +95,20 @@ class DoorBandReconcile(unittest.TestCase):
         bands = sim._door_band_boxes(self.DOORS)
         self.assertIsNone(sim._in_door_band(a['x'], a['y'], bands),
                           'the relocated body no longer corks any band')
+
+    def test_relocation_retries_when_first_spot_still_corks_band(self):
+        state = _clot_state(n=1)
+        in_band = {'x': 500.0, 'y': 350.0}
+        clear = {'x': 700.0, 'y': 100.0}
+        with unittest.mock.patch.object(sim, 'pick_free_spot',
+                                        side_effect=[in_band, clear]) as pick:
+            moved = sim._reconcile_door_band_idles(state, self.DOORS, self.grid)
+        self.assertEqual(moved, 1)
+        self.assertEqual(pick.call_count, 2)
+        a = state['agents']['a0']
+        self.assertEqual((a['x'], a['y']), (clear['x'], clear['y']))
+        self.assertIsNone(sim._in_door_band(a['x'], a['y'],
+                                           sim._door_band_boxes(self.DOORS)))
 
     def test_walkers_and_task_holders_are_left_alone(self):
         state = _clot_state(n=3)

@@ -946,7 +946,24 @@ def _reconcile_door_band_idles(state, doors, grid):
         x, y = a.get('x'), a.get('y')
         if x is None or y is None or not _in_door_band(x, y, bands):
             continue
-        spot = pick_free_spot(grid, avoid_points=avoid)
+        spot = None
+        for _ in range(12):
+            candidate = pick_free_spot(grid, avoid_points=avoid)
+            if not _in_door_band(candidate['x'], candidate['y'], bands):
+                spot = candidate
+                break
+        if spot is None:
+            for dx, dy in ((0, 0), (80, 0), (-80, 0), (0, 80), (0, -80),
+                           (80, 80), (-80, -80), (160, 0), (-160, 0)):
+                candidate = {'x': SPAWN['x'] + dx, 'y': SPAWN['y'] + dy}
+                box = {'x': candidate['x'], 'y': candidate['y'],
+                       'w': AGENT_W, 'h': AGENT_H}
+                if (not _in_door_band(candidate['x'], candidate['y'], bands)
+                        and not _blocked_at(box, grid)):
+                    spot = candidate
+                    break
+        if spot is None:
+            spot = SPAWN
         a['x'], a['y'] = spot['x'], spot['y']
         a['path'] = None
         a['pathIndex'] = 0
