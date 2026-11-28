@@ -709,7 +709,9 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
         saved_report = library_tool('read_library_file', {'path': report_path})
         if (isinstance(saved_report, str)
                 and not saved_report.startswith('Not found:')
-                and len(saved_report) > len(triage_finding)):
+                and len(saved_report.strip()) > 200
+                and any(sig in saved_report.lower()
+                        for sig in _SPIKE_ISSUE_PROBLEM_SIGNALS)):
             triage_finding = saved_report
     except Exception:
         pass

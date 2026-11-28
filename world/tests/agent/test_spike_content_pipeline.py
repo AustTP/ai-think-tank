@@ -953,7 +953,8 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
     exercises the REAL existence check. This is the regression that let the
     1800-token closing synthesis clobber a full document-length report."""
 
-    def _drive_close(self, report_file_exists, report_text=None, wish_capture=None):
+    def _drive_close(self, report_file_exists, report_text=None, wish_capture=None,
+                     synthesis_text=None):
         """Drive _run_spike_content to its close. If report_file_exists, patch
         _safe_library_path to a real temp file (guard sees a report); else patch
         it to a non-existent path (guard sees none). Returns (posts, seen,
@@ -1001,8 +1002,9 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
              unittest.mock.patch.object(serve, 'record_library_read'), \
              unittest.mock.patch.object(serve, 'log_action'), \
              unittest.mock.patch.object(serve, '_google_is_configured', return_value=False), \
-             unittest.mock.patch.object(serve, '_call_openrouter_sync',
-                                        side_effect=[_completion('plan'), _completion('full report')]), \
+              unittest.mock.patch.object(serve, '_call_openrouter_sync',
+                                         side_effect=[_completion('plan'),
+                                                      _completion(synthesis_text or 'full report')]), \
              unittest.mock.patch.object(serve, '_call_agent_tool_loop', side_effect=fake_loop), \
              unittest.mock.patch.object(serve, '_http_json', side_effect=fake_http), \
               unittest.mock.patch.object(content, '_spike_file_issue_wish', side_effect=wish):
@@ -1032,6 +1034,18 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
         finding = wish_seen.get('finding') or ''
         self.assertIn('api_key_auth_failure', finding)
         self.assertNotIn('full report', finding)
+
+    def test_triage_prefers_report_even_when_synthesis_is_longer(self):
+        report = ('## Genuine problems\n\n'
+                  '### 1. Audit-to-issue routing lands nothing\n'
+                  'Evidence: no issue cards exist after five scans.\n' + ('detail ' * 30))
+        synthesis = 'hedged summary ' * 200
+        wish_seen = {}
+        self._drive_close(report_file_exists=True, report_text=report,
+                          wish_capture=wish_seen, synthesis_text=synthesis)
+        finding = wish_seen.get('finding') or ''
+        self.assertIn('Audit-to-issue routing', finding)
+        self.assertNotIn('hedged summary', finding)
 
     def test_heartbeat_bumped_throughout_run(self):
         # The grace mechanism (sim.TASK_CONTENT_GRACE_*) reads this field off
