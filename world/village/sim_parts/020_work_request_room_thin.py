@@ -1039,7 +1039,20 @@ def _apply_content_result(state, task, result, now_ms=None):
                                                 'quarantined')
                     for t in (state.get('tasks') or {}).values())
         if not duplicate:
-            queue_work(state, [qf])
+            now_ms = int(time.time() * 1000)
+            pattern = _card_pattern_suppressed(
+                state, {'title': qf.get('title'),
+                        'issueKey': qf.get('issueKey'),
+                        'reviewOf': parent_id}, now_ms)
+            loop = _repair_loop_should_stop(state, qf.get('title') or '', now_ms)
+            if pattern or loop:
+                _log_governance(state, qf.get('assignedTo') or None,
+                                'review_fix_suppressed',
+                                {'parent': parent_id,
+                                 'title': (qf.get('title') or '')[:120],
+                                 'pattern': bool(pattern), 'loop': bool(loop)})
+            else:
+                queue_work(state, [qf])
     # W3: a worker's spike can PROPOSE an issue (a Jev verdict that the spike's
     # finding names a real, actionable gap). The executor reports a WISH -- the
     # same safe indirection as queueFix/notifyPlayer: it runs off-thread against

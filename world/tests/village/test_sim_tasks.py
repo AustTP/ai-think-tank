@@ -698,6 +698,17 @@ class ContentResult(SimIsolation):
         sim._apply_content_result(state, task, result, now_ms=1)
         self.assertEqual(len(state['workQueue']), 1)
 
+    def test_apply_content_result_queue_fix_respects_loop_stop(self):
+        state = {'agents': {}, 'researchTopics': []}
+        task = {'id': 'task-1', 'assignedTo': 'ada'}
+        result = {'queueFix': {'title': 'Fix issues found in review testing of "Review: X"',
+                               'room': 'pressoffice'}}
+        with unittest.mock.patch.object(sim, '_repair_loop_should_stop',
+                                        return_value={'root': 'X'}), \
+                unittest.mock.patch('serve.log_action'):
+            sim._apply_content_result(state, task, result, now_ms=1)
+        self.assertEqual(state.get('workQueue') or [], [])
+
     def test_apply_content_result_notify_player(self):
         state = {'agents': {}, 'researchTopics': []}
         task = {'id': 'task-1', 'assignedTo': 'ada'}
