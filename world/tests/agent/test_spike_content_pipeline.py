@@ -953,7 +953,7 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
     exercises the REAL existence check. This is the regression that let the
     1800-token closing synthesis clobber a full document-length report."""
 
-    def _drive_close(self, report_file_exists):
+    def _drive_close(self, report_file_exists, report_text=None, wish_capture=None):
         """Drive _run_spike_content to its close. If report_file_exists, patch
         _safe_library_path to a real temp file (guard sees a report); else patch
         it to a non-existent path (guard sees none). Returns (posts, seen,
@@ -963,7 +963,8 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
         real_report = os.path.join(tmp, 'report.md')
         if report_file_exists:
             with open(real_report, 'w') as f:
-                f.write('# Full long report\n\n' + ('body ' * 200))
+                f.write(report_text if report_text is not None
+                        else '# Full long report\n\n' + ('body ' * 200))
         posts = []
 
         def fake_http(method, base, path, body, *a, **k):
@@ -986,6 +987,11 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
             captured['path'] = report_path
             return orig_writer(agent_id, key, report_path, task_id)
 
+        def wish(finding, *a, **k):
+            if wish_capture is not None:
+                wish_capture['finding'] = finding
+            return None
+
         self._common_mocks(tavily=True)
         seen = self._store()
         task = {'id': 'close-guard', 'title': 'Write the long report', 'budgetMs': 60000}
@@ -999,8 +1005,8 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
                                         side_effect=[_completion('plan'), _completion('full report')]), \
              unittest.mock.patch.object(serve, '_call_agent_tool_loop', side_effect=fake_loop), \
              unittest.mock.patch.object(serve, '_http_json', side_effect=fake_http), \
-             unittest.mock.patch.object(content, '_spike_file_issue_wish', return_value=None):
-            content._run_spike_content(_snapshot(), 'cora', task)
+              unittest.mock.patch.object(content, '_spike_file_issue_wish', side_effect=wish):
+             content._run_spike_content(_snapshot(), 'cora', task)
         return posts, seen, captured.get('path'), task
 
     def test_closer_skips_write_when_report_already_exists(self):
@@ -1014,6 +1020,18 @@ class SpikeReportCloseDoesNotClobber(SpikeContent):
         self.assertEqual(posts[0]['path'], report_path)
         self.assertEqual(posts[0]['source'], 'firsthand')
         self.assertIn('close-guard', seen['close-guard']['libraryPath'])
+
+    def test_triage_reads_the_saved_report_not_the_short_synthesis(self):
+        report = ('# Hourly Village Scan\n\n' + ('context ' * 250) +
+                  '\n\n## Genuine problems\n\n'
+                  '### 1. api_key_auth_failure is broken and recurring\n'
+                  '**Evidence:** CRITICAL alerts with task ids and counts.\n')
+        wish_seen = {}
+        self._drive_close(report_file_exists=True, report_text=report,
+                          wish_capture=wish_seen)
+        finding = wish_seen.get('finding') or ''
+        self.assertIn('api_key_auth_failure', finding)
+        self.assertNotIn('full report', finding)
 
     def test_heartbeat_bumped_throughout_run(self):
         # The grace mechanism (sim.TASK_CONTENT_GRACE_*) reads this field off

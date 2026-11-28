@@ -1348,11 +1348,17 @@ def finish_task(state, agent_id, grid=None):
                    authorized=True)
         # Change lane (393): a validated code deliverable (codePublished)
         # entry point is _change_lane_on_task_completed(task, agent_id) --
-        # defined in serve_parts/393_change_lane.py (shared namespace).
+        # defined in serve_parts/393_change_lane.py, not in sim's namespace.
         try:
-            _change_lane_on_task_completed(task, agent_id)
-        except Exception:  # noqa: BLE001
-            pass
+            from serve import _change_lane_on_task_completed as _lane_hook
+            _lane_hook(task, agent_id)
+        except Exception as e:  # noqa: BLE001
+            try:
+                log_action(agent_id or 'system', 'change_lane_hook_failed',
+                           {'taskId': task.get('id') if task else None,
+                            'reason': str(e)[:200]}, authorized=True)
+            except Exception:
+                pass
         # Card close reports no longer reach the player on any
         # channel -- the sprint retro is the close signal.
         # The call keeps its once-per-card idempotency flag.

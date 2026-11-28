@@ -704,9 +704,18 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     # informational, so the deterministic pre-filter + Jev verdict means no
     # wish (and no Jev spend) for the common "investigated, all fine" case.
     file_issue_wish = None
+    triage_finding = finding
+    try:
+        saved_report = library_tool('read_library_file', {'path': report_path})
+        if (isinstance(saved_report, str)
+                and not saved_report.startswith('Not found:')
+                and len(saved_report) > len(triage_finding)):
+            triage_finding = saved_report
+    except Exception:
+        pass
     try:
         with _heartbeat_keepalive(task.get('id')):
-            file_issue_wish = _spike_file_issue_wish(finding, task, name, backlog)
+            file_issue_wish = _spike_file_issue_wish(triage_finding, task, name, backlog)
     except Exception:
         file_issue_wish = None
     library_path = report_path

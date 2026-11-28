@@ -464,6 +464,50 @@ class TaskLifecycle(SimIsolation):
             sim.finish_task(state, 'ada', self._free_grid())
         self.assertEqual(state['agents']['ada']['x'], 100 + sim.AGENT_W + 8)
 
+    def test_finish_task_calls_change_lane_hook_from_serve(self):
+        state = {'agents': {
+            'ada': {'id': 'ada', 'x': 0, 'y': 0, 'task': 'task-1', 'busy': True,
+                    'inRoom': 'observatory', 'visible': True,
+                    'approvedCount': 0, 'weekApprovals': 0},
+        }, 'tasks': {'task-1': {
+            'id': 'task-1', 'title': 't', 'room': 'observatory',
+            'status': 'working', 'entryX': 100, 'entryY': 100,
+            'taskType': 'code', 'deliverable': 'code',
+            'codePublished': True, 'assignedTo': 'ada'}}}
+        task = state['tasks']['task-1']
+        with unittest.mock.patch('serve.log_action'), \
+                unittest.mock.patch.object(sim, '_revoke_task_access'), \
+                unittest.mock.patch.object(sim, '_note_completed_room'), \
+                unittest.mock.patch.object(sim, '_maybe_file_followup'), \
+                unittest.mock.patch.object(sim, '_auto_clear_dependency_blocks'), \
+                unittest.mock.patch('serve._change_lane_on_task_completed') as hook:
+            sim.finish_task(state, 'ada', self._free_grid())
+        hook.assert_called_once_with(task, 'ada')
+        self.assertEqual(task['status'], 'done')
+
+    def test_finish_task_logs_change_lane_hook_failure(self):
+        state = {'agents': {
+            'ada': {'id': 'ada', 'x': 0, 'y': 0, 'task': 'task-1', 'busy': True,
+                    'inRoom': 'observatory', 'visible': True,
+                    'approvedCount': 0, 'weekApprovals': 0},
+        }, 'tasks': {'task-1': {
+            'id': 'task-1', 'title': 't', 'room': 'observatory',
+            'status': 'working', 'entryX': 100, 'entryY': 100,
+            'taskType': 'code', 'deliverable': 'code',
+            'codePublished': True, 'assignedTo': 'ada'}}}
+        with unittest.mock.patch('serve.log_action') as log, \
+                unittest.mock.patch.object(sim, '_revoke_task_access'), \
+                unittest.mock.patch.object(sim, '_note_completed_room'), \
+                unittest.mock.patch.object(sim, '_maybe_file_followup'), \
+                unittest.mock.patch.object(sim, '_auto_clear_dependency_blocks'), \
+                unittest.mock.patch('serve._change_lane_on_task_completed',
+                                    side_effect=RuntimeError('boom')):
+            sim.finish_task(state, 'ada', self._free_grid())
+        calls = [c for c in log.call_args_list
+                 if c.args[1] == 'change_lane_hook_failed']
+        self.assertEqual(len(calls), 1)
+        self.assertIn('boom', calls[0].args[2]['reason'])
+
     def test_send_agent_off_duty_missing_agent(self):
         sim.send_agent_off_duty({'agents': {}}, 'ada', {}, self._free_grid())
 
