@@ -281,6 +281,7 @@ def _scheduled_items_pass(state, now_ms=None):
                 'deliverable': item.get('deliverable') or 'report',
                 'assignedTo': aid,
                 'directedTo': True,
+                'teamId': item.get('teamId'),
                 'sourcePaths': source_paths,
                 # Commit-tool grants ride the minted card: the item-level
                 # approvedTools (e.g. the scan's api_call authority) must

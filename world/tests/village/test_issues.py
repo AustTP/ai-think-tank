@@ -97,6 +97,12 @@ class DeliverableRoundTrip(unittest.TestCase):
                                 'deliverable': 'report'}])
         self.assertEqual(state['workQueue'][0]['deliverable'], 'report')
 
+    def test_queue_work_preserves_team_pin(self):
+        state = {'workQueue': []}
+        sim.queue_work(state, [{'title': 'Route me to dev',
+                                'teamId': 'dev'}])
+        self.assertEqual(state['workQueue'][0]['teamId'], 'dev')
+
 
 class FindingsDedup(unittest.TestCase):
     def _state(self):

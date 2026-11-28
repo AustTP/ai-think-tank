@@ -151,6 +151,20 @@ class EnginePassTests(unittest.TestCase):
         self.assertEqual(item['sourcePaths'], ['analysis/digest.md'])
         self.assertIn('library/analysis/digest.md', item['instructions'])
 
+    def test_scheduled_team_pin_survives_the_mint(self):
+        st = _state()
+        st['_villageScanSeeded'] = True
+        item = self._item(lastRunAtMs=0, owner_role='regional-vp')
+        item.update(id='sch-scan-team', cadence='hourly', taskType='report',
+                    deliverable='report', teamId='dev',
+                    instructions='Scan the failure surface.')
+        st['scheduledItems'] = [item]
+        with mock.patch.object(sim, 'queue_work', return_value=1) as qw, \
+                mock.patch.object(serve, 'write_telegram_alert_digest',
+                                  return_value=None):
+            sim._scheduled_items_pass(st, now_ms=10_000_000_000)
+        self.assertEqual(qw.call_args[0][1][0]['teamId'], 'dev')
+
     def test_no_live_owner_skips_the_period_and_logs(self):
         st = _state()
         st['agentRoster'] = [r for r in st['agentRoster']
