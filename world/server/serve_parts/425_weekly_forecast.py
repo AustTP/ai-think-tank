@@ -575,6 +575,65 @@ def _funding_price_view():
             'bandOrder': band_names}
 
 
+def _funding_score_value_view():
+    """The VALUE readout (operator, 2026-11-29): allocation by evaluation
+    score AND price together -- pts-per-dollar over each provider's whole
+    scored catalog, no pick history. The missing third lens: INVEST weights
+    what the tank uses, PRICE weights what sheets charge, VALUE weights
+    what a provider's models actually deliver per dollar.
+
+    Computation, model_provider_catalog x model_benchmark_scores only:
+    for every scored model priced > 0, value = score / price on each of
+    its benchmark rows. Per provider: the arithmetic MEAN of those values
+    is the weight basis (typical delivery, not one lucky model), the
+    single best value is shown alongside, and scoredModels counts the
+    distinct models behind it (a mean from one model is thin evidence).
+
+    Known limit, stated rather than hidden: mean pts/$ mixes benchmark
+    scales (2552 intelligence pts/$ and 538 MMMU pts/$ are not the same
+    currency). The best-value column names the benchmark driving each
+    provider's weight so the reader can judge that by hand. Weights
+    degrade, never fabricate."""
+    with _db() as conn:
+        catalog = conn.execute(
+            'SELECT provider, model_id, price_per_m FROM model_provider_catalog '
+            'WHERE price_per_m > 0').fetchall()
+        prices = {mid: float(price) for _, mid, price in catalog}
+        provider_of = {mid: provider for provider, mid, _ in catalog}
+        score_rows = conn.execute(
+            'SELECT model_id, benchmark, score FROM model_benchmark_scores '
+            'WHERE score IS NOT NULL AND score > 0').fetchall()
+    values = {}
+    for model_id, benchmark, score in score_rows:
+        price = prices.get(model_id)
+        if not price or price <= 0:
+            continue
+        provider = provider_of.get(model_id)
+        if not provider:
+            continue
+        values.setdefault(provider, []).append(
+            (float(score) / price, model_id, benchmark))
+    if not values:
+        return {'rows': [], 'scoredProviders': 0}
+    rows = []
+    for provider, entries in values.items():
+        vals = [v for v, _, _ in entries]
+        best = max(entries)
+        scored_models = len({mid for _, mid, _ in entries})
+        rows.append({
+            'provider': provider,
+            'scoredModels': scored_models,
+            'valueMean': round(sum(vals) / len(vals), 1),
+            'bestValue': ({'slug': best[1], 'benchmark': best[2],
+                           'ptsPerDollar': round(best[0], 1)} if best else None),
+        })
+    total = sum(r['valueMean'] for r in rows) or 1.0
+    for r in rows:
+        r['weight'] = round(r['valueMean'] / total, 3)
+    rows.sort(key=lambda r: -r['weight'])
+    return {'rows': rows, 'scoredProviders': len(rows)}
+
+
 def _weekly_forecast_text(now=None):
     """The digest body: spend forecast, world clock, sessions, dormant
     revenue. Pure read -- ledger, tiers, bank budget view."""
@@ -745,6 +804,28 @@ def _weekly_forecast_text(now=None):
                     f"${row['lowTourCost']:6.2f})")
     except Exception as e:
         lines.append(f'  price view unavailable: {e}')
+    lines.append('')
+
+    # --- VALUE (score per dollar over the whole scored catalog) ------------
+    lines.append('VALUE (evaluation score AND price: mean pts/$ over each '
+                 "provider's scored catalog, no picks)")
+    try:
+        vv = _funding_score_value_view()
+        rows = vv['rows']
+        if not rows:
+            lines.append('  no scored+priced models -- nothing to weigh')
+        else:
+            for row in rows:
+                best = row['bestValue']
+                best_s = (f"best {best['slug'][:28]} {best['benchmark']} "
+                          f"{best['ptsPerDollar']:.0f} pts/$"
+                          if best else 'best n/a')
+                lines.append(
+                    f"  {row['provider']:<16s} weight {row['weight']:5.1%} "
+                    f"({row['scoredModels']:3d} scored models, mean "
+                    f"{row['valueMean']:.0f} pts/$); {best_s}")
+    except Exception as e:
+        lines.append(f'  value view unavailable: {e}')
     lines.append('')
 
     # --- WORLD CLOCK ------------------------------------------------------

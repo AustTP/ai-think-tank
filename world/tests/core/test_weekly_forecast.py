@@ -506,5 +506,86 @@ class FundingPriceView(unittest.TestCase):
         self.assertIn('straitly', text)
 
 
+class FundingScoreValueView(unittest.TestCase):
+    """_funding_score_value_view: the score AND price lens -- mean pts/$
+    over each provider's scored catalog, no picks. Weight basis is the
+    catalog mean (typical delivery), the best single model is display
+    only; a zero/negative score or price row never enters the math."""
+
+    def setUp(self):
+        with serve._db() as conn:
+            conn.execute('DELETE FROM model_provider_catalog')
+            conn.execute('DELETE FROM model_benchmark_scores')
+
+    def tearDown(self):
+        with serve._db() as conn:
+            conn.execute('DELETE FROM model_provider_catalog')
+            conn.execute('DELETE FROM model_benchmark_scores')
+
+    def _model(self, provider, slug, price, score, benchmark='m'):
+        with serve._db() as conn:
+            conn.execute(
+                'INSERT INTO model_provider_catalog (provider, model_id, '
+                'name, context_length, prompt_price, completion_price, '
+                'price_per_m, image_capable, last_seen) '
+                'VALUES (?, ?, ?, 0, ?, ?, ?, 0, 1)',
+                (provider, slug, 'M', price, price, price))
+            conn.execute(
+                'INSERT INTO model_benchmark_scores (model_id, benchmark, '
+                "score, source_url, evaluator, checked_at) "
+                "VALUES (?, ?, ?, 'u', 'aa', 1)", (slug, benchmark, score))
+
+    def test_value_mean_and_weight(self):
+        self._model('a', 'a/m1', 1.0, 100.0)      # 100 pts/$
+        self._model('a', 'a/m2', 1.0, 300.0)      # 300 pts/$  -> mean 200
+        self._model('b', 'b/m1', 2.0, 100.0)      # 50 pts/$
+        view = serve._funding_score_value_view()
+        rows = {r['provider']: r for r in view['rows']}
+        self.assertEqual(rows['a']['valueMean'], 200.0)
+        self.assertEqual(rows['a']['scoredModels'], 2)
+        self.assertEqual(rows['b']['valueMean'], 50.0)
+        self.assertAlmostEqual(rows['a']['weight'],
+                               round(200 / 250, 3))
+        self.assertEqual(rows['a']['bestValue']['ptsPerDollar'], 300.0)
+
+    def test_unscored_or_free_models_do_not_enter(self):
+        self._model('a', 'a/m1', 1.0, 50.0)
+        with serve._db() as conn:
+            # scored but free (0) and priced but unscored: both excluded
+            conn.execute(
+                'INSERT INTO model_provider_catalog (provider, model_id, '
+                'name, context_length, prompt_price, completion_price, '
+                'price_per_m, image_capable, last_seen) '
+                'VALUES (?, ?, ?, 0, 0, 0, 0, 0, 1)', ('a', 'a/free', 'M'))
+            conn.execute(
+                'INSERT INTO model_provider_catalog (provider, model_id, '
+                'name, context_length, prompt_price, completion_price, '
+                'price_per_m, image_capable, last_seen) '
+                'VALUES (?, ?, ?, 0, 2, 2, 2, 0, 1)', ('a', 'a/ns', 'M'))
+            conn.execute(
+                'INSERT INTO model_benchmark_scores (model_id, benchmark, '
+                "score, source_url, evaluator, checked_at) "
+                "VALUES ('other/m', 'm', 10.0, 'u', 'aa', 1)")
+        view = serve._funding_score_value_view()
+        self.assertEqual(view['rows'][0]['scoredModels'], 1)
+
+    def test_weights_sum_to_one(self):
+        self._model('a', 'a/m', 1.0, 100.0)
+        self._model('b', 'b/m', 4.0, 50.0)
+        view = serve._funding_score_value_view()
+        self.assertEqual(
+            round(sum(r['weight'] for r in view['rows']), 6), 1.0)
+
+    def test_no_scored_models_returns_no_rows(self):
+        view = serve._funding_score_value_view()
+        self.assertEqual(view['rows'], [])
+
+    def test_digest_renders_value_section(self):
+        self._model('straitly', 's/m', 0.9, 90.0)
+        text = serve._weekly_forecast_text(_fri_evening())
+        self.assertIn('VALUE (evaluation score AND price', text)
+        self.assertIn('straitly', text)
+
+
 if __name__ == '__main__':
     unittest.main()
