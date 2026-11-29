@@ -261,10 +261,12 @@ def _funding_forecast_view(now=None):
     it. Projection basis: the mean of the up-to-3 most recent COMPLETE
     months from each provider's rollup; a provider with no complete month
     yet (newly onboarded) is projected from its month-to-date scaled to a
-    full month. Shares are of projected spend -- the honest mix of where
-    the tank's model dollars GO, not a per-account recharge split; the
-    recharge split is the top-up column (prepaid/promo credit subtracted
-    where the balance is probeable).
+    full month. Shares are the deposit split the operator asked for
+    (2026-11-29): at the start of the month, each provider's share of the
+    projected model budget is the percentage of the month's funding total to
+    add to that account (a $50 total at 50% means $25 into that account).
+    The top-up column is what the operator actually needs to DEPOSIT at
+    month end, given what is still prepaid on the account.
 
     Read-only: ledger + tier rows + benchmark scores. A read failure
     degrades the section, never the digest."""
@@ -464,7 +466,8 @@ def _weekly_forecast_text(now=None):
     lines.append('')
 
     # --- FUNDING (month-end allocation) ------------------------------------
-    lines.append('FUNDING (next-month allocation)')
+    lines.append('FUNDING (next-month allocation: % of the month\'s '
+                 'funding to add to each account)')
     try:
         view = _funding_forecast_view(now)
         if not any(r['projection'] > 0 for r in view['providers']):
@@ -474,7 +477,9 @@ def _weekly_forecast_text(now=None):
                               key=lambda r: -(r['projection'] or 0)):
                 if not (row['projection'] or row['mtd'] or row['history']):
                     continue
-                piece = (f"  {row['name']}: {row['share']:.0%} "
+                share = (f"{row['share']*100:.2f}".rstrip('0').rstrip('.')
+                         if row['share'] is not None else '?')
+                piece = (f"  {row['name']}: {share}% of funding "
                          f"(${row['projection']:.2f}/mo proj, {row['basis']}; "
                          f"mtd ${row['mtd']:.2f}")
                 if row['history']:

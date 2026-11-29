@@ -331,8 +331,9 @@ class FundingForecastView(unittest.TestCase):
             with serve._db() as conn:
                 conn.execute("DELETE FROM model_tiers")
                 conn.execute("DELETE FROM model_benchmark_scores")
-        self.assertIn('FUNDING (next-month allocation)', text)
-        self.assertIn('straitly: 100%', text)
+        self.assertIn('FUNDING (next-month allocation: % of the month\'s '
+                      'funding to add to each account)', text)
+        self.assertIn('straitly: 100% of funding', text)
         self.assertIn('value readout', text)
         self.assertIn('cheap/m', text)
 
