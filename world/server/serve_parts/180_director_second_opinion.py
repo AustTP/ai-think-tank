@@ -1484,11 +1484,71 @@ def _kingbench4_parse_scores(text):
 
 
 def _match_kingbench4_row(model_name, kb_scores):
-    """Match a catalog model against KingBench 4 display names: the shared
-    _match_aa_eval_row token/word/version logic, pointed at the {name:
-    points} dict shape the description parser emits."""
-    return _match_aa_eval_row(
-        model_name, {k: (k, v) for k, v in kb_scores.items()})
+    """Match a catalog model against KingBench 4 display names. Stricter than
+    _match_aa_eval_row, because the source is prose that names ONE specific
+    model per line and usually only the flagship of a family. Four bars: the
+    version atoms must be an exact set match ('5.4' only ever matches '5.4');
+    the vendor prefix (everything before '/') is dropped, so
+    'anthropic/claude-haiku-5.5' matches 'Haiku 5.5'; every word token of the
+    catalog id must appear in the display name, so a sibling variant the prose
+    never named (gemini-4-carbon against 'Gemini 4 Neon') inherits nothing;
+    and a catalog id with a variant word the display name lacks ('5.3-flash'
+    against 'GLM-5.3', '5.2-sol-pro' against 'GPT-6.2 Sol') is a different
+    build of the same version, also refused."""
+    import re as _re
+    name = (model_name or '').lower()
+    if '/' in name:
+        bare = name.split('/')[-1]
+    elif ': ' in name:
+        bare = name.split(': ', 1)[1]
+    else:
+        bare = name
+    bare = bare.strip()
+
+    def _word_parts(text):
+        parts = _re.split(r'[\s/:_\-]+', text.strip())
+        return [p for p in parts if p]
+
+    def _is_version_atom(p):
+        return bool(_re.fullmatch(r'\d+(?:\.\d+)*', p))
+
+    def _attempt(text, brand_optional=False):
+        versions = {v.replace('-', '.') for v in _re.findall(r'\d+(?:[.-]\d+)*', text)}
+        words = {t for t in _benchmark_name_tokens(text)
+                 if not _re.fullmatch(r'\d+(?:[.-]\d+)*', t)}
+        best = None
+        for display, value in kb_scores.items():
+            disp_versions = {v.replace('-', '.')
+                             for v in _re.findall(r'\d+(?:[.-]\d+)*', display.lower())}
+            if versions != disp_versions:
+                continue
+            if brand_optional:
+                # Ordered check: the display's word tokens must be a SUFFIX of
+                # the catalog id's word tokens, so extra catalog words may only
+                # sit BEFORE the version-anchored name (a family brand the
+                # published ranking drops: 'claude' in 'claude-haiku-5.5' vs
+                # 'Haiku 5.5'). A variant suffix the prose never wrote
+                # ('glm-5.3-flash' vs 'GLM-5.3', 'gpt-6.2-sol-pro' vs
+                # 'GPT-6.2 Sol') still refuses, because those extra words sit
+                # AFTER the name.
+                dwords = [p for p in _word_parts(display.lower()) if not _is_version_atom(p)]
+                wwords = [p for p in _word_parts(text) if not _is_version_atom(p)]
+                if not (len(wwords) >= len(dwords)
+                        and wwords[len(wwords) - len(dwords):] == dwords):
+                    continue
+            else:
+                disp_words = {t for t in _benchmark_name_tokens(display)
+                              if not _re.fullmatch(r'\d+(?:[.-]\d+)*', t)}
+                if words and not words.issubset(disp_words):
+                    continue
+            if best is None or value > best:
+                best = value
+        return best
+
+    got = _attempt(bare)
+    if got is not None:
+        return got
+    return _attempt(bare, brand_optional=True)
 
 
 def _ingest_kingbench4_leaderboard(models):

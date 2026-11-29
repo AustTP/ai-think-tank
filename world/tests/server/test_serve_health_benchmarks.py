@@ -1036,13 +1036,16 @@ class BenchmarkDataSources(unittest.TestCase):
                 self._model('anthropic/claude-fable-5.2', 'Claude Fable 5.2'),
                 self._model('tencent/hy4-flash', 'Hy4 Flash'),   # not on KingBench
             ])
-        self.assertEqual(added, 3)
+        # 2 rows only: the prose names GLM-5.4 and Claude Fable 5.2, never
+        # 'GLM-5.3 Flash' -- the strict matcher refuses the flash sibling the
+        # description does not name, so it inherits nothing.
+        self.assertEqual(added, 2)
         with serve._db() as conn:
             rows = dict(conn.execute(
                 "SELECT model_id, score FROM model_benchmark_scores WHERE benchmark='kingbench4'").fetchall())
         # Points out of 60 land on the shared 0-100 scale.
         self.assertEqual(rows['deeprelay/glm-5.4'], round(33.2 / 60 * 100, 4))
-        self.assertEqual(rows['z-ai/glm-5.3-flash'], round(27.5 / 60 * 100, 4))
+        self.assertNotIn('z-ai/glm-5.3-flash', rows)
         self.assertEqual(rows['anthropic/claude-fable-5.2'], 70.0)
 
     def test_kingbench4_never_overwrites_existing_score(self):
