@@ -1006,6 +1006,87 @@ class BenchmarkDataSources(unittest.TestCase):
 
 
 
+    def test_kingbench4_skips_when_unconfigured(self):
+        with unittest.mock.patch('urllib.request.urlopen', side_effect=AssertionError('must not fetch')):
+            self.assertEqual(serve._ingest_kingbench4_leaderboard([self._model('m/m')]), 0)
+
+    def test_kingbench4_parses_description_and_feeds_catalog(self):
+        # AICodeKing publishes the ranking ONLY in the video description:
+        # headline ('GLM-5.4 scores 33.2 out of 60'), the beats list '(32.2)',
+        # and the ranks list 'at 42.0'. GLM-5.4 at Max is the top open-weight
+        # entry (2026-11-23 video).
+        self._set(kingbench4_leaderboard_url='https://yt.test/watch?v=AnTx-vALNH4')
+        desc = (
+            'GLM-5.4 scores 33.2 out of 60 (55.3%) at Max effort, landing at #7 '
+            'out of 19 models. That is a 5.7-point jump over GLM-5.3 (27.5), '
+            'beating Kimi K3.1 Pro (32.2), DeepSeek V4.1 Flash (31.0) and '
+            'GPT-6.1 Sol (33.0), while six closed leaders stay ahead: Claude '
+            'Fable 5.2 at 42.0, Gemini 4 Neon at 37.9, GPT-6.2 Sol at 37.0, '
+            'Claude Opus 5.5 at 34.7, GPT-6 Astra at 33.9, GPT-6.2 Astra at 33.6.'
+        )
+        page = (f'<html><script>ytInitialPlayerResponse = '
+                f'{{"attributedDescription":{{"content":"{desc}"}}}};</script></html>')
+        resp = unittest.mock.MagicMock()
+        resp.read.return_value = page.encode()
+        resp.__enter__.return_value = resp
+        with unittest.mock.patch('urllib.request.urlopen', return_value=resp):
+            added = serve._ingest_kingbench4_leaderboard([
+                self._model('deeprelay/glm-5.4', 'GLM-5.4'),
+                self._model('z-ai/glm-5.3-flash', 'GLM-5.3 Flash'),
+                self._model('anthropic/claude-fable-5.2', 'Claude Fable 5.2'),
+                self._model('tencent/hy4-flash', 'Hy4 Flash'),   # not on KingBench
+            ])
+        self.assertEqual(added, 3)
+        with serve._db() as conn:
+            rows = dict(conn.execute(
+                "SELECT model_id, score FROM model_benchmark_scores WHERE benchmark='kingbench4'").fetchall())
+        # Points out of 60 land on the shared 0-100 scale.
+        self.assertEqual(rows['deeprelay/glm-5.4'], round(33.2 / 60 * 100, 4))
+        self.assertEqual(rows['z-ai/glm-5.3-flash'], round(27.5 / 60 * 100, 4))
+        self.assertEqual(rows['anthropic/claude-fable-5.2'], 70.0)
+
+    def test_kingbench4_never_overwrites_existing_score(self):
+        self._set(kingbench4_leaderboard_url='https://yt.test/watch?v=AnTx-vALNH4')
+        serve.set_model_benchmark_score('deeprelay/glm-5.4', 'kingbench4', 55.3,
+                                        'https:// elsewhere', 'player')
+        desc = 'GLM-5.4 scores 33.2 out of 60 at Max effort.'
+        page = f'<html><script>{{"shortDescription":"{desc}"}}</script></html>'
+        resp = unittest.mock.MagicMock()
+        resp.read.return_value = page.encode()
+        resp.__enter__.return_value = resp
+        with unittest.mock.patch('urllib.request.urlopen', return_value=resp):
+            added = serve._ingest_kingbench4_leaderboard([self._model('deeprelay/glm-5.4', 'GLM-5.4')])
+        self.assertEqual(added, 0)
+        with serve._db() as conn:
+            score = conn.execute(
+                'SELECT score FROM model_benchmark_scores WHERE model_id=? AND benchmark=?',
+                ('deeprelay/glm-5.4', 'kingbench4')).fetchone()[0]
+        self.assertEqual(score, 55.3)
+
+    def test_kingbench4_tier_words_and_prose_never_match(self):
+        # Effort adjectives describe HOW a model was run ('at Max effort');
+        # prose before the number ('That is a 5.7-point jump over GLM-5.3')
+        # must glue onto the model name. Neither parses to a score row.
+        desc = ('GLM-5.4 scores 33.2 out of 60 (55.3%) at Max effort, a jump '
+                'over GLM-5.3 (27.5). Low (25.2) and Medium (24.1) trail.')
+        got = serve._kingbench4_parse_scores(desc)
+        self.assertEqual(got.get('GLM-5.4'), 33.2)
+        self.assertEqual(got.get('GLM-5.3'), 27.5)
+        for bad in ('Max', 'Low', 'Medium', 'A', 'Jump', 'Point', 'Effort'):
+            self.assertNotIn(bad, got)
+            self.assertNotIn(bad.title(), got)
+        self.assertEqual(got, {'GLM-5.4': 33.2, 'GLM-5.3': 27.5})
+
+    def test_kingbench4_moves_when_the_page_shape_dies(self):
+        # A 403 or a page without the description blob yields 0 rows, the
+        # same fail-open shape every other source keeps.
+        resp = unittest.mock.MagicMock()
+        resp.read.return_value = b'<html>consent wall</html>'
+        resp.__enter__.return_value = resp
+        with unittest.mock.patch('urllib.request.urlopen', return_value=resp):
+            self.assertEqual(serve._ingest_kingbench4_leaderboard([self._model('m/m')]), 0)
+
+
 class ModelTierEndpoints(unittest.TestCase):
     """model_tiers, model_tiers_refresh, model_benchmark_scores get/post."""
 

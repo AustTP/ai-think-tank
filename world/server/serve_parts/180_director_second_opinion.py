@@ -326,7 +326,11 @@ EVALUATOR_PLAYER = 'player'
 # config interface); the VALUES (the actual URLs) are operator data held in the
 # data_sources table, PUT via /api/data-sources with no restart -- these links
 # drift over time and the code must not hard-code them.
-DATA_SOURCE_KEYS = ('aa_leaderboard_url', 'hf_contents_parquet_url', 'hf_contents_source_url', 'mmmu_leaderboard_url', 'mmmu_pro_eval_url', 'frontiercode2_leaderboard_url')
+DATA_SOURCE_KEYS = ('aa_leaderboard_url', 'hf_contents_parquet_url', 'hf_contents_source_url', 'mmmu_leaderboard_url', 'mmmu_pro_eval_url', 'frontiercode2_leaderboard_url', 'kingbench4_leaderboard_url')
+# KingBench 4 (AICodeKing's six-app coding suite) has no public
+# leaderboard page -- the scores exist ONLY as prose in the video
+# description. Values ride the shared 0-100 scale as points-per-60.
+KINGBENCH4_MAX_POINTS = 60.0
 
 
 def _get_data_source(key, default=None):
@@ -1426,6 +1430,140 @@ def _ingest_frontiercode2_leaderboard(models):
         print('[model-tiers] data source frontiercode2_leaderboard_url unset -- skipping FrontierCode 2.0 backfill', flush=True)
         return 0
     return _ingest_aa_eval_page(models, 'coding_index', 'frontierCode20', url)
+
+
+def _kingbench4_parse_scores(text):
+    """Parse model scores out of the KingBench 4 video description prose
+    (AICodeKing publishes the ranking ONLY there -- no leaderboard page).
+    Three observed sentence shapes, all already html-unescaped text:
+      headline   'GLM-5.4 scores 33.2 out of 60 at Max effort'
+      takeaway   'GLM-5.4 scores 33.2 out of 60 (55.3%) at Max effort'
+      beats list 'beating Kimi K3.1 Pro (32.2), ... GPT-6.1 Sol (33.0)'
+      ranks list 'Claude Fable 5.2 at 42.0, ... GPT-6.2 Astra at 33.6'
+    Returns {display_name: points_out_of_60}. Names carrying an effort
+    adjective are tier words about HOW a model was run, not which model,
+    so they are never treated as the model identity. Scores above the
+    60-point ceiling are refused (parser slip, not a model)."""
+    out = {}
+    tier_words = {'low', 'medium', 'high', 'max', 'effort', 'tier', 'efforts'}
+    prose_words = {'that', 'is', 'a', 'an', 'the', 'over', 'jump', 'point',
+                   'and', 'of', 'on', 'in', 'for', 'with', 'to', 'vs', 'de'}
+    def _clean(name):
+        """The 'at'/'(paren)' patterns capture backwards from the number, so
+        prose can glue onto the model name ('That is a 5.7-point jump over
+        GLM-5.3'). A model name never starts with a function word or a
+        bare number phrase: drop leading prose/numeric tokens entirely."""
+        toks = name.split(' ')
+        while toks and (toks[0].lower() in prose_words
+                        or re.fullmatch(r'[0-9.]+[a-z-]*', toks[0])):
+            toks = toks[1:]
+        return ' '.join(toks).strip(' ,;.:-')
+    def _add(name, points):
+        name = _clean(name.strip(' ,;.:-'))
+        if not name:
+            return
+        tokens = {t.lower() for t in re.findall(r'[A-Za-z0-9.]+', name)}
+        if tokens & tier_words:
+            return
+        try:
+            value = float(points)
+        except ValueError:
+            return
+        if not (0 < value <= KINGBENCH4_MAX_POINTS):
+            return
+        if name not in out or value > out[name]:  # same name twice: keep the best reading
+            out[name] = value
+    for m in re.finditer(
+            r'([A-Z][A-Za-z0-9.\- ]+?)\s+(?:\([^()]*\)\s+)?scores\s+([0-9.]+)\s+out of\s+60', text):
+        _add(m.group(1), m.group(2))
+    for m in re.finditer(r'\b([A-Z][A-Za-z0-9.\- ]{2,60}?)\s+at\s+([0-9]+(?:\.[0-9]+)?)\b', text):
+        _add(m.group(1), m.group(2))
+    for m in re.finditer(r'\b([A-Z][A-Za-z0-9.\- ]{2,60}?)\s+\(([0-9]+(?:\.[0-9]+)?)\)', text):
+        _add(m.group(1), m.group(2))
+    return out
+
+
+def _match_kingbench4_row(model_name, kb_scores):
+    """Match a catalog model against KingBench 4 display names: the shared
+    _match_aa_eval_row token/word/version logic, pointed at the {name:
+    points} dict shape the description parser emits."""
+    return _match_aa_eval_row(
+        model_name, {k: (k, v) for k, v in kb_scores.items()})
+
+
+def _ingest_kingbench4_leaderboard(models):
+    """KingBench 4 (operator request, 2026-11-29): AICodeKing's six-app
+    coding suite has no public leaderboard -- every score lives as prose in
+    the video description, so the ingest fetches that description and parses
+    the ranking out of it (headline, beats list, and ranks list all carry
+    model+points pairs). Rows land under the `kingbench4` benchmark name in
+    points-per-60 (33.2/60 -> 55.33 on the shared 0-100 scale the bands
+    read); INSERT OR IGNORE like every other backfill, so a player-entered
+    or earlier-backfill score is never disputed. GLM-5.4 held the
+    top open-weight slot at 33.2/60 (2026-11-23 video); the model the
+    catalog only carries through deeprelay lands a real coding score this
+    way instead of riding its intelligence_index fallback. The operator
+    registers the watch URL under `kingbench4_leaderboard_url`; unset
+    skips with a log line like every other source."""
+    url = _get_data_source('kingbench4_leaderboard_url')
+    if not url:
+        print('[model-tiers] data source kingbench4_leaderboard_url unset -- skipping KingBench 4 backfill', flush=True)
+        return 0
+    import urllib.request as _ur
+    try:
+        _req = _ur.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36'})
+        with _ur.urlopen(_req, timeout=30) as resp:  # nosec B310 -- URL comes from the operator registry, not user input
+            page = resp.read().decode('utf-8', 'ignore')
+    except Exception:
+        return 0
+    desc = _kingbench4_video_description(page)
+    if not desc:
+        return 0
+    kb_scores = _kingbench4_parse_scores(desc)
+    if not kb_scores:
+        return 0
+    now = time.time()
+    added = 0
+    with _db() as conn:
+        for m in models:
+            mid = m['id']
+            have = conn.execute(
+                'SELECT 1 FROM model_benchmark_scores WHERE model_id=? AND benchmark=?',
+                (mid, 'kingbench4'),
+            ).fetchone()
+            if have:
+                continue
+            value = _match_kingbench4_row(m.get('name') or mid, kb_scores)
+            if value is None:
+                continue
+            scaled = round(value / KINGBENCH4_MAX_POINTS * 100.0, 4)
+            if scaled > BENCHMARK_SCALE_MAX:
+                continue
+            cur = conn.execute(
+                'INSERT OR IGNORE INTO model_benchmark_scores (model_id, benchmark, score, source_url, evaluator, checked_at) '
+                'VALUES (?, ?, ?, ?, ?, ?)',
+                (mid, 'kingbench4', scaled, url, 'kingbench4', now),
+            )
+            if cur.rowcount:
+                added += 1
+    return added
+
+
+def _kingbench4_video_description(html):
+    """Pull the watch page's video description out of the ytInitialPlayerResponse
+    blob (the attribute-escaped JSON the description lives in). Returns the
+    plain-text description, or '' when the page shape moved."""
+    m = re.search(r'"shortDescription":"(.*?)",', html, re.S)
+    if not m:
+        m = re.search(r'"attributedDescription":\{"content":"(.*?)"(?:,"|\\u0026)', html, re.S)
+    if not m:
+        m = re.search(r'"attributedDescription":\{"content":"(.*?)"[,}]', html, re.S)
+    if not m:
+        return ''
+    raw = m.group(1)
+    raw = raw.replace('\\n', '\n').replace('\\u003c', '<').replace('\\u003e', '>').replace('\\"', '"')
+    import html as _h
+    return _h.unescape(raw)
 
 
 def _parse_hf_contents(parquet_bytes):
