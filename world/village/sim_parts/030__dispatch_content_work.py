@@ -375,6 +375,75 @@ def _dedup_blocked(state, title, force=False):
     return twin
 
 
+# CI-premise staleness (2026-11-29): the repo watch (serve 195) records the
+# latest completed main run in watches_github.json on every poll. Sim reads
+# that snapshot to refuse manufacturing new fix cards for a CI failure that
+# a newer green run already superseded. The watch file is local disk, so the
+# read is cheap; an mtime-keyed cache keeps the dispatch loop from re-reading
+# it per card.
+_CI_WATCH_TTL_S = 60.0
+_CI_WATCH_MAX_AGE_S = 2 * 3600.0
+_CI_WATCH_CACHE: dict = {'mtime': 0.0, 'loaded': False, 'mainCi': None}
+
+
+def _ci_watch_path():
+    import serve as _serve
+    import os as _os
+    return _os.path.join(_serve.THINK_TANK_DIR, 'watches_github.json')
+
+
+def _ci_main_green():
+    """True when the watch snapshot says main's latest COMPLETED run passed,
+    and that snapshot is fresh (checked within _CI_WATCH_MAX_AGE_S). False
+    (fail-open) when there is no snapshot, it is stale, or it is red."""
+    import os as _os
+    import json as _json
+    try:
+        path = _ci_watch_path()
+        mtime = _os.path.getmtime(path)
+    except Exception:
+        _CI_WATCH_CACHE['loaded'] = True
+        _CI_WATCH_CACHE['mainCi'] = None
+        return False
+    if not _CI_WATCH_CACHE['loaded'] \
+            or mtime != _CI_WATCH_CACHE.get('mtime'):
+        _CI_WATCH_CACHE['mtime'] = mtime
+        _CI_WATCH_CACHE['loaded'] = True
+        try:
+            with open(path, 'r', encoding='utf-8') as fh:
+                _CI_WATCH_CACHE['mainCi'] = _json.load(fh).get('mainCi')
+        except Exception:
+            _CI_WATCH_CACHE['mainCi'] = None
+    snap = _CI_WATCH_CACHE.get('mainCi')
+    if not isinstance(snap, dict):
+        return False
+    checked = float(snap.get('checkedAt') or 0)
+    if not checked or (_ctime.time() - checked) > _CI_WATCH_MAX_AGE_S:
+        return False
+    return (snap.get('conclusion') or '') in ('success', 'skipped')
+
+
+def _ci_premise_stale(title, state=None, force=False):
+    """True when a new card is ABOUT a CI failure (title names a CI failure
+    family) while main is verifiably green: the red run it chases was
+    superseded, so manufacturing the card is waste, not work. Never fires on
+    force or when the operator sets state['_ciPremiseGateDisabled']. Review
+    continuations (reviewOf/reissueOf) are NOT exempt here -- a reissued fix
+    of a superseded failure is exactly the churn this gate exists to stop."""
+    low = str(title or '').lower()
+    if 'ci' not in low:
+        return False
+    if not any(w in low for w in ('fail', 'failing', 'failure', 'broken')):
+        return False
+    if force:
+        return False
+    if state is not None and (state.get('_ciPremiseGateDisabled') or False):
+        return False
+    if not _ci_main_green():
+        return False
+    return True
+
+
 def queue_work(state, items):
     """Port of tasks.js queueWork: whitelist each item's fields into a WORK_QUEUE
     entry. Mutates state['workQueue'] (creates it if absent). Returns new length.
@@ -421,6 +490,21 @@ def queue_work(state, items):
                 except Exception:
                     pass
                 continue
+        # CI-premise staleness (2026-11-29, operator software-factory
+        # directive): a card ABOUT a CI failure on main is manufactured work
+        # when main is already green -- the red run it chases was superseded.
+        # One gate here kills the storm at every mint and re-issue path at
+        # once, the same way the sticky repair stop does. Fail-open: no fresh
+        # premise snapshot (or an old one) queues the card unchanged.
+        if _ci_premise_stale(item.get('title'), state=state,
+                             force=bool(item.get('force'))):
+            try:
+                _log_governance(state, item.get('assignedTo') or None,
+                                'ci_premise_stale_dropped',
+                                {'title': (item.get('title') or '')[:120]})
+            except Exception:
+                pass
+            continue
         instructions_text = item.get('instructions') or \
             f"Pick whoever is best suited for: {item['title']}"
         # Saved-deliverable pointer (operator, 2026-11-23, task-35790/35816):

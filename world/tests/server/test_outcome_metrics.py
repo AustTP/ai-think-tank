@@ -7,6 +7,7 @@ patched in-memory."""
 import json
 import os
 import sys
+import time
 import unittest
 import unittest.mock
 
@@ -35,7 +36,7 @@ class _FakeConn:
         return False
 
 
-def _seed_and_patch(shadow_rows=(), spend=None):
+def _seed_and_patch(shadow_rows=(), spend=None, archived=None):
     """Patch every seam FIRST (in-memory ledger), then seed through the
     real APIs. Ordering matters: seeding through the live DB seam would
     pollute across tests (the ledger dedupes by text and its kv row
@@ -62,6 +63,8 @@ def _seed_and_patch(shadow_rows=(), spend=None):
                             return_value=_FakeConn(shadow_rows)),
         unittest.mock.patch('serve._spend_ledger_read',
                             return_value=spend or {}),
+        unittest.mock.patch('serve._archived_tasks',
+                            return_value=archived or {}),
     ]
     for p in patchers:
         p.start()
@@ -140,8 +143,137 @@ class OutcomeMetrics(unittest.TestCase):
                 p.stop()
 
 
+class ProductionTrustMap(unittest.TestCase):
+    """The factory readout: per class, accept rate, cost per accepted
+    result, and same-root reissue count, from archive + spend data."""
+
+    def _seed(self, tasks, spend):
+        patchers = _seed_and_patch(archived=tasks, spend=spend)
+        try:
+            out = serve._outcome_metrics()
+            return out['metrics']['production']
+        finally:
+            for p in patchers:
+                p.stop()
+
+    def test_accept_rate_and_cost_per_accepted(self):
+        now = int(time.time() * 1000)
+        tasks = {
+            't1': {'id': 't1', 'title': 'Ship the quarterly report',
+                   'taskType': 'report', 'deliverable': 'report',
+                   'status': 'done', 'createdAt': now - 3600_000},
+            't2': {'id': 't2', 'title': 'Draft the retro',
+                   'taskType': 'task', 'status': 'failed',
+                   'createdAt': now - 7200_000},
+        }
+        spend = {'__task__/t1': {'used': 0.4, 'calls': 5},
+                 '__task__/t2': {'used': 0.2, 'calls': 3}}
+        prod = self._seed(tasks, spend)
+        report = prod['classes']['report']
+        self.assertEqual(report['attempts'], 1)
+        self.assertEqual(report['accepted'], 1)
+        self.assertEqual(report['acceptRate'], 1.0)
+        self.assertEqual(report['spendPerAcceptedUsd'], 0.4)
+        other = prod['classes']['task']
+        self.assertEqual(other['acceptRate'], 0.0)
+        self.assertIsNone(other['spendPerAcceptedUsd'])
+
+    def test_repair_chain_counts_one_root_reissued(self):
+        now = int(time.time() * 1000)
+        tasks = {
+            't1': {'id': 't1', 'title': 'Design the fix for the CI failure',
+                   'taskType': 'code', 'status': 'done',
+                   'createdAt': now - 3600_000},
+            't2': {'id': 't2', 'title': 'Fix: Design the fix for the CI '
+                                        'failure',
+                   'taskType': 'code', 'status': 'failed',
+                   'createdAt': now - 1800_000},
+            't3': {'id': 't3', 'title': 'Fix: Design the fix for the CI '
+                                        'failure',
+                   'taskType': 'code', 'status': 'failed',
+                   'createdAt': now - 900_000},
+        }
+        prod = self._seed(tasks, {})
+        repair = prod['classes']['repair']
+        self.assertEqual(repair['attempts'], 2)
+        self.assertEqual(repair['accepted'], 0)
+        self.assertEqual(repair['reissueExtras'], 1)
+        self.assertEqual(repair['acceptRate'], 0.0)
+        self.assertEqual(prod['classes']['code']['attempts'], 1)
+        self.assertEqual(prod['classes']['code']['accepted'], 1)
+
+    def test_cancelled_and_old_rows_excluded(self):
+        now = int(time.time() * 1000)
+        tasks = {
+            't1': {'id': 't1', 'title': 'old work', 'taskType': 'code',
+                   'status': 'done',
+                   'createdAt': now - 10 * 24 * 3600_000},
+            't2': {'id': 't2', 'title': 'cancelled work',
+                   'taskType': 'code', 'status': 'cancelled',
+                   'createdAt': now - 3600_000},
+        }
+        prod = self._seed(tasks, {})
+        self.assertEqual(prod['classes'], {})
+
+    def test_honesty_metadata_present(self):
+        prod = self._seed({}, {})
+        self.assertEqual(prod['windowDays'], 7)
+        self.assertEqual(prod['sampledRows'], 0)
+        self.assertTrue(prod['limitations'])
+
+
+class VerifierMeasurements(unittest.TestCase):
+    def _seed(self, tasks, lane_rows=()):
+        patchers = _seed_and_patch(shadow_rows=lane_rows, archived=tasks)
+        try:
+            out = serve._outcome_metrics()
+            return out['metrics']['verifier']
+        finally:
+            for p in patchers:
+                p.stop()
+
+    def test_review_outcome_split(self):
+        now = int(time.time() * 1000)
+        tasks = {
+            'r1': {'id': 'r1', 'taskType': 'review',
+                   'title': 'Review: story A', 'status': 'done',
+                   'note': 'Filed a review on "story A" (text + visual), '
+                           'nothing actionable found',
+                   'createdAt': now - 3600_000},
+            'r2': {'id': 'r2', 'taskType': 'review',
+                   'title': 'Review: story B', 'status': 'done',
+                   'note': 'Filed a review on "story B" (text + visual), '
+                           'queued a fix',
+                   'createdAt': now - 7200_000},
+        }
+        verifier = self._seed(tasks)
+        self.assertEqual(verifier['reviews']['clean'], 1)
+        self.assertEqual(verifier['reviews']['sentBack'], 1)
+        self.assertEqual(verifier['reviews']['sentBackRate'], 0.5)
+
+    def test_frozen_gates_counted(self):
+        now = int(time.time() * 1000)
+        tasks = {
+            'f1': {'id': 'f1', 'taskType': 'code', 'title': 'story C',
+                   'status': 'failed',
+                   'failNote': 'frozen after 3 infrastructure-failure '
+                               'retries: timeouts',
+                   'createdAt': now - 3600_000},
+        }
+        verifier = self._seed(tasks)
+        self.assertEqual(verifier['gatesFrozen'], 1)
+
+    def test_change_lane_counts_defensive(self):
+        verifier = self._seed({}, lane_rows=())
+        self.assertEqual(verifier['changeLaneByAction'], {})
+
+
 class EndpointGate(unittest.TestCase):
     def test_metrics_requires_operator(self):
         from starlette.testclient import TestClient
         response = TestClient(serve.app).get('/api/outcome-metrics')
         self.assertEqual(response.status_code, 401)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -420,6 +420,22 @@ def _ci_storm_gate(runs, red_list):
     return keep, family_of
 
 
+def _main_ci_snapshot(runs):
+    """Latest COMPLETED workflow run on main, as a small premise snapshot.
+    The API returns runs newest-first; None when the poll saw no completed
+    main run (missing field keeps the sim gate fail-open)."""
+    for run in ((runs or {}).get('workflow_runs') or []):
+        if (run.get('head_branch') or '') != 'main':
+            continue
+        if run.get('status') != 'completed':
+            continue
+        return {'conclusion': run.get('conclusion') or 'unknown',
+                'runId': run.get('id'),
+                'headSha': (run.get('head_sha') or '')[:12],
+                'checkedAt': time.time()}
+    return None
+
+
 def _github_watch_once(repo):
     data = _load_watch_file(WATCH_GITHUB_PATH, {'runs': [], 'issues': []})
     runs_seen = set(data.get('runs') or [])
@@ -474,6 +490,11 @@ def _github_watch_once(repo):
                 'url': issue.get('html_url') or ''})
     _save_watch_file(WATCH_GITHUB_PATH, {
         'updatedAt': time.time(),
+        # Latest COMPLETED run on main (software-factory premise check,
+        # 2026-11-29): sim's queue gate reads this to drop fresh fix cards
+        # whose CI-failure premise is already stale -- a red run that a newer
+        # green run superseded must not manufacture more repairs.
+        'mainCi': _main_ci_snapshot(runs),
         'ciStorm': dict(_CI_STORM_STATE),
         'runs': sorted(runs_seen)[-_GITHUB_WATCH_SEEN_MAX:],
         'issues': sorted(issues_seen)[-_GITHUB_WATCH_SEEN_MAX:]})
