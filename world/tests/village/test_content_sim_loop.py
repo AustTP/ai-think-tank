@@ -95,6 +95,42 @@ class DeepSimTest(_Base):
         self.assertEqual(req['playerConstraints']['budgetUsd'], 5.0)
         self.assertEqual(req['playerConstraints']['roles'], ['dev'])
 
+    def test_spawn_new_team_first_request_is_a_breakdown(self):
+        """The spawned team's first request must reach the BREAKDOWN
+        ceremony, not the refinement groom. The groom skips only records
+        with breakdown:True (it "must never groom these"), and the
+        breakdown ceremony accepts only those. Without the flag the first
+        request of every new team is groomed as a self-proposed card that
+        has no user story or acceptance criteria, and is rejected --
+        observed live 2026-11-29: team cairo, wrq-1049."""
+        state = {'agentRoster': [{'id': 'admin', 'name': 'Admin',
+                                  'isAdmin': True}],
+                 'agents': {}, 'teams': [], 'backlogRequests': []}
+        names = iter(['Dana', 'Eve'])
+
+        def chooser(st, admin_name, used, role):
+            return next(names)
+
+        with unittest.mock.patch.object(
+                sim, '_load_outdoor_geometry', return_value=({}, {})), \
+             unittest.mock.patch.object(sim, '_spawn_team_agent',
+                                        return_value='dana'), \
+             unittest.mock.patch.object(sim, '_remember_name'), \
+             unittest.mock.patch.object(sim, '_estimate_employees_for_request',
+                                        return_value=1), \
+             unittest.mock.patch.object(sim, 'kick_refinement_now'), \
+             unittest.mock.patch.object(sim, '_log_governance'):
+            team = sim.spawn_new_team_for_request(
+                state, 'Build a thing', chooser=chooser)
+        req = state['backlogRequests'][0]
+        self.assertEqual(req['status'], 'pending')
+        self.assertEqual(req['origin'], 'large_request')
+        self.assertIs(req['breakdown'], True)
+        self.assertEqual(req['teamId'], team['id'])
+        self.assertIn(req['id'], [r['id'] for r in
+                                  sim._pending_breakdown_requests(
+                                      state, team['id'])])
+
     def test_send_back_infra_never_instructions(self):
         task = {'id': 't1', 'assignedTo': 'cora', 'title': 'T',
                 'note': 'boom', 'never': 'no hacks',

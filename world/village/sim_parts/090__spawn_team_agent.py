@@ -158,13 +158,19 @@ def spawn_new_team_for_request(state, goal, now_ms=None, admin_id=None, employee
         member_ids.append(emp_id)
     team['members'] = member_ids
     # File the goal as this new team's first backlog request.
+    # breakdown:True routes it to the team's BREAKDOWN ceremony. Without the
+    # flag it falls to the refinement groom, which judges it as a
+    # self-proposed card missing a user story and acceptance criteria and
+    # rejects it (live 2026-11-29: team cairo, wrq-1049). Same shape as
+    # file_large_request's record.
     req = {
         'id': next_request_id(state),
         'filedBy': director_id, 'title': (goal or 'Large request')[:120],
         'room': 'pressoffice',
         'reason': f"Incoming large request -- new team {director_id} was spun up to take it.",
         'filedAt': now_ms, 'status': 'pending',
-        'origin': 'large_request', 'teamId': director_id,
+        'origin': 'large_request', 'breakdown': True,
+        'teamId': director_id,
     }
     # Optional player pins ride the request so this team's refinement sees
     # them (same shape as file_large_request's; absent = plan freely).

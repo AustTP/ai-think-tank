@@ -23,6 +23,17 @@
       "max_output_bytes": 200000,
       "read_only": true,
       "allow_args": false
+    },
+    "usda_to_obj": {
+      "name": "Sand3D usda to obj",
+      "description": "Convert a Sand3D .usda asset already saved under library/ into a Wavefront OBJ (+MTL) beside it, for Blender import. Reports mesh count and real dimensions in metres. Input is confined to the Library.",
+      "enabled": true,
+      "command": [".venv/bin/python", "world/tools/usda_to_obj.py"],
+      "cwd": ".",
+      "timeout_s": 60,
+      "max_output_bytes": 20000,
+      "read_only": true,
+      "allow_args": true
     }
   }
 }
