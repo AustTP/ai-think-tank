@@ -75,6 +75,12 @@ def file_large_request(state, authority_id, goal, team_id, now_ms=None, constrai
     Never predicts subtasks up front -- the ceremony does that. Returns the new
     request dict, or None if malformed.
 
+    Two fields that look alike and are not: `filedBy` is the AUTHOR (who asked,
+    as an agent id -- used for the decline/accept mail and the playerAuthored
+    trust flag) and `teamId` is the EXECUTOR (which team does the work). They
+    differ whenever one agent files on behalf of another team, which is the
+    normal case here: the authority files, the receiving team builds.
+
     `team_id=None` files a SHARED request: no owning team, pickable by ANY
     team's breakdown ceremony (the first ceremony to convene claims it by
     stamping teamId). The player's ask may name no team on purpose -- either
@@ -108,7 +114,10 @@ def file_large_request(state, authority_id, goal, team_id, now_ms=None, constrai
                                shape, so it bypasses single-deliverable too.
       constraints (list)    -- hard "never" rules, as context for the team.
       roles (list)          -- preferred skills/roles, as context.
-      order (list)          -- sequencing hints, as context.
+      order (list)          -- sequencing hints, as context, AND a gate: an
+                               order pin bypasses the single-deliverable
+                               shortcut (a sequence and a one-card plan
+                               contradict each other; see 130's breakdown).
       mustInclude (list)    -- concrete tasks the player wants covered.
     These are CONTEXT for the agents' decisions, not mechanical overrides --
     the scrum master/director weighs them like any other signal. A malformed
