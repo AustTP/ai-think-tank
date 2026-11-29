@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import serve  # noqa: E402
+import integrations.bank as bank  # noqa: E402
 
 _TMP = None
 _PATCHER = None
@@ -201,6 +202,167 @@ class DigestBody(unittest.TestCase):
         serve._accrue_spend('example_service', 1.25)
         text = serve._weekly_forecast_text(_fri_evening())
         self.assertIn('example_service: $1.25 this month', text)
+
+
+def _ledger(**buckets):
+    return buckets
+
+
+def _bucket(used, by_month=None, by_day=None, calls=1):
+    out = {'used': used, 'calls': calls}
+    if by_month:
+        out['byMonth'] = by_month
+    if by_day:
+        out['byDay'] = by_day
+    return out
+
+
+class FundingForecastView(unittest.TestCase):
+    """_funding_forecast_view: trailing-month projections per provider, the
+    default transport's subtraction history, allocation shares, and the
+    top-up column (prepaid/promo subtracted where probeable)."""
+
+    def _view(self, ledger, **patches):
+        merged = {'_spend_ledger_read': (lambda: ledger),
+                  '_openrouter_account_credits': (lambda: None),
+                  '_straitly_account_credits': (lambda: None)}
+        merged.update(patches)
+        # The default provider rides a fixed "now" so mtd-scaling is
+        # deterministic: Nov 29 2026 -> 2 days left of 30.
+        with unittest.mock.patch.multiple(serve, create=True, **merged):
+            return serve._funding_forecast_view(
+                datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc))
+
+    def test_rollup_history_projects_full_month(self):
+        ledger = _ledger(**{
+            serve._provider_spend_key('straitly'):
+                _bucket(35.0, by_month={'2026-09': 10.0, '2026-10': 20.0,
+                                        '2026-11': 5.0}),
+        })
+        view = self._view(ledger)
+        by_name = {r['name']: r for r in view['providers']}
+        self.assertEqual(by_name['straitly']['mtd'], 5.0)
+        # Projection = mean of the two complete months.
+        self.assertEqual(by_name['straitly']['projection'], 15.0)
+        self.assertEqual(by_name['straitly']['basis'], '2-month avg')
+
+    def test_new_provider_projects_from_scaled_mtd(self):
+        ledger = _ledger(**{
+            serve._provider_spend_key('deeprelay'):
+                _bucket(3.0, by_month={'2026-11': 3.0}),
+        })
+        view = self._view(ledger)
+        by_name = {r['name']: r for r in view['providers']}
+        self.assertIsNone(by_name['deeprelay']['history'])
+        # No complete month yet: mtd $3.0 scaled 30/29.
+        self.assertAlmostEqual(by_name['deeprelay']['projection'], 3.1, places=1)
+
+    def test_default_provider_history_uses_the_subtraction_chain(self):
+        # Service lane $30 this month and $12 last month; the JEV lane took
+        # $2 and straitly's rollup $5 (this month); $0 (last month).
+        ledger = _ledger(**{
+            'scout': _bucket(42.0, by_day={'2026-11-05': 30.0,
+                                           '2026-10-08': 12.0}),
+            bank._JEV_LEDGER_KEY: _bucket(2.0, by_month={'2026-11': 2.0}),
+            serve._provider_spend_key('straitly'):
+                _bucket(5.0, by_month={'2026-11': 5.0}),
+        })
+        view = self._view(ledger)
+        by_name = {r['name']: r for r in view['providers']}
+        self.assertEqual(by_name['openrouter']['history'],
+                         {'2026-10': 12.0})
+        # MTD stays the cap-audited number: tracked lanes $30 scout + $2 JEV,
+        # minus the JEV lane and straitly's rollup ($2 + $5) -> $25.
+        self.assertEqual(by_name['openrouter']['mtd'], 25.0)
+        self.assertEqual(by_name['openrouter']['projection'], 12.0)
+
+    def test_shares_sum_to_one_and_topup_subtracts_prepaid(self):
+        ledger = _ledger(**{
+            serve._provider_spend_key('straitly'):
+                _bucket(30.0, by_month={'2026-10': 10.0}),
+            serve._provider_spend_key('cheaperinference'):
+                _bucket(10.0, by_month={'2026-10': 10.0}),
+        })
+        view = self._view(
+            ledger,
+            _straitly_account_credits=lambda: {'remaining': 4.0,
+                                               'totalUsage': 0.0})
+        rows = {r['name']: r for r in view['providers']}
+        self.assertAlmostEqual(
+            sum(r['share'] for r in view['providers']), 1.0, places=6)
+        # straitly: $10/mo projected, $4 prepaid -> $6 top-up.
+        self.assertEqual(rows['straitly']['topup'], 6.0)
+        # cheaperinference: no probeable balance -> unknown, never fabricated.
+        self.assertIsNone(rows['cheaperinference']['topup'])
+        self.assertEqual(rows['straitly']['share'], 0.5)
+        self.assertEqual(rows['cheaperinference']['share'], 0.5)
+
+    def test_nous_promo_counts_as_prepaid_until_tripped(self):
+        ledger = _ledger(**{
+            serve._provider_spend_key('nous'):
+                _bucket(5.0, by_month={'2026-10': 5.0}),
+        })
+        view = self._view(ledger)
+        by_name = {r['name']: r for r in view['providers']}
+        self.assertEqual(by_name['nous']['prepaid'], by_name['nous']['cap'])
+        self.assertEqual(by_name['nous']['topup'], 0.0)
+
+    def test_digest_renders_funding_section(self):
+        ledger = _ledger(**{
+            serve._provider_spend_key('straitly'):
+                _bucket(10.0, by_month={'2026-10': 10.0}),
+        })
+        with serve._db() as conn:
+            conn.execute(
+                "INSERT INTO model_tiers (band, slug, name, price_per_m, provider, chosen_at) "
+                "VALUES ('low', 'cheap/m', 'Cheap M', 0.1, 'straitly', 1)")
+            conn.execute(
+                "INSERT INTO model_benchmark_scores (model_id, benchmark, score, source_url, evaluator, checked_at) "
+                "VALUES ('cheap/m', 'intelligence_index', 30.0, 'u', 'aa', 1)")
+        try:
+            with unittest.mock.patch.object(
+                    serve, '_spend_ledger_read', return_value=ledger), \
+                 unittest.mock.patch.object(
+                     serve, '_openrouter_account_credits', return_value=None), \
+                 unittest.mock.patch.object(
+                     serve, '_straitly_account_credits', return_value=None):
+                text = serve._weekly_forecast_text(_fri_evening())
+        finally:
+            with serve._db() as conn:
+                conn.execute("DELETE FROM model_tiers")
+                conn.execute("DELETE FROM model_benchmark_scores")
+        self.assertIn('FUNDING (next-month allocation)', text)
+        self.assertIn('straitly: 100%', text)
+        self.assertIn('value readout', text)
+        self.assertIn('cheap/m', text)
+
+
+class FundingValueView(unittest.TestCase):
+    """_funding_value_view: each band's pick expressed as points per $/M,
+    sorted best-value first, tiers without a score skipped."""
+
+    def test_scores_price_and_sort(self):
+        with serve._db() as conn:
+            conn.execute(
+                "INSERT INTO model_tiers (band, slug, name, price_per_m, provider, chosen_at) "
+                "VALUES ('low', 'cheap/m', 'Cheap M', 0.1, 'straitly', 1), "
+                "('high', 'rich/m', 'Rich M', 5.0, 'straitly', 1)")
+            conn.execute(
+                "INSERT INTO model_benchmark_scores (model_id, benchmark, score, source_url, evaluator, checked_at) "
+                "VALUES ('cheap/m', 'intelligence_index', 30.0, 'u', 'aa', 1), "
+                "('rich/m', 'intelligence_index', 60.0, 'u', 'aa', 1), "
+                "('rich/m', 'coding_index', 40.0, 'u', 'aa', 1)")
+        try:
+            value = serve._funding_value_view()
+            self.assertEqual([r['band'] for r in value], ['low', 'high'])
+            # 30 pts at $0.1/M = 300 pts/$ beats 60 at $5 = 12 pts/$.
+            self.assertEqual(value[0]['ptsPerDollar'], 300.0)
+            self.assertEqual(value[0]['benchmark'], 'intelligence_index')
+            self.assertEqual(value[1]['ptsPerDollar'], 12.0)
+        finally:
+            with serve._db() as conn:
+                conn.execute("DELETE FROM model_tiers")
+                conn.execute("DELETE FROM model_benchmark_scores")
 
 
 if __name__ == '__main__':

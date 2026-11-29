@@ -15,6 +15,13 @@
 #   REVENUE    dormant by design -- the tank has no inbound ledger yet.
 #              The section activates the moment one exists; until then
 #              it says so, so the owner never mistakes absence for zero.
+#   FUNDING    the month-end funding readout (operator, 2026-11-29): each
+#              dialing provider's trailing monthly spend, its projected
+#              next-month spend and share of the model budget, the top-up
+#              it actually needs (prepaid/promo credit subtracted where
+#              probeable), and a value readout -- points per $/M for each
+#              band's live pick, so the owner can see WHERE the value sits
+#              across the five accounts before wiring money.
 #
 # A report is not an action: the loop is read-only (DB reads + one Telegram
 # push), so it needs no change-window. Scheduling is zone-aware
@@ -202,6 +209,179 @@ async def _weekly_forecast_loop():
             await asyncio.sleep(600)
 
 
+def _funding_bucket_month_slice(bucket, month):
+    """One ledger bucket's spend inside a 'YYYY-MM' window, from its byDay
+    ('YYYY-MM-DD') or byMonth ('YYYY-MM') series. A bucket with neither
+    series predates the series and reads as 0.0 -- never guessed from its
+    lifetime `used` total."""
+    if not isinstance(bucket, dict):
+        return 0.0
+    total = 0.0
+    for series in (bucket.get('byDay'), bucket.get('byMonth')):
+        for key, value in (series or {}).items():
+            if isinstance(key, str) and key.startswith(month):
+                total += float(value or 0)
+    return total
+
+
+def _funding_provider_month_spend(ledger, provider, month):
+    """One dialing provider's spend inside a 'YYYY-MM' window. Every
+    non-default provider reads its own __provider__/ rollup byMonth series;
+    the DEFAULT transport's provider (today OpenRouter) uses the same
+    subtraction chain as _provider_month_used_for_cap, month-parameterized:
+    tracked service lanes minus the non-OpenRouter vendor keys minus the
+    JEV/MPP decision lanes minus every other provider's rollup."""
+    import serve as _serve
+    if provider != _serve.DEFAULT_DIALING_PROVIDER:
+        return _funding_bucket_month_slice(
+            ledger.get(_provider_spend_key(provider)), month)
+    # The reserved lane keys live on the bank module (owner of the ledger
+    # shape); only some are re-exported into serve's namespace.
+    import integrations.bank as _bank
+    total = 0.0
+    excluded = set(_bank._NON_OPENROUTER_LEDGER_KEYS) | {_serve.APIFY_LEDGER_KEY}
+    for key, bucket in ledger.items():
+        if key in excluded or not _is_tracked_service_bucket(key, bucket):
+            continue
+        total += _funding_bucket_month_slice(bucket, month)
+    total -= _funding_bucket_month_slice(ledger.get(_bank._JEV_LEDGER_KEY), month)
+    total -= _funding_bucket_month_slice(ledger.get(_bank._MPP_LEDGER_KEY), month)
+    for other in DIALING_PROVIDERS:
+        if other != provider:
+            total -= _funding_bucket_month_slice(
+                ledger.get(_provider_spend_key(other)), month)
+    return round(max(0.0, total), 6)
+
+
+def _funding_forecast_view(now=None):
+    """The month-end funding readout for the dialing providers (operator,
+    2026-11-29): for each account, its trailing monthly spend history, a
+    NEXT-MONTH projection, its share of the projected model budget, and how
+    much top-up the account actually needs given what is still prepaid on
+    it. Projection basis: the mean of the up-to-3 most recent COMPLETE
+    months from each provider's rollup; a provider with no complete month
+    yet (newly onboarded) is projected from its month-to-date scaled to a
+    full month. Shares are of projected spend -- the honest mix of where
+    the tank's model dollars GO, not a per-account recharge split; the
+    recharge split is the top-up column (prepaid/promo credit subtracted
+    where the balance is probeable).
+
+    Read-only: ledger + tier rows + benchmark scores. A read failure
+    degrades the section, never the digest."""
+    now = now or _datetime.now(_zoneinfo.ZoneInfo('UTC'))
+    month = now.strftime('%Y-%m')
+    ledger = _spend_ledger_read() or {}
+    rows = []
+    for provider in DIALING_PROVIDERS:
+        complete = {}
+        if provider != DEFAULT_DIALING_PROVIDER:
+            bucket = (ledger.get(_provider_spend_key(provider)) or {})
+            series = bucket.get('byMonth') or {}
+            complete = {key: float(value or 0) for key, value in series.items()
+                        if isinstance(key, str) and key.startswith('20')
+                        and key < month and len(key) == 7}
+        else:
+            # The default transport's dollars sit in service lanes, so its
+            # history is the subtraction chain per month.
+            known_months = set()
+            for bucket in ledger.values():
+                if not isinstance(bucket, dict):
+                    continue
+                for series in (bucket.get('byDay'), bucket.get('byMonth')):
+                    for key in (series or {}):
+                        if isinstance(key, str) and key.startswith('20') \
+                                and key[:7] < month:
+                            known_months.add(key[:7])
+            for key in known_months:
+                complete[key] = _funding_provider_month_spend(
+                    ledger, provider, key)
+            complete = {k: v for k, v in complete.items() if v > 0}
+        recent = sorted(complete)[-3:]
+        history_avg = round(sum(complete[m] for m in recent) / len(recent), 2) \
+            if recent else None
+        mtd = _provider_month_used_for_cap(ledger, provider)
+        if history_avg is not None:
+            projection = history_avg
+            basis = f'{len(recent)}-month avg'
+        else:
+            day = now.day
+            days_in_month = ((_datetime(now.year + (now.month == 12),
+                                        (now.month % 12) + 1, 1)
+                              - _timedelta(days=1)).day)
+            projection = round(mtd * days_in_month / max(1, day), 2)
+            basis = 'mtd-scaled (no complete month yet)'
+        rows.append({'name': provider, 'mtd': mtd,
+                     'history': complete or None,
+                     'projection': projection, 'basis': basis,
+                     'cap': _provider_spend_cap(provider),
+                     'capped': _provider_cap_exceeded(provider)})
+    total_projection = sum(r['projection'] for r in rows)
+    for row in rows:
+        row['share'] = (row['projection'] / total_projection
+                        if total_projection > 0 else None)
+    # Top-up column: what the operator actually needs to DEPOSIT at month
+    # end, given what the account still holds. OpenRouter and Straitly
+    # expose live prepaid balances; nous's cap IS its promo credit (a
+    # tripped cap means the promo is spent); every other prepaid account
+    # has no probeable balance, so its column stays unknown instead of
+    # fabricating a number.
+    or_credits = _openrouter_account_credits()
+    st_credits = _straitly_account_credits()
+    for row in rows:
+        name = row['name']
+        if name == 'openrouter' and or_credits:
+            row['prepaid'] = or_credits['remaining']
+        elif name == 'straitly' and st_credits:
+            row['prepaid'] = st_credits['remaining']
+        elif name == 'nous' and not row['capped']:
+            row['prepaid'] = row['cap']
+            row['basis'] = 'promo credit live (cap IS the credit)'
+        else:
+            row['prepaid'] = None
+        row['topup'] = (max(0.0, round(row['projection'] - row['prepaid'], 2))
+                        if row['prepaid'] is not None else None)
+    return {'month': month, 'providers': rows,
+            'totalProjection': round(total_projection, 2)}
+
+
+def _funding_value_view():
+    """Where the value sits across the dialing providers (operator,
+    2026-11-29): each band's live pick with its primary-benchmark score and
+    its $/M price, expressed as points per $/M -- the capability bought per
+    dollar at TODAY's catalog prices. Read-only; tiers with no score yet
+    are skipped (a price without a capability number is not a value)."""
+    with _db() as conn:
+        tiers = conn.execute(
+            'SELECT band, slug, provider, price_per_m FROM model_tiers '
+            'ORDER BY band').fetchall()
+    scores = {}
+    for row in get_model_benchmark_scores():
+        scores.setdefault(row['model_id'], {})[row['benchmark']] = row['score']
+    out = []
+    for band, slug, provider, price_per_m in tiers:
+        price = float(price_per_m or 0)
+        if price <= 0:
+            continue
+        bench = _funding_band_primary_score(slug, band, scores)
+        if bench is None:
+            continue
+        benchmark, score = bench
+        out.append({'band': band, 'slug': slug, 'provider': provider,
+                    'benchmark': benchmark, 'score': score,
+                    'pricePerM': price,
+                    'ptsPerDollar': round(score / price, 1)})
+    out.sort(key=lambda r: -r['ptsPerDollar'])
+    return out
+
+
+def _funding_band_primary_score(slug, band, scores):
+    for benchmark in BAND_BENCHMARK.get(band) or ():
+        value = (scores.get(slug) or {}).get(benchmark)
+        if value is not None:
+            return benchmark, float(value)
+    return None
+
+
 def _weekly_forecast_text(now=None):
     """The digest body: spend forecast, world clock, sessions, dormant
     revenue. Pure read -- ledger, tiers, bank budget view."""
@@ -281,6 +461,45 @@ def _weekly_forecast_text(now=None):
             lines.append('  tier value vs 7d median: stable')
     except Exception:
         pass
+    lines.append('')
+
+    # --- FUNDING (month-end allocation) ------------------------------------
+    lines.append('FUNDING (next-month allocation)')
+    try:
+        view = _funding_forecast_view(now)
+        if not any(r['projection'] > 0 for r in view['providers']):
+            lines.append('  no model spend on record yet -- nothing to allocate')
+        else:
+            for row in sorted(view['providers'],
+                              key=lambda r: -(r['projection'] or 0)):
+                if not (row['projection'] or row['mtd'] or row['history']):
+                    continue
+                piece = (f"  {row['name']}: {row['share']:.0%} "
+                         f"(${row['projection']:.2f}/mo proj, {row['basis']}; "
+                         f"mtd ${row['mtd']:.2f}")
+                if row['history']:
+                    hist = ', '.join(f'{m} ${v:.2f}'
+                                     for m, v in sorted(row['history'].items()))
+                    piece += f'; history {hist}'
+                if row['prepaid'] is not None:
+                    piece += f"; prepaid ${row['prepaid']:.2f}"
+                    if row['topup'] == 0:
+                        piece += ' -> no top-up needed'
+                    else:
+                        piece += f" -> top-up ${row['topup']:.2f}"
+                if row['capped']:
+                    piece += ' (CAP TRIPPED)'
+                lines.append(piece + ')')
+        value = _funding_value_view()
+        if value:
+            lines.append('  value readout (score per $/M at today\'s prices):')
+            for r in value:
+                lines.append(
+                    f"    {r['band']:7s} {r['slug'][:40]:40s} @{r['provider']:<16s}"
+                    f" {r['benchmark']} {r['score']:.1f} / ${r['pricePerM']:.2f}/M"
+                    f" = {r['ptsPerDollar']:.0f} pts/$")
+    except Exception as e:
+        lines.append(f'  funding view unavailable: {e}')
     lines.append('')
 
     # --- WORLD CLOCK ------------------------------------------------------
