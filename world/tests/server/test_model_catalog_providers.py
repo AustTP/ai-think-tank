@@ -274,6 +274,170 @@ class StraitlyFetcher(unittest.TestCase):
                 serve._fetch_straitly_catalog_sync()
 
 
+def _dr_row(mid, cat='chat', prompt=132, completion=396, ctx=1048576,
+            name=None):
+    """A deeprelay-shaped catalog row: flat, chat tag on category,
+    USD-cents-per-1M-token pricing."""
+    row = {'id': f'deeprelay/{mid}', 'object': 'model',
+           'owned_by': 'DeepSeek', 'name': name or mid.title(),
+           'author': 'DeepSeek', 'category': cat, 'modality': cat,
+           'tier': 'serverless',
+           'pricing': {'currency': 'usd',
+                       'input_per_1m_tokens_cents': prompt,
+                       'output_per_1m_tokens_cents': completion}}
+    if ctx:
+        row['context_length'] = ctx
+    return row
+
+
+class DeeprelayFetcher(unittest.TestCase):
+    """_fetch_deeprelay_catalog_sync: no key -> empty (fail-open), chat rows
+    are found through the spec's type_path (rows carry no `type` field),
+    non-chat and tagless rows are dropped, cents-per-million pricing scales
+    to per-token, and name/context ride the spec paths."""
+
+    def test_missing_key_is_empty_not_error(self):
+        with unittest.mock.patch.object(serve, '_load_env', return_value={}):
+            self.assertEqual(serve._fetch_deeprelay_catalog_sync(), [])
+
+    def _fetch(self, rows):
+        payload = json.dumps({'data': rows}).encode()
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return payload
+
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured['url'] = req.full_url
+            captured['auth'] = req.headers.get('Authorization')
+            return Resp()
+
+        with unittest.mock.patch.object(
+                serve, '_load_env',
+                return_value={'DEEPRELAY_API_KEY': 'k'}), \
+             unittest.mock.patch.object(serve.urllib.request, 'urlopen',
+                                        fake_urlopen):
+            data = serve._fetch_deeprelay_catalog_sync()
+        return data, captured
+
+    def test_chat_rows_translate_through_type_path(self):
+        rows = [
+            _dr_row('deepseek-v4-pro', name='DeepSeek V4 Pro 0813'),
+            _dr_row('flux-image', cat='image', prompt=900, completion=900),
+            _dr_row('veo-video', cat='video'),
+        ]
+        data, captured = self._fetch(rows)
+        self.assertEqual(captured['url'], 'https://api.deeprelay.ai/v1/models')
+        self.assertEqual(captured['auth'], 'Bearer k')
+        self.assertEqual([m['id'] for m in data], ['deeprelay/deepseek-v4-pro'])
+        entry = data[0]
+        self.assertEqual(entry['name'], 'DeepSeek V4 Pro 0813')
+        # 132 cents per 1M tokens -> 1.32e-6 per token.
+        self.assertAlmostEqual(
+            float(entry['pricing']['prompt']), 1.32e-6, places=12)
+        self.assertAlmostEqual(
+            float(entry['pricing']['completion']), 3.96e-6, places=12)
+        self.assertEqual(entry['architecture']['input_modalities'], ['text'])
+        self.assertEqual(entry['context_length'], 1048576)
+
+    def test_rows_without_the_type_tag_are_dropped(self):
+        row = _dr_row('tagless')
+        del row['category']
+        data, _captured = self._fetch([row])
+        self.assertEqual(data, [])
+
+    def test_non_dict_and_idless_rows_are_skipped(self):
+        data, _captured = self._fetch(['nope', {'id': ''}, None])
+        self.assertEqual(data, [])
+
+
+class ProviderRegistries(unittest.TestCase):
+    """The dialing side of the deeprelay integration: a transport entry, a
+    cap constant, and a refresh-level check that the catalog registry can
+    resolve the deeprelay fetcher by name. PROVIDER_CATALOGS is trimmed to
+    openrouter by the offline conftest fixture, so registry membership for
+    deeprelay is proven through the refresh path, not a dict read."""
+
+    def test_deeprelay_transport_and_cap_registered(self):
+        self.assertIn('deeprelay', serve.DIALING_PROVIDERS)
+        entry = serve._PROVIDER_DIALING['deeprelay']
+        self.assertEqual(entry['base_url'],
+                         'https://api.deeprelay.ai/v1/chat/completions')
+        self.assertEqual(entry['api_key_env'], 'DEEPRELAY_API_KEY')
+        # The cap resolves through serve at call time (env_name_of
+        # convention), so the module constant must exist.
+        self.assertTrue(hasattr(serve, 'DEEPRELAY_SPEND_CAP_USD'))
+
+    def test_every_cataloged_provider_is_dialable(self):
+        # conftest trims PROVIDER_CATALOGS to openrouter offline; the
+        # invariant that holds under the trim is subset, and the dialing
+        # side is complete (never trimmed).
+        self.assertLessEqual(set(serve.PROVIDER_CATALOGS),
+                             set(serve.DIALING_PROVIDERS))
+        self.assertLessEqual(set(serve._PROVIDER_DIALING),
+                             set(serve.DIALING_PROVIDERS))
+
+    def test_refresh_syncs_deeprelay_rows_through_the_registry(self):
+        # Full chain, no fetcher mock: registry name -> _fetch_deeprelay_
+        # catalog_sync -> spec (type_path filter, cents/1M scaling) ->
+        # deeprelay's model_provider_catalog slice.
+        rows = [
+            _dr_row('deepseek-v4-pro', name='DeepSeek V4 Pro 0813'),
+            _dr_row('flux-image', cat='image', prompt=900, completion=900),
+            _dr_row('veo-video', cat='video'),
+        ]
+        payload = json.dumps({'data': rows}).encode()
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return payload
+
+        with unittest.mock.patch.object(
+                serve, 'PROVIDER_CATALOGS',
+                {'deeprelay': '_fetch_deeprelay_catalog_sync'}), \
+             unittest.mock.patch.object(
+                 serve, '_load_env',
+                 return_value={'DEEPRELAY_API_KEY': 'k'}), \
+             unittest.mock.patch.object(
+                 serve.urllib.request, 'urlopen', return_value=Resp()), \
+             unittest.mock.patch.object(serve, 'MODEL_BAND_PURPOSE', {}), \
+             unittest.mock.patch.object(
+                 serve, '_sync_model_catalog', return_value=0), \
+             unittest.mock.patch.object(
+                 serve, '_ingest_catalog_benchmarks', return_value=0), \
+             unittest.mock.patch.object(
+                 serve, '_ingest_aa_leaderboard', return_value=0), \
+             unittest.mock.patch.object(
+                 serve, '_ingest_mmmu_leaderboard', return_value=0), \
+             unittest.mock.patch.object(
+                 serve, '_ingest_hf_open_llm_fallback', return_value=0), \
+             unittest.mock.patch.object(
+                 serve, '_verify_model_works_sync', return_value=True), \
+             unittest.mock.patch.object(serve, 'log_action'):
+            asyncio.run(serve.refresh_model_tiers())
+        with serve._db() as conn:
+            rows_db = conn.execute(
+                'SELECT model_id, name, price_per_m, prompt_price '
+                'FROM model_provider_catalog WHERE provider = ?',
+                ('deeprelay',)).fetchall()
+        self.assertEqual(rows_db, [('deeprelay/deepseek-v4-pro',
+                                    'DeepSeek V4 Pro 0813', 5.28, 1.32e-6)])
+
+
 class RefreshIntegratesProviders(unittest.TestCase):
     """refresh_model_tiers: every registered provider is fetched, the union
     drives the canonical sync and the score backfills, and the band pools

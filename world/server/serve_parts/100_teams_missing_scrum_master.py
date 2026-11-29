@@ -429,6 +429,10 @@ CHEAPERINFERENCE_SPEND_CAP_USD = float(_load_env().get('CHEAPERINFERENCE_SPEND_C
 # when the promo budget is spent, _pick_provider skips nous and every band
 # falls back to the regular dialing providers automatically.
 NOUS_SPEND_CAP_USD = float(_load_env().get('NOUS_SPEND_CAP_USD', '20') or 0)
+# Deeprelay (operator key 2026-11-29): dialing spend cap -- placeholder
+# value pending the operator's number; when spent, _pick_provider skips
+# deeprelay and every band falls back to the other dialing providers.
+DEEPRELAY_SPEND_CAP_USD = float(_load_env().get('DEEPRELAY_SPEND_CAP_USD', '5') or 0)
 # The shared model-router pool (operator, 2026-11-13): OpenRouter and
 # Straitly draw from ONE monthly budget -- not a hard half each. Either
 # router may spend the whole pool; THIS gate at the transport is the binding

@@ -645,6 +645,25 @@ _PROVIDER_CATALOG_SPECS = {
         'modalities_path': ('architecture', 'input_modalities'),
         'name_path': ('name',),
     },
+    'deeprelay': {
+        # Deeprelay (api.deeprelay.ai) — OpenAI-compatible /v1/models,
+        # one catalog for chat/image/video/embedding rows. Rows are FLAT
+        # (no `type` field): the chat tag rides category/modality, pricing
+        # is USD CENTS per 1M tokens, and `name` carries a human label.
+        # Chat rows carry no vision signal, so the default text-only
+        # modality applies; image/video rows cannot dial a chat transport
+        # and are dropped with the rest of chat_types filtering.
+        'url': 'https://api.deeprelay.ai/v1/models',
+        'key_env': 'DEEPRELAY_API_KEY',
+        'items_path': 'data',
+        'chat_types': ('chat',),
+        'type_path': ('category',),
+        'price_unit': 1e-8,   # cents per MILLION tokens -> per token
+        'price_input': ('pricing', 'input_per_1m_tokens_cents'),
+        'price_output': ('pricing', 'output_per_1m_tokens_cents'),
+        'context_path': ('context_length',),
+        'name_path': ('name',),
+    },
 }
 
 
@@ -691,8 +710,19 @@ def _fetch_provider_catalog_sync(spec):
     for m in rows:
         if not isinstance(m, dict) or not m.get('id'):
             continue
-        if chat_types and m.get('type') not in chat_types:
-            continue
+        if chat_types:
+            # The type tag usually rides row['type'] (cheaperinference);
+            # specs may point elsewhere (deeprelay: category). A row
+            # without the tag is never chat-capable.
+            if 'type_path' in spec:
+                try:
+                    type_value = _spec_dig(m, spec['type_path'])
+                except (KeyError, TypeError):
+                    continue
+            else:
+                type_value = m.get('type')
+            if type_value not in chat_types:
+                continue
         try:
             prompt = float(_spec_dig(m, spec['price_input'])) * unit
             completion = float(_spec_dig(m, spec['price_output'])) * unit
@@ -751,6 +781,14 @@ def _fetch_nous_catalog_sync():
     an unconfigured provider contributes nothing to the sync instead of
     failing the whole refresh (keyed off the spec's key_env)."""
     return _fetch_provider_catalog_sync(_PROVIDER_CATALOG_SPECS['nous'])
+
+
+def _fetch_deeprelay_catalog_sync():
+    """Empty list when DEEPRELAY_API_KEY is unset -- same per-provider
+    fail-open as the rest of the registry: an unconfigured provider
+    contributes nothing to the sync instead of failing the whole refresh
+    (keyed off the spec's key_env)."""
+    return _fetch_provider_catalog_sync(_PROVIDER_CATALOG_SPECS['deeprelay'])
 
 
 def _bucket_models_by_price(models):
