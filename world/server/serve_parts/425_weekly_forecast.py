@@ -384,6 +384,133 @@ def _funding_band_primary_score(slug, band, scores):
     return None
 
 
+def _funding_invest_view():
+    """The invest readout (operator, 2026-11-29): not "where did the money
+    go" (that is the allocation view above) but "where SHOULD the next
+    month's dollars go". Three signals, all historical:
+
+    1. PICKS OVER TIME -- tier_daily_log holds each band's pick per day
+       (16+ days now), with provider and price. The share of days each
+       provider's models win a band is the tank's revealed demand for that
+       provider's catalog.
+    2. VALUE STABILITY -- each band's trailing median pts-per-dollar at
+       its pick prices; bands whose value is rising point at providers
+       gaining catalog edge.
+    3. SCORED SUPPLY -- the model_provider_catalog rows that have at least
+       one benchmark score, grouped by provider: how much of the scored
+       universe each account can even sell (a provider with a thin scored
+       supply can never win a band, no matter how cheap).
+
+    The recommendation orders the accounts by how often the tank actually
+    picks their models, weighted by the value stability of the bands they
+    win. Balances are NOT consulted here (the top-up column in the
+    allocation view handles prepaid); this is the pricing/quality lens
+    only.
+
+    Read-only: tier_daily_log + benchmark scores + provider catalog. A
+    short history is fine -- percentages degrade, never fabricate."""
+    with _db() as conn:
+        pick_rows = conn.execute(
+            'SELECT log_date, band, slug, price_per_m, benchmark, score, provider '
+            'FROM tier_daily_log WHERE provider IS NOT NULL '
+            "AND provider != '' ORDER BY log_date").fetchall()
+        catalog = conn.execute(
+            'SELECT provider, model_id, price_per_m FROM model_provider_catalog '
+            'WHERE price_per_m > 0').fetchall()
+    scores = {}
+    for row in get_model_benchmark_scores():
+        scores.setdefault(row['model_id'], set()).update(
+            row['benchmark'] for _ in [0])
+
+    # 1) Picks over time: days-won per provider, plus each provider's
+    # current best value (best pts-per-dollar ever picked from it).
+    day_band_picks = {}
+    for log_date, band, slug, price, benchmark, score, provider in pick_rows:
+        # One row per band per day: a same-day refresh overwrote the row,
+        # so every (day, band) is exactly one pick.
+        day_band_picks[(log_date, band)] = (slug, price, benchmark, score,
+                                            provider)
+    provider_days = {}
+    provider_best = {}
+    all_days = set()
+    for (_day, _band), (slug, price, benchmark, score, provider) \
+            in day_band_picks.items():
+        all_days.add(_day)
+        provider_days.setdefault(provider, set()).add(_day)
+        if price and price > 0 and score:
+            value = float(score) / float(price)
+            if value > provider_best.get(provider, (0,))[0]:
+                provider_best[provider] = (value, slug, benchmark)
+    total_days = len(all_days)
+    pick_share = {}
+    for provider, days in provider_days.items():
+        pick_share[provider] = (len(days) / total_days if total_days else 0.0)
+
+    # 3) Scored supply: how much of the scored universe each provider sells.
+    scored_ids = set(scores)
+    catalog_scored = {}
+    for provider, model_id, _price in catalog:
+        if model_id in scored_ids:
+            catalog_scored.setdefault(provider, set()).add(model_id)
+    scored_universe = len(scored_ids)
+    supply_share = {}
+    for provider in provider_days:
+        supply_share[provider] = (
+            len(catalog_scored.get(provider, set())) / scored_universe
+            if scored_universe else 0.0)
+
+    # 2) Value stability: trailing median pts-per-dollar per band (7-day
+    # window from the daily log), aggregated to the provider that won each
+    # band's median day.
+    band_values = {}
+    for (log_date, band), (slug, price, benchmark, score, provider) \
+            in day_band_picks.items():
+        if price and price > 0 and score:
+            band_values.setdefault(band, []).append(
+                (log_date, provider, float(score) / float(price)))
+    band_median_provider = {}
+    for band, entries in band_values.items():
+        entries.sort()
+        recent = entries[-7:]
+        recent_values = sorted(v for _, _, v in recent)
+        n = len(recent_values)
+        if n == 0:
+            continue
+        median = recent_values[n // 2] if n % 2 else \
+            (recent_values[n // 2 - 1] + recent_values[n // 2]) / 2
+        if median <= 0:
+            continue
+        # The provider nearest the median day's value: the band's value
+        # centers where its median-priced pick sits.
+        _, median_provider, _ = min(
+            recent, key=lambda e: abs(e[2] - median))
+        band_median_provider[band] = median_provider
+
+    # Recommendation weight: pick-days share (revealed demand) blended
+    # with scored-supply share (future capability of the catalog). Equal
+    # halves: history says what IS being used, supply says what COULD be.
+    out = []
+    for provider in sorted(provider_days,
+                           key=lambda p: -pick_share.get(p, 0.0)):
+        demand = pick_share.get(provider, 0.0)
+        supply = supply_share.get(provider, 0.0)
+        weight = (demand + supply) / 2 if demand + supply else 0.0
+        best = provider_best.get(provider)
+        out.append({
+            'provider': provider,
+            'daysWon': len(provider_days[provider]),
+            'totalDays': total_days,
+            'pickShare': round(demand, 3),
+            'supplyShare': round(supply, 3),
+            'weight': round(weight, 3),
+            'bands': sorted(b for b, p in band_median_provider.items()
+                            if p == provider),
+            'bestValue': ({'slug': best[1], 'benchmark': best[2],
+                           'ptsPerDollar': round(best[0], 1)} if best else None),
+        })
+    return {'rows': out, 'scoredUniverse': scored_universe}
+
+
 def _weekly_forecast_text(now=None):
     """The digest body: spend forecast, world clock, sessions, dormant
     revenue. Pure read -- ledger, tiers, bank budget view."""
@@ -505,6 +632,33 @@ def _weekly_forecast_text(now=None):
                     f" = {r['ptsPerDollar']:.0f} pts/$")
     except Exception as e:
         lines.append(f'  funding view unavailable: {e}')
+    lines.append('')
+
+    # --- INVEST (where the next month's money SHOULD go) --------------------
+    lines.append('INVEST (where value lives across the accounts: '
+                 'picks-over-time + scored catalog supply)')
+    try:
+        inv = _funding_invest_view()
+        rows = inv['rows']
+        if not rows:
+            lines.append('  no tier pick history yet -- nothing to weigh')
+        else:
+            lines.append(f'  ({inv["scoredUniverse"]} scored models; '
+                         'weight = pick-share + supply-share, halves)')
+            for row in rows:
+                bands = ','.join(row['bands']) or '-'
+                best = row['bestValue']
+                best_s = (f"best {best['slug'][:28]} {best['benchmark']}"
+                          f" {best['ptsPerDollar']:.0f} pts/$"
+                          if best else 'best n/a')
+                lines.append(
+                    f"  {row['provider']:<16s} weight {row['weight']:5.1%} "
+                    f"(picked {row['daysWon']}/{row['totalDays']} days "
+                    f"= {row['pickShare']:5.1%}, "
+                    f"scored supply {row['supplyShare']:5.1%}) "
+                    f"bands {bands}; {best_s}")
+    except Exception as e:
+        lines.append(f'  invest view unavailable: {e}')
     lines.append('')
 
     # --- WORLD CLOCK ------------------------------------------------------

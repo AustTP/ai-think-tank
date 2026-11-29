@@ -366,5 +366,75 @@ class FundingValueView(unittest.TestCase):
                 conn.execute("DELETE FROM model_benchmark_scores")
 
 
+class FundingInvestView(unittest.TestCase):
+    """_funding_invest_view: where the NEXT month's money should go, from
+    tier_daily_log pick history, the scored-catalog supply, and each
+    provider's trailing band value. Read-only on three tables."""
+
+    def _seed(self, slug='a/m', provider='straitly', price=0.5, score=50.0,
+              benchmark='intelligence_index', days=2, day_offset=0,
+              catalog_scored=False):
+        with serve._db() as conn:
+            for day in range(1, days + 1):
+                conn.execute(
+                    'INSERT INTO tier_daily_log (log_date, band, slug, name, '
+                    'price_per_m, benchmark, score, logged_at, provider, '
+                    'speed_picked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+                    (f'2026-11-{day + day_offset:02d}', 'low', slug, 'M',
+                     price, benchmark, score, 1, provider))
+            if catalog_scored:
+                conn.execute(
+                    'INSERT INTO model_provider_catalog (provider, model_id, '
+                    'name, context_length, prompt_price, completion_price, '
+                    'price_per_m, image_capable, last_seen) '
+                    'VALUES (?, ?, ?, 0, ?, ?, ?, 0, 1)',
+                    (provider, slug, 'M', price, price, price))
+            conn.execute(
+                "INSERT INTO model_benchmark_scores (model_id, benchmark, "
+                "score, source_url, evaluator, checked_at) "
+                "VALUES (?, ?, ?, 'u', 'aa', 1)", (slug, benchmark, score))
+
+    def tearDown(self):
+        with serve._db() as conn:
+            conn.execute('DELETE FROM tier_daily_log')
+            conn.execute('DELETE FROM model_provider_catalog')
+            conn.execute('DELETE FROM model_benchmark_scores')
+
+    def test_pick_share_supply_share_and_weight(self):
+        self._seed('a/m', 'straitly')
+        self._seed('b/m', 'deeprelay', price=0.02, score=32.0,
+                   day_offset=2, catalog_scored=True)
+        view = serve._funding_invest_view()
+        rows = {r['provider']: r for r in view['rows']}
+        # 4 pick-days total: straitly days 1-2, deeprelay days 3-4. Each
+        # provider covers 2 of 4 pick-days = 0.5 each.
+        self.assertEqual(rows['straitly']['pickShare'], 0.5)
+        self.assertEqual(rows['deeprelay']['pickShare'], 0.5)
+        # Supply: straitly has no scored catalog row; deeprelay's one scored
+        # catalog row out of the 2-model scored universe = 0.5.
+        self.assertEqual(rows['straitly']['supplyShare'], 0.0)
+        self.assertEqual(rows['deeprelay']['supplyShare'], 0.5)
+        # Weight is the mean of the halves.
+        self.assertEqual(rows['deeprelay']['weight'], 0.5)
+        self.assertEqual(view['scoredUniverse'], 2)
+
+    def test_best_value_is_pts_per_dollar(self):
+        self._seed('a/m', 'straitly', price=0.1, score=30.0)
+        rows = {r['provider']: r
+                for r in serve._funding_invest_view()['rows']}
+        self.assertEqual(rows['straitly']['bestValue']['ptsPerDollar'], 300.0)
+        self.assertEqual(rows['straitly']['bands'], ['low'])
+
+    def test_no_history_returns_no_rows(self):
+        view = serve._funding_invest_view()
+        self.assertEqual(view['rows'], [])
+
+    def test_digest_renders_invest_section(self):
+        self._seed('a/m', 'straitly', catalog_scored=True)
+        text = serve._weekly_forecast_text(_fri_evening())
+        self.assertIn('INVEST (where value lives', text)
+        self.assertIn('straitly', text)
+
+
 if __name__ == '__main__':
     unittest.main()
