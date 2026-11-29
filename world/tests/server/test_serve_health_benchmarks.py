@@ -830,6 +830,37 @@ class BenchmarkDataSources(unittest.TestCase):
         self.assertEqual(
             serve._match_aa_eval_row('OpenAI: GPT-4.1 Terra', scores), 80.0)
 
+    def test_version_only_overlap_never_matches(self):
+        # 'GLM 5.2' shares only version digits {5, 2} with 'Claude Fable
+        # 5.2' -- two models that shipped the same year, not one model
+        # (2026-11-29). Applies to both AA matchers.
+        page = self._flight_page([
+            ('anthropic/claude-fable-5.2', 'Claude Fable 5.2', 'frontierCode20', '0.488')])
+        scores = serve._aa_eval_scores(page, 'frontierCode20')
+        self.assertIsNone(serve._match_aa_eval_row('GLM 5.2', scores))
+        self.assertIsNone(serve._match_aa_score('GLM 5.2', {'Claude Fable 5.2': 48.8}))
+        # A shared WORD token keeps the genuine match working.
+        self.assertEqual(
+            serve._match_aa_score('GLM-5.2 Prime', {'GLM 5.2': 48.8}), 48.8)
+        page2 = self._flight_page([
+            ('zai/glm-5-2', 'GLM 5.2', 'frontierCode20', '0.488')])
+        self.assertEqual(
+            serve._match_aa_eval_row('z-ai/glm-5.2-prime',
+                                     serve._aa_eval_scores(page2, 'frontierCode20')),
+            48.8)
+
+    def test_dashed_aa_slugs_match_dotted_catalog_versions(self):
+        # AA slugs dash their versions ('glm-5-3'); catalog ids dot them
+        # ('z-ai/glm-5.3'). Before 2026-11-29 the raw-string version guard
+        # made every dotted id fail against every dashed slug, which is why
+        # the GLM family had no coding_index at all.
+        page = self._flight_page([
+            ('zai/glm-5-3', 'GLM-5.3', 'frontierCode20', '0.216')])
+        scores = serve._aa_eval_scores(page, 'frontierCode20')
+        self.assertEqual(serve._match_aa_eval_row('z-ai/glm-5.3', scores), 21.6)
+        self.assertEqual(
+            serve._match_aa_eval_row('deeprelay/glm-5.3-flash', scores), 21.6)
+
     def test_frontiercode2_skips_when_unconfigured(self):
         with unittest.mock.patch('urllib.request.urlopen', side_effect=AssertionError('must not fetch')):
             self.assertEqual(serve._ingest_frontiercode2_leaderboard([self._model('m/m')]), 0)

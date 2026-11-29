@@ -141,6 +141,23 @@ class MergeCatalogs(unittest.TestCase):
             {'straitly': [{'id': 'x/y', 'pricing': {}}]})
         self.assertEqual((union, keep), ([], set()))
 
+    def test_negative_priced_listing_never_shadows_a_sane_one(self):
+        # Vendor router/meta products list NEGATIVE prices (openrouter/auto
+        # at -$2M/M). Cheapest-wins must never let one price the union: the
+        # bucket filter's <= 0 check would then hide the model even though a
+        # sane listing exists elsewhere (2026-11-29).
+        per = {'openrouter': [_model('router/x', 1, 1)],
+               'straitly': [_model('router/x', -2000000, -2000000)]}
+        union, keep = serve._merge_provider_catalogs(per)
+        self.assertEqual(len(union), 1)
+        self.assertEqual(float(union[0]['pricing']['prompt']), 1)
+        self.assertEqual(union[0]['providers'], ['openrouter', 'straitly'])
+
+    def test_negative_only_listing_is_excluded(self):
+        union, keep = serve._merge_provider_catalogs(
+            {'openrouter': [_model('openrouter/auto', -2000000, -2000000)]})
+        self.assertEqual((union, keep), ([], set()))
+
     def test_provider_outside_the_registry_is_not_dropped(self):
         # A registry trim must never silently drop a provider's slice.
         union, keep = serve._merge_provider_catalogs(

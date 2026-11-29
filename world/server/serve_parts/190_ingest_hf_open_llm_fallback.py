@@ -199,6 +199,9 @@ def _merge_provider_catalogs(per_provider):
     table (a row survives as long as ANY provider still sells the model)."""
     merged = {}
     keep_ids = set()
+    # Providers whose only listing of an id is negative-priced still owe
+    # the union entry their provenance once a sane listing creates it.
+    neg_only = {}
     # Registry order first (deterministic), then any provider a caller saw
     # fit to pass that the registry doesn't know yet -- a registry trim (or
     # a provider added before its fetcher is registered) must not silently
@@ -210,19 +213,39 @@ def _merge_provider_catalogs(per_provider):
             if not mid or mid in _PROVIDER_ROUTER_MODELS:
                 continue
             try:
-                price = float(m['pricing']['prompt']) + float(m['pricing']['completion'])
+                prompt_price = float(m['pricing']['prompt'])
+                completion_price = float(m['pricing']['completion'])
             except (KeyError, TypeError, ValueError):
+                continue
+            # Vendor router/meta products carry NEGATIVE list prices
+            # (openrouter/auto, nvidia/switchyard at -$2,000,000/M). Such a
+            # listing never prices the union: it cannot win the
+            # cheapest-wins comparison, poison the canonical row, or -- the
+            # real trap -- shadow a sane listing of the same id from another
+            # provider (the union would carry the negative price, the bucket
+            # filter's <= 0 check would then hide the model entirely, and a
+            # scored model would vanish from every band). Provenance is
+            # still owed when a sane listing exists.
+            if prompt_price < 0 or completion_price < 0:
+                entry = merged.get(mid)
+                if entry is not None:
+                    if provider not in entry['providers']:
+                        entry['providers'].append(provider)
+                else:
+                    neg_only.setdefault(mid, []).append(provider)
                 continue
             keep_ids.add(mid)
             entry = merged.get(mid)
             if entry is None:
                 entry = dict(m)
                 entry['providers'] = [provider]
+                for p in neg_only.pop(mid, []):
+                    entry['providers'].append(p)
                 merged[mid] = entry
                 continue
             if provider not in entry['providers']:
                 entry['providers'].append(provider)
-            if price < float(entry['pricing']['prompt']) + float(entry['pricing']['completion']):
+            if prompt_price + completion_price < float(entry['pricing']['prompt']) + float(entry['pricing']['completion']):
                 entry['pricing'] = m['pricing']
     return list(merged.values()), keep_ids
 

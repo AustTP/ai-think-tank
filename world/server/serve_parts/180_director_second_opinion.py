@@ -1116,20 +1116,26 @@ def _match_aa_score(model_name, aa_scores, min_overlap=0.6):
     """Fuzzy-match a catalog model name against AA's display names. The score
     is the shared-token fraction of the SMALLER token set, so 'GPT-6 Luna Pro'
     matches 'GPT-6 Luna (max)' (3/3) but not 'GPT-6 Luna (low)' with less
-    overlap than a different model's. When several AA variants tie, prefer the
-    'max' / 'default fallback' variant -- the same variant the OpenRouter
-    catalog resolves for its own AA block. Returns None when nothing clears
-    the overlap bar."""
+    overlap than a different model's. The shared tokens must include at
+    least one WORD token: an overlap made entirely of version digits
+    ('GLM 5.2' vs 'Claude Fable 5.2' -> {5, 2}) is never a model-identity
+    match, just two models that shipped in the same year. When several AA
+    variants tie, prefer the 'max' / 'default fallback' variant -- the same
+    variant the OpenRouter catalog resolves for its own AA block. Returns
+    None when nothing clears the overlap bar."""
     nt = _benchmark_name_tokens(model_name)
     if not nt:
         return None
+    _version_atom = re.compile(r'\d+(?:[.-]\d+)*')
     candidates = []
     for key, value in aa_scores.items():
         at = _benchmark_name_tokens(key)
-        inter = len(nt & at)
-        if inter == 0:
+        inter = nt & at
+        if not inter:
             continue
-        candidates.append((inter / min(len(nt), len(at)), key, value))
+        if not any(not _version_atom.fullmatch(t) for t in inter):
+            continue
+        candidates.append((len(inter) / min(len(nt), len(at)), key, value))
     if not candidates:
         return None
     best_score = max(c[0] for c in candidates)
@@ -1315,13 +1321,21 @@ def _aa_eval_scores(html, metric_key):
 def _match_aa_eval_row(model_name, aa_scores):
     """Match a catalog model against one AA evaluation page's rows. Same
     token overlap as _match_aa_score (the rows are AA display names too),
-    with one extra bar: a catalog name carrying a VERSION token the AA name
-    lacks never matches -- a plain overlap match let 'GPT-6.1 Terra' inherit
-    'gpt-4.1''s score (2026-11-25), and a mismatch across a version line is
-    worse than no score at all. Version tokens are read as dotted/dashed
-    atoms ('6.1' == '6-1') so '6.1' does not collide with '6'+'1'."""
+    with two extra bars. One: a catalog name carrying a VERSION token the
+    AA name lacks never matches -- a plain overlap match let 'GPT-6.1 Terra'
+    inherit 'gpt-4.1''s score (2026-11-25), and a mismatch across a version
+    line is worse than no score at all. Version tokens are read as
+    CANONICAL dotted/dashed atoms ('6.1' == '6-1' -- AA slugs dash their
+    versions, catalog ids dot them: glm-5-3 vs glm-5.3 never matched until
+    2026-11-29) so '6.1' does not collide with '6'+'1'. Two: the shared
+    tokens must include at least one WORD token -- an overlap made entirely
+    of version digits ('GLM 5.2' vs 'Claude Fable 5.2' -> {5, 2}) is two
+    models that shipped the same year, not one model."""
+    _version_atom = re.compile(r'\d+(?:[.-]\d+)*')
+
     def version_sig(name):
-        return set(re.findall(r'\d+(?:[.-]\d+)*', (name or '').lower()))
+        return {v.replace('-', '.')
+                for v in _version_atom.findall((name or '').lower())}
 
     nt = _benchmark_name_tokens(model_name)
     if not nt:
@@ -1332,6 +1346,8 @@ def _match_aa_eval_row(model_name, aa_scores):
         at = _benchmark_name_tokens(display)
         inter = nt & at
         if not inter:
+            continue
+        if not any(not _version_atom.fullmatch(t) for t in inter):
             continue
         if version_sig(slug) and model_versions and not (version_sig(slug) & model_versions):
             continue
