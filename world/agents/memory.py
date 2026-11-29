@@ -337,6 +337,148 @@ def _enforce_limits(session_id):
     _spawn_summary_upgrade(session_id)
 
 
+def stm_budget_state(session_id):
+    """The conversation-context budget as the MODEL should see it (paper
+    2611.34147's usage indicator): stored turns vs the turn budget, stored
+    tokens vs the token budget, and the rolling summary's size vs its cap.
+    Returns None when memory is off or the session has nothing yet -- the
+    indicator is a compact-time decision input, never a fabricated zero."""
+    import serve as _serve
+    if not session_id or not _enabled():
+        return None
+    _ensure_tables()
+    try:
+        with _serve._db() as conn:
+            row = _session_row(conn, session_id)
+        if not row or int(row[1]) == 0:
+            return None
+        return {
+            'turns': int(row[1]), 'maxTurns': max(1, int(getattr(_serve, 'STM_MAX_TURNS', 40) or 40)),
+            'tokens': int(row[2]),
+            'maxTokens': max(1, int(getattr(_serve, 'STM_MAX_TOKENS', 8000) or 8000)),
+            'summaryChars': len(row[0] or ''),
+            'summaryCapChars': _SUMMARY_CAP_CHARS,
+        }
+    except Exception:
+        return None
+
+
+_COMPACT_PROTECT_RECENT_TURNS = 6
+_COMPACT_MIN_TURNS = 2
+
+
+def stm_compact_earlier(session_id, upto_turn, summary):
+    """MODEL-DRIVEN compaction (paper 2611.34147): the model chooses WHICH
+    earlier turns to fold into the rolling summary and writes the summary
+    itself, instead of the harness blindly pruning the oldest turns when a
+    threshold trips. The harness path (_enforce_limits) stays as the
+    backstop; this is the model's own lever, used proactively when it judges
+    the budget getting tight.
+
+    Guards: the most recent turns are protected (never compactable) so the
+    model cannot erase what it is currently acting on; at least two stored
+    turns must be folded; the written summary is secret-redacted and capped
+    exactly like the harness recap; and the fold REPLACES those turns'
+    content with the summary, so nothing the model judged dispensable is
+    lost to later turns -- it is condensed, on the model's word. Returns a
+    dict {pruned, tokensFreed, summaryChars} or None on any refused input
+    (refusal is the honest outcome: the model sees the budget state and can
+    decide differently)."""
+    import serve as _serve
+    if not session_id or not _enabled():
+        return None
+    try:
+        upto_turn = int(upto_turn)
+    except (TypeError, ValueError):
+        return None
+    summary = _redact_secrets(str(summary or '').strip())
+    if not summary:
+        return None
+    summary = summary[:_SUMMARY_CAP_CHARS]
+    _ensure_tables()
+    try:
+        with _serve._db() as conn:
+            row = _session_row(conn, session_id)
+            turn_count, old_summary = row[1], row[0] or ''
+            # The protected window: turns the model may still be acting on.
+            max_fordable = turn_count - _COMPACT_PROTECT_RECENT_TURNS
+            if upto_turn > max_fordable:
+                return None
+            pruned_rows = conn.execute(
+                'SELECT id, token_count FROM stm_messages '
+                'WHERE session_id = ? AND turn <= ? ORDER BY turn ASC',
+                (session_id, upto_turn),
+            ).fetchall()
+            if len(pruned_rows) < _COMPACT_MIN_TURNS:
+                return None
+            merged = _redact_secrets(
+                f"{old_summary}\n{summary}".strip()) if old_summary else summary
+            if len(merged) > _SUMMARY_CAP_CHARS:
+                merged = merged[-_SUMMARY_CAP_CHARS:]
+            pruned_tokens = sum(int(r[1] or 0) for r in pruned_rows)
+            conn.execute(
+                'UPDATE stm_sessions SET summary = ?, turn_count = turn_count - ?, '
+                'token_count = token_count - ?, updated_at = ? WHERE session_id = ?',
+                (merged, len(pruned_rows), pruned_tokens, time.time(), session_id),
+            )
+            conn.execute(
+                'DELETE FROM stm_messages WHERE id IN (%s)'  # nosec B608 -- placeholder count only, values are bound parameters
+                % ','.join('?' * len(pruned_rows)),
+                tuple(r[0] for r in pruned_rows),
+            )
+        return {'pruned': len(pruned_rows), 'tokensFreed': pruned_tokens,
+                'summaryChars': len(merged)}
+    except Exception as e:
+        print(f'[memory] model compaction failed: {e}', flush=True)
+        return None
+
+
+def manage_context_tool(session_id, agent_id, args):
+    """The model-facing context API (paper 2611.34147) for the ask lane:
+    'usage' reports the conversation budget state; 'compact' folds the
+    earlier turns the MODEL picked into the rolling summary. Compactions are
+    audit-logged so per-model compaction behavior is observable (the paper's
+    finding: models differ widely in how they use the API). Returns plain
+    text the model can read."""
+    import serve as _serve
+    if not session_id:
+        return 'No conversation session is active; there is no context to manage.'
+    action = str(((args or {}).get('action') or '')).strip().lower()
+    if action == 'usage':
+        state = stm_budget_state(session_id)
+        if not state:
+            return 'No conversation context stored yet (fresh session).'
+        return (
+            f"Conversation context: {state['turns']}/{state['maxTurns']} turns, "
+            f"~{state['tokens']}/{state['maxTokens']} tokens budget; rolling summary "
+            f"{state['summaryChars']}/{state['summaryCapChars']} chars. The most recent "
+            f"{_COMPACT_PROTECT_RECENT_TURNS} turns are protected from compaction.")
+    if action == 'compact':
+        result = stm_compact_earlier(
+            session_id,
+            (args or {}).get('uptoTurn'),
+            (args or {}).get('summary'))
+        if result is None:
+            return (
+                'Compaction refused: pass action="compact" with a summary of the '
+                'turns to fold and uptoTurn = the highest turn number to fold '
+                '(must be at least 2 stored turns and below the protected recent '
+                'window). Nothing was changed.')
+        try:
+            _serve.log_action(agent_id or 'system', 'model_context_compaction',
+                              {'session': str(session_id)[:60],
+                               'uptoTurn': (args or {}).get('uptoTurn'),
+                               **result}, authorized=True)
+        except Exception:
+            pass
+        return (f"Compacted {result['pruned']} earlier turns "
+                f"(~{result['tokensFreed']} tokens) into the rolling summary "
+                f"({result['summaryChars']} chars). The summary rides in the system "
+                'prompt on the next ask; the folded turns are no longer in the '
+                'message list.')
+    return 'manage_context: action must be "usage" or "compact".'
+
+
 def _rule_based_summary(text):
     """Cheap deterministic recap of pruned turns (rule-based fallback):
     the first user message, any decision lines, and the last assistant reply.

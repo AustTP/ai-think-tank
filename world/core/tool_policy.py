@@ -33,6 +33,11 @@ _PREPARE_TOOLS = frozenset({
     'download_file', 'youtube_transcript', 'mark_mailbox_read', 'pulse_watch', 'browser_step',
     'browser_act', 'solve_captcha', 'ack_event_stream', 'read_event_stream',
     'read_object_store',
+    # Model-driven conversation compaction (2026-11-29): mutates ONLY the
+    # caller's own session memory (redacted, size-capped, protected recent
+    # window, audit-logged) -- a prepare-tier side effect like save_note,
+    # never shared state.
+    'manage_context',
 })
 _COMMIT_TOOLS = frozenset({
     'apify_run_actor', 'create_calendar_event', 'append_google_sheet_row',

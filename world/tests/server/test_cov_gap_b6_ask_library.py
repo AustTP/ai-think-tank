@@ -155,6 +155,93 @@ class AskCoreToolDispatchTest(unittest.TestCase):
         self.assertEqual(result['reply'], 'final answer')
 
 
+class ManageContextToolTest(unittest.TestCase):
+    """Model-driven context management (paper 2611.34147): an ask riding a
+    session exposes the context API (usage + model-chosen compaction), a
+    stateless ask does not, and the dispatch reaches the memory module."""
+
+    def _run(self, script=None, session_id=None):
+        """Run the real _ask_core with a loop fake that records the offered
+        tool names and the tool results, and returns both."""
+        seen = {'tools': [], 'results': []}
+
+        def fake_loop(model, messages, tools, execute_tool, max_iterations,
+                      max_tokens, **kwargs):
+            seen['tools'] = [t['function']['name'] for t in tools
+                             if isinstance(t, dict)
+                             and 'function' in (t or {})]
+            seen['system'] = messages[0]['content']
+            for name, args in (script or []):
+                seen['results'].append(execute_tool(name, args))
+            return 'final answer'
+        patches = [
+            mock.patch.object(sim, '_eligible_candidates',
+                              return_value=['agent-2']),
+            mock.patch.object(serve, '_resolve_model_tier', return_value='m'),
+            mock.patch.object(serve, 'get_or_create_agent_key', return_value='k'),
+            mock.patch.object(serve, '_call_agent_tool_loop', fake_loop),
+            mock.patch.object(serve, 'idempotent_tool_call',
+                              side_effect=lambda aid, tid, raw, name, args:
+                              raw(name, args)),
+            mock.patch.object(serve, 'log_action'),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            result = asyncio.run(serve._ask_core(
+                _roster_state(), 'question', session_id=session_id))
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        return result, seen
+
+    def test_offered_with_session_absent_stateless(self):
+        state_result, seen = self._run(session_id='sess-mctx-1')
+        self.assertEqual(state_result['reply'], 'final answer')
+        self.assertIn('manage_context', seen['tools'])
+        _stateless, seen_stateless = self._run()
+        self.assertNotIn('manage_context', seen_stateless['tools'])
+
+    def test_budget_indicator_in_system_prompt(self):
+        serve.stm_append('sess-mctx-2', 'user', 'earlier question')
+        _result, seen = self._run(session_id='sess-mctx-2')
+        self.assertIn('CONVERSATION CONTEXT', seen['system'])
+        self.assertIn('/40 turns', seen['system'])
+
+    def test_usage_action_reads_budget(self):
+        serve.stm_append('sess-mctx-3', 'user', 'turn one')
+        result, seen = self._run(
+            script=[('manage_context', {'action': 'usage'})],
+            session_id='sess-mctx-3')
+        self.assertIn('manage_context', result['tools'])
+        self.assertTrue(any('1/40 turns' in r for r in seen['results']),
+                        seen['results'])
+
+    def test_compact_action_folds_chosen_turns(self):
+        for i in range(9):
+            serve.stm_append('sess-mctx-4', 'user', f'turn {i} content')
+        result, seen = self._run(
+            script=[('manage_context',
+                     {'action': 'compact', 'uptoTurn': 3,
+                      'summary': 'the player discussed turns 0-3'})],
+            session_id='sess-mctx-4')
+        self.assertTrue(any('Compacted 3 earlier turns' in r
+                            for r in seen['results']), seen['results'])
+        summary, history = serve.stm_history('sess-mctx-4')
+        self.assertIn('turns 0-3', summary)
+        # 6 surviving turns + the ask's own user/assistant exchange.
+        self.assertEqual(len(history), 8)
+
+    def test_compaction_refusal_is_honest(self):
+        serve.stm_append('sess-mctx-5', 'user', 'only turn')
+        _result, seen = self._run(
+            script=[('manage_context',
+                     {'action': 'compact', 'uptoTurn': 1, 'summary': 'x'})],
+            session_id='sess-mctx-5')
+        self.assertTrue(any('refused' in r for r in seen['results']),
+                        seen['results'])
+
+
 class BoundaryCheckListContentTest(unittest.TestCase):
     def test_list_content_with_bad_text_is_rejected(self):
         with mock.patch.object(serve, 'verify_external_boundaries',

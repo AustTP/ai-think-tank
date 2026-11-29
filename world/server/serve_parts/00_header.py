@@ -542,8 +542,10 @@ from agents.memory import (  # noqa: E402,F401
     cleanup_expired_sessions,
     ltm_maybe_extract,
     ltm_recall,
+    manage_context_tool,
     memory_context,
     stm_append,
+    stm_budget_state,
     stm_history,
 )
 # Scoped access to the player's own folders (Desktop, Downloads) and iCloud

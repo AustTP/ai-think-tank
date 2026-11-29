@@ -245,6 +245,20 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
             memory_blocks.append("RECAP OF THE EARLIER CONVERSATION:\n" + mctx['summary'])
         if memory_blocks:
             system = system + '\n\n' + '\n\n'.join(memory_blocks)
+        # Model-driven context management (paper 2611.34147): the model sees
+        # its own conversation budget and can compact earlier turns IT judges
+        # dispensable via the manage_context tool, instead of only the
+        # harness blindly pruning the oldest turns when a threshold trips.
+        budget = stm_budget_state(session_id)
+        if budget:
+            system = system + (
+                f"\n\nCONVERSATION CONTEXT: {budget['turns']}/{budget['maxTurns']} turns "
+                f"kept, ~{budget['tokens']}/{budget['maxTokens']} tokens budget; rolling "
+                f"summary {budget['summaryChars']}/{budget['summaryCapChars']} chars. "
+                "When the budget is getting tight, call manage_context: 'usage' "
+                "reports this state again; 'compact' (with a summary + uptoTurn) "
+                "folds the earlier turns YOU choose into the rolling summary -- "
+                "the most recent turns are protected.")
     user = (f"## Player's fresh question\n{question}" if not has_context
             else f"## Player's latest message\n{question}")
     messages = [{'role': 'system', 'content': system}]
@@ -353,6 +367,40 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
     ask_escalate_chain = None
     if ask_force_first_tool:
         ask_escalate_chain = [s for s in (_mid_tier_slug(), _model_tier_slug('high')) if s]
+
+    # Model-driven context management (paper 2611.34147): an ongoing
+    # conversation exposes the context API so the model decides when and
+    # what to compact, instead of only the harness's threshold pruning.
+    _context_tool = None
+    if mctx is not None:
+        _context_tool = {
+            'type': 'function',
+            'function': {
+                'name': 'manage_context',
+                'description':
+                    "Manage this conversation's context yourself. action='usage' "
+                    "reports the conversation budget (turns kept / budget, tokens "
+                    "used / budget, rolling-summary size). action='compact' folds "
+                    "the EARLIER turns you choose into the rolling summary and "
+                    "removes them from the message list -- pass a 'summary' "
+                    "capturing what must survive (decisions, durable facts, open "
+                    "threads) and 'uptoTurn' = the highest turn number to fold. "
+                    "The most recent turns are protected and cannot be compacted. "
+                    "Use it proactively when the budget is getting tight rather "
+                    "than letting the harness blindly prune the oldest turns later.",
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'action': {'type': 'string', 'enum': ['usage', 'compact']},
+                        'summary': {'type': 'string',
+                                    'description': 'For compact: what must survive the fold.'},
+                        'uptoTurn': {'type': 'integer',
+                                     'description': 'For compact: fold all stored turns with number <= this.'},
+                    },
+                    'required': ['action'],
+                },
+            },
+        }
 
     def _execute_tool_raw(name, args):
         # Every tool result is external data -> wrap BEFORE it can reach a model.
@@ -491,6 +539,12 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
                 'allowedMethods': (args or {}).get('allowedMethods') or ['GET'],
             }, agent_key)
             return json.dumps(result)[:2000]
+        if name == 'manage_context':
+            # Model-driven compaction of this conversation's own history
+            # (paper 2611.34147): usage read + model-chosen fold. Session-only
+            # (stateless asks have no context to manage).
+            tools_used.append(name)
+            return manage_context_tool(session_id, pick, args)
         if name in ('x_trending_topics', 'search_linkedin_posts'):
             tools_used.append(name)
             return _treg_tool(name, args)
@@ -567,6 +621,8 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
         tools = tools + [_LOCAL_FILE_TOOL, _READ_STORE_TOOL]
     if APP_ACCESS_ENABLED and _effective_app_grants(state):
         tools = tools + [_APP_SCRIPT_TOOL]
+    if _context_tool is not None:
+        tools = tools + [_context_tool]
     try:
         import content as _content
         tools = tools + [_content._PROJECT_BOARD_TOOL]

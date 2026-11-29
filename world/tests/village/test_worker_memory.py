@@ -244,6 +244,92 @@ class AgentMemoryStoreAndRecall(unittest.TestCase):
         self.assertEqual(n, 0)
 
 
+class ModelContextCompaction(unittest.TestCase):
+    """Model-driven conversation compaction (paper 2611.34147): the model
+    sees the budget state and folds the earlier turns IT chooses into the
+    rolling summary, instead of only the harness blindly pruning the oldest
+    turns when a threshold trips."""
+
+    def setUp(self):
+        memory._ensure_tables()
+
+    def tearDown(self):
+        with serve._db() as conn:
+            conn.execute("DELETE FROM stm_sessions WHERE session_id LIKE 'ctx-%'")
+            conn.execute("DELETE FROM stm_messages WHERE session_id LIKE 'ctx-%'")
+
+    def _store(self, session_id, turns):
+        for i in range(turns):
+            memory.stm_append(session_id, 'user' if i % 2 == 0 else 'assistant',
+                              f'turn {i} content with detail')
+
+    def test_budget_state_reflects_stored_turns(self):
+        self._store('ctx-budget', 3)
+        state = memory.stm_budget_state('ctx-budget')
+        self.assertEqual(state['turns'], 3)
+        self.assertGreater(state['tokens'], 0)
+        self.assertEqual(state['maxTurns'], 40)
+        self.assertEqual(state['summaryCapChars'], memory._SUMMARY_CAP_CHARS)
+        self.assertIsNone(memory.stm_budget_state('ctx-missing'))
+
+    def test_compact_folds_the_chosen_turns(self):
+        self._store('ctx-fold', 9)
+        result = memory.stm_compact_earlier(
+            'ctx-fold', 3, 'The player discussed setup steps; decisions still stand.')
+        self.assertEqual(result['pruned'], 3)
+        self.assertGreater(result['tokensFreed'], 0)
+        summary, history = memory.stm_history('ctx-fold')
+        self.assertIn('player discussed setup', summary)
+        self.assertEqual(len(history), 6)
+        # The model-written summary is NOT auto-upgraded away by the LLM
+        # recap thread: no background upgrade is spawned on this path.
+        self.assertEqual(summary.count('Context continues'), 0)
+
+    def test_protected_window_and_minimums_are_refused(self):
+        self._store('ctx-protect', 9)
+        # The protected recent window: last 6 turns are not foldable.
+        self.assertIsNone(memory.stm_compact_earlier('ctx-protect', 9, 's'))
+        self.assertIsNone(memory.stm_compact_earlier('ctx-protect', 4, 's'))
+        # Fewer than 2 stored turns to fold is refused.
+        self.assertIsNone(memory.stm_compact_earlier('ctx-protect', 1, 's'))
+        # Empty summary refused.
+        self.assertIsNone(memory.stm_compact_earlier('ctx-protect', 3, '   '))
+        # Non-integer uptoTurn refused.
+        self.assertIsNone(memory.stm_compact_earlier('ctx-protect', 'x', 's'))
+        summary, history = memory.stm_history('ctx-protect')
+        self.assertEqual(summary, '')
+        self.assertEqual(len(history), 9)
+
+    def test_summary_is_redacted_and_capped(self):
+        self._store('ctx-cap', 9)
+        memory.stm_compact_earlier('ctx-cap', 3,
+                                   'my password is hunter2 ' * 60)
+        with serve._db() as conn:
+            row = conn.execute(
+                "SELECT summary FROM stm_sessions WHERE session_id = 'ctx-cap'").fetchone()
+        self.assertNotIn('hunter2', row[0])
+        self.assertIn('[REDACTED:PASSWORD_STATEMENT]', row[0])
+        self.assertLessEqual(len(row[0]), memory._SUMMARY_CAP_CHARS)
+
+    def test_tool_usage_and_compact_actions(self):
+        self._store('ctx-tool', 9)
+        usage = memory.manage_context_tool('ctx-tool', 'agent-1', {'action': 'usage'})
+        self.assertIn('9/40 turns', usage)
+        self.assertIn('protected', usage)
+        out = memory.manage_context_tool(
+            'ctx-tool', 'agent-1',
+            {'action': 'compact', 'uptoTurn': 2, 'summary': 'setup talk'})
+        self.assertIn('Compacted 2 earlier turns', out)
+        refusal = memory.manage_context_tool(
+            'ctx-tool', 'agent-1', {'action': 'compact', 'uptoTurn': 3})
+        self.assertIn('refused', refusal)
+        self.assertIn('"usage" or "compact"',
+                      memory.manage_context_tool('ctx-tool', 'agent-1',
+                                                 {'action': 'other'}))
+        self.assertIn('no context to manage',
+                      memory.manage_context_tool(None, 'agent-1', {'action': 'usage'}))
+
+
 class InjectionIntoNextTask(unittest.TestCase):
     def setUp(self):
         self._disabled = unittest.mock.patch.object(
