@@ -944,13 +944,38 @@ class TierValueRatiosTest(unittest.TestCase):
     def test_thin_history(self):
         conn = mock.Mock()
         conn.execute.return_value.fetchall.return_value = [
-            ('b', 'today', 1.0, 2.0)]
+            ('b', 'today', 1.0, 2.0, 'm')]
         cm = mock.MagicMock()
         cm.__enter__.return_value = conn
         with mock.patch.object(serve, '_db', return_value=cm), \
              mock.patch('time.strftime', return_value='today'), \
              mock.patch('time.gmtime'):
             self.assertEqual(serve.tier_value_ratios(), {'b': 1.0})
+
+    def test_history_only_counts_same_benchmark(self):
+        # The band benchmark is an ordered chain, so an instrument switch
+        # (coding led by kingbench4 from 2026-11-29, coding_index before)
+        # changes the score scale. Comparing across the switch would report
+        # a fake value jump; the baseline only counts same-benchmark days,
+        # and a switched band stays neutral (1.0) until the new instrument
+        # has >= 2 history days of its own.
+        conn = mock.Mock()
+        conn.execute.return_value.fetchall.return_value = [
+            ('coding', '2026-11-29', 0.02, 55.33, 'kingbench4'),
+            ('coding', '2026-11-28', 0.08, 31.22, 'coding_index'),
+            ('coding', '2026-11-27', 0.08, 31.22, 'coding_index'),
+            ('low', '2026-11-29', 1.0, 40.0, 'm'),
+            ('low', '2026-11-28', 1.0, 20.0, 'm'),
+            ('low', '2026-11-27', 1.0, 20.0, 'm'),
+        ]
+        cm = mock.MagicMock()
+        cm.__enter__.return_value = conn
+        with mock.patch.object(serve, '_db', return_value=cm), \
+             mock.patch('time.strftime', return_value='2026-11-29'), \
+             mock.patch('time.gmtime'):
+            ratios = serve.tier_value_ratios()
+        self.assertEqual(ratios['coding'], 1.0)          # scale switch: neutral
+        self.assertEqual(ratios['low'], 2.0)             # same-benchmark history works
 
 
 class SimVillageTest(unittest.TestCase):

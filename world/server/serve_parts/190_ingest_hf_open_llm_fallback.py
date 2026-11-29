@@ -1113,22 +1113,29 @@ def tier_value_ratios():
     band's trailing 7-day median value (excluding today). >1.0 means today's
     pick is a stronger value than usual (cheap day for that band); <1.0
     means weaker (expensive day). Bands with fewer than 2 history days
-    return 1.0 (neutral -- not enough data to judge). Read by the sim's
-    assignment loop to throttle non-urgent work in contracted bands."""
+    return 1.0 (neutral -- not enough data to judge). History rows count
+    ONLY on the same benchmark as today's pick: the band benchmark is an
+    ordered chain, so an instrument switch (coding led by kingbench4 from
+    2026-11-29, coding_index before) changes the score scale, and mixing
+    scales would report a fake value jump until the new benchmark builds
+    its own history. Read by the sim's assignment loop to throttle
+    non-urgent work in contracted bands."""
     today = time.strftime('%Y-%m-%d', time.gmtime())
     with _db() as conn:
         rows = conn.execute(
-            'SELECT band, log_date, price_per_m, score FROM tier_daily_log '
+            'SELECT band, log_date, price_per_m, score, benchmark FROM tier_daily_log '
             'WHERE score IS NOT NULL AND price_per_m > 0 '
             'ORDER BY log_date DESC'
         ).fetchall()
     by_band = {}
-    for band, log_date, price, score in rows:
-        by_band.setdefault(band, []).append((log_date, price, score))
+    for band, log_date, price, score, benchmark in rows:
+        by_band.setdefault(band, []).append((log_date, price, score, benchmark))
     ratios = {}
     for band, entries in by_band.items():
-        today_vals = [(p, s) for d, p, s in entries if d == today]
-        history = [(p, s) for d, p, s in entries if d != today]
+        today_bench = next(b for d, p, s, b in entries if d == today)
+        today_vals = [(p, s) for d, p, s, b in entries if d == today]
+        history = [(p, s) for d, p, s, b in entries
+                   if d != today and b == today_bench]
         if not today_vals or len(history) < 2:
             ratios[band] = 1.0
             continue
