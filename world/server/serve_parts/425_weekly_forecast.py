@@ -27,6 +27,7 @@
 # push), so it needs no change-window. Scheduling is zone-aware
 # (America/New_York) so DST can never drift the fire time.
 import json
+import math as _math
 import time
 import urllib.request
 import zoneinfo as _zoneinfo
@@ -511,6 +512,69 @@ def _funding_invest_view():
     return {'rows': out, 'scoredUniverse': scored_universe}
 
 
+def _funding_price_view():
+    """The PRICE readout (operator, 2026-11-29): a pure price-sheet view
+    with NO pick history and NO scores -- the complement to
+    _funding_invest_view, which bakes quality in through the picks. Where
+    INVEST answers 'where does value live', PRICE answers 'what do the
+    accounts' catalogs charge' from model_provider_catalog alone.
+
+    Three computed signals, all from price_per_m:
+
+    1. BAND PLACEMENT -- the tank's own brackets from model_bands.json
+       price_bands (low <0.5, mid <5, high >=5) bucket each provider's
+       catalog: how much cheap supply each account sells, what a uniform
+       one-call-per-model tour would cost, and where a band's budget
+       could even be spent.
+    2. GEO-MEAN PRICE -- the typical exp(price) of a provider's sheet,
+       log-averaged so a $200 flagship cannot sway a catalog of $0.20
+       workers (an arithmetic mean would read openrouter as pricey on the
+       back of its own premium tier).
+    3. AFFORDABILITY WEIGHT -- weight = 1 / geo_mean, normalized across
+       accounts. Cheaper typical catalog, bigger share. This is the
+       percentage the operator can compare against the INVEST weights:
+       a provider that PRICE rates far above its INVEST weight is one the
+       tank is paying a habit premium NOT to use.
+
+    Read-only: model_provider_catalog + price_bands config. Providers
+    with no priced rows are omitted; percentages degrade, never
+    fabricate."""
+    bands_cfg = MODEL_PRICE_BANDS or {'low': (0, 0.5), 'mid': (0.5, 5),
+                                      'high': (5, 50)}
+    with _db() as conn:
+        catalog = conn.execute(
+            'SELECT provider, price_per_m FROM model_provider_catalog '
+            'WHERE price_per_m > 0').fetchall()
+    if not catalog:
+        return {'rows': [], 'totalModels': 0}
+    band_names = sorted(bands_cfg, key=lambda b: bands_cfg[b][0])
+    by_provider = {}
+    for provider, price in catalog:
+        by_provider.setdefault(provider, []).append(float(price))
+    rows = []
+    for provider, prices in by_provider.items():
+        low_p = [p for p in prices if p < bands_cfg.get('low', (0, 0.5))[1]]
+        mid_p = [p for p in prices
+                 if bands_cfg.get('mid', (0.5, 5))[0] <= p < bands_cfg.get(
+                     'mid', (0.5, 5))[1]]
+        geo = _math.exp(sum(_math.log(p) for p in prices) / len(prices))
+        rows.append({
+            'provider': provider,
+            'models': len(prices),
+            'lowModels': len(low_p),
+            'midModels': len(mid_p),
+            'lowTourCost': round(sum(low_p), 2),
+            'geoMean': round(geo, 4),
+            'affordability': round(1.0 / geo, 4),
+        })
+    total_aff = sum(r['affordability'] for r in rows) or 1.0
+    for r in rows:
+        r['weight'] = round(r['affordability'] / total_aff, 3)
+    rows.sort(key=lambda r: -r['weight'])
+    return {'rows': rows, 'totalModels': len(catalog),
+            'bandOrder': band_names}
+
+
 def _weekly_forecast_text(now=None):
     """The digest body: spend forecast, world clock, sessions, dormant
     revenue. Pure read -- ledger, tiers, bank budget view."""
@@ -659,6 +723,28 @@ def _weekly_forecast_text(now=None):
                     f"bands {bands}; {best_s}")
     except Exception as e:
         lines.append(f'  invest view unavailable: {e}')
+    lines.append('')
+
+    # --- PRICE (pure price-sheet view, no picks) ---------------------------
+    lines.append('PRICE (what the accounts charge: catalog prices only, '
+                 'no picks, no scores)')
+    try:
+        pv = _funding_price_view()
+        rows = pv['rows']
+        if not rows:
+            lines.append('  no priced catalog rows -- nothing to weigh')
+        else:
+            lines.append(f'  ({pv["totalModels"]} priced models; '
+                         'weight = 1 / geo-mean price, normalized)')
+            for row in rows:
+                lines.append(
+                    f"  {row['provider']:<16s} weight {row['weight']:5.1%} "
+                    f"({row['models']:3d} models, geo-mean "
+                    f"${row['geoMean']:6.3f}/M; low-band "
+                    f"{row['lowModels']:3d} models, one-call tour "
+                    f"${row['lowTourCost']:6.2f})")
+    except Exception as e:
+        lines.append(f'  price view unavailable: {e}')
     lines.append('')
 
     # --- WORLD CLOCK ------------------------------------------------------

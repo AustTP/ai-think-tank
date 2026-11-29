@@ -436,5 +436,75 @@ class FundingInvestView(unittest.TestCase):
         self.assertIn('straitly', text)
 
 
+class FundingPriceView(unittest.TestCase):
+    """_funding_price_view: the pure price-sheet complement to INVEST.
+    No picks, no scores -- model_provider_catalog prices only, weighted by
+    1 / geo-mean price. Geometric mean because an arithmetic mean lets one
+    $200 flagship reprice a catalog of $0.20 workers."""
+
+    def setUp(self):
+        with serve._db() as conn:
+            conn.execute('DELETE FROM model_provider_catalog')
+
+    def tearDown(self):
+        with serve._db() as conn:
+            conn.execute('DELETE FROM model_provider_catalog')
+
+    def _price(self, provider, price, slug='m'):
+        with serve._db() as conn:
+            conn.execute(
+                'INSERT INTO model_provider_catalog (provider, model_id, '
+                'name, context_length, prompt_price, completion_price, '
+                'price_per_m, image_capable, last_seen) '
+                'VALUES (?, ?, ?, 0, ?, ?, ?, 0, 1)',
+                (provider, slug, 'M', price, price, price))
+
+    def test_geo_mean_resists_a_flagship(self):
+        # cheap provider: two $0.10 workers. expensive provider: same two
+        # workers plus one $200 flagship. Arithmetic means would say 0.10
+        # vs 66.70 (667x); geo-means say 0.10 vs 1.00 (10x) -- the flagship
+        # moves the typical price, it does not own it.
+        self._price('cheap', 0.10, 'c1')
+        self._price('cheap', 0.10, 'c2')
+        self._price('costly', 0.10, 'x1')
+        self._price('costly', 0.10, 'x2')
+        self._price('costly', 200.0, 'flag')
+        rows = {r['provider']: r for r in serve._funding_price_view()['rows']}
+        self.assertEqual(rows['cheap']['geoMean'], 0.1)
+        self.assertAlmostEqual(rows['costly']['geoMean'],
+                               (0.1 * 0.1 * 200.0) ** (1 / 3), places=3)
+        self.assertGreater(rows['cheap']['weight'], rows['costly']['weight'])
+
+    def test_zero_and_negative_prices_are_excluded(self):
+        # -2,000,000 prices (promo artifacts) and free $0 rows are not
+        # real sheet prices; a view that let them in would award infinite
+        # or negative weight.
+        self._price('p', 0.0, 'free')
+        self._price('p', -2000000.0, 'promo')
+        self._price('p', 1.0, 'real')
+        view = serve._funding_price_view()
+        self.assertEqual(view['totalModels'], 1)
+        self.assertEqual(view['rows'][0]['geoMean'], 1.0)
+
+    def test_weights_sum_to_one(self):
+        for provider, prices in (('a', [0.5, 1.0]), ('b', [2.0]),
+                                 ('c', [10.0])):
+            for i, price in enumerate(prices):
+                self._price(provider, price, f'{provider}{i}')
+        view = serve._funding_price_view()
+        self.assertEqual(
+            round(sum(r['weight'] for r in view['rows']), 6), 1.0)
+
+    def test_no_catalog_returns_no_rows(self):
+        view = serve._funding_price_view()
+        self.assertEqual(view['rows'], [])
+
+    def test_digest_renders_price_section(self):
+        self._price('straitly', 0.9)
+        text = serve._weekly_forecast_text(_fri_evening())
+        self.assertIn('PRICE (what the accounts charge', text)
+        self.assertIn('straitly', text)
+
+
 if __name__ == '__main__':
     unittest.main()
