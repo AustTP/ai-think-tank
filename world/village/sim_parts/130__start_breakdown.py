@@ -356,6 +356,14 @@ def _resolve_breakdown(state, pending, now_ms, decider=None,
                 and not isinstance(workers_pin, bool) and workers_pin >= 2):
             workers_pin = None
         split_pin = pc.get('split') or []
+        # An ORDER pin is an explicit phase sequence. A sequence and a
+        # one-card plan contradict each other exactly as a workforce pin does,
+        # so it gates the single-deliverable shortcut too. It used to be woven
+        # into the prompt only, so the model never saw it when the shortcut
+        # fired first (live 2026-11-29: a three-phase 3D set build collapsed
+        # to one report card because the goal named a '*-brief.md' file and
+        # 'brief' is a single-deliverable word).
+        order_pin = pc.get('order') or []
         # Player pins are CONTEXT for the scrum master's judgment, not
         # mechanical overrides. They're woven into the instructions the same
         # way the goal itself is -- the model weighs them like any other signal.
@@ -431,14 +439,15 @@ def _resolve_breakdown(state, pending, now_ms, decider=None,
                             {'request': req.get('id'), 'templateId': template.get('id'),
                              'ownerTeam': template.get('ownerTeamId'),
                              'usingTeam': team_id, 'steps': len(items)})
-        elif _single_deliverable_goal(goal) and not (workers_pin or split_pin):
+        elif _single_deliverable_goal(goal) and not (workers_pin or split_pin
+                                                     or order_pin):
             items = [_single_deliverable_item(goal, pc)]
             _log_governance(state, scrum_master_id, 'breakdown_single_deliverable',
                             {'request': req.get('id'), 'goal': goal[:120],
                              'type': items[0]['type']})
         else:
-            if (workers_pin or split_pin) and _single_deliverable_goal(goal):
-                # A workforce/split pin and a one-card plan contradict each
+            if (workers_pin or split_pin or order_pin) and _single_deliverable_goal(goal):
+                # A workforce/split/order pin and a one-card plan contradict each
                 # other: the pin wins (2026-11-18: the ideabrowser sweep,
                 # thousands of ideas, collapsed to one report card because the
                 # goal text tripped the single-deliverable heuristic). The
@@ -448,6 +457,7 @@ def _resolve_breakdown(state, pending, now_ms, decider=None,
                                 'breakdown_workers_pin_override',
                                 {'request': req.get('id'),
                                  'workers': workers_pin, 'split': split_pin,
+                                 'order': order_pin,
                                  'goal': goal[:120]})
             data = decider(state, instructions, goal)
             items = []

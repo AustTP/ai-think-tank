@@ -121,6 +121,52 @@ class BreakdownWorkforcePin(unittest.TestCase):
         sim._resolve_breakdown(state, pending, 2_000_000, decider=decider)
         self.assertEqual(len(state['workQueue']), 1)
 
+    def test_order_pin_bypasses_single_deliverable(self):
+        """An ORDER pin is an explicit phase sequence, and a sequence and a
+        one-card plan contradict each other exactly as a workforce pin does.
+        The order pin was pasted into the prompt but never gated the
+        shortcut, so the model never saw it. Live 2026-11-29: a three-phase
+        3D set build (plan -> build -> build) collapsed to one report card
+        because the goal named a '*-brief.md' and a '*-draft.md' file, and
+        'brief'/'draft' are single-deliverable words."""
+        state = _base_state()
+        pending = self._pending(state, 'r3', {
+            'order': ['phase 1: write the set plan',
+                      'phase 2: build the first set',
+                      'phase 3: build the remaining sets']})
+        captured = {}
+
+        def decider(_state, instructions, _goal):
+            captured['instructions'] = instructions
+            return {'items': [
+                {'title': 'Write the set plan', 'type': 'report',
+                 'phase': 'phase 1'},
+                {'title': 'Build the first set', 'type': 'story',
+                 'phase': 'phase 2'},
+                {'title': 'Build the remaining sets', 'type': 'story',
+                 'phase': 'phase 3'}]}
+
+        with unittest.mock.patch('serve.log_action'):
+            sim._resolve_breakdown(state, pending, 2_000_000, decider=decider)
+        self.assertEqual(len(state['workQueue']), 3,
+                         'an ordered plan must never collapse to one card')
+        self.assertIn('rough sequencing', captured['instructions'])
+        self.assertIn('phase 3: build the remaining sets',
+                      captured['instructions'])
+
+    def test_order_pin_alone_still_leaves_an_unordered_memo_alone(self):
+        """The gate is the ORDER pin only: a plain memo goal with other pins
+        but no sequence keeps the shortcut."""
+        state = _base_state()
+        pending = self._pending(state, 'r4', {'constraints': ['no paywalls'],
+                                              'mustInclude': ['cite sources']})
+
+        def decider(*_a):
+            raise AssertionError('no order pin: the shortcut must decide alone')
+
+        sim._resolve_breakdown(state, pending, 2_000_000, decider=decider)
+        self.assertEqual(len(state['workQueue']), 1)
+
 
 class SplitEvenShare(unittest.TestCase):
     def _org_state(self):
