@@ -3,8 +3,9 @@
 # the page-request ledger, ahead of the 362 arXiv/HN/Wikipedia/GitHub
 # fan-out and the paid Tavily lane. The instance runs where the tank runs
 # (docker searxng/searxng with JSON output enabled); SEARXNG_URL points at
-# it and an empty value (or a dead instance) skips the lane silently, so
-# every downstream fallback keeps working unchanged. Query-only, fixed
+# it and a dead instance skips the lane silently, so every downstream
+# fallback keeps working unchanged (an unset or blank value falls back to
+# the default local port rather than disabling). Query-only, fixed
 # host from env, no user-supplied URLs -- SSRF discipline is trivial here.
 import json
 import urllib.parse
@@ -22,7 +23,7 @@ except ImportError:
 
 def _searxng_url():
     """The configured SearXNG base URL (SEARXNG_URL), defaulting to the
-    standard local docker port. Empty string disables the lane."""
+    standard local docker port when unset or blank."""
     env = serve._load_env() if serve else {}
     return (env.get('SEARXNG_URL')
             or 'http://127.0.0.1:8888').strip().rstrip('/')

@@ -22,7 +22,7 @@ Scope: the operating processes of the AI think tank as implemented in this repos
 - 7. Knowledge and evidence (BP-34 to BP-41)
 - 8. Money and resources (BP-42 to BP-46)
 - 9. Security, risk, and human oversight (BP-47 to BP-56)
-- 10. Communication and lifecycle (BP-57 to BP-86)
+- 10. Communication and lifecycle (BP-57 to BP-87)
 - 11. Player and operator processes
 - 12. Control framework
 - 13. State and record model
@@ -61,6 +61,34 @@ Three source documents were used:
 
 This is a dated change record. Git history carries commit detail; this section
 states only what changed in the operating model.
+
+**2026-11-30**
+
+- Page-request accounting is lane-accurate (amends BP-46): the monthly cap
+  charges one request per real `browse_page` fetch (the tank's own repo and
+  control plane included) and one per paid Tavily fallback search. The free
+  lanes never accrue: the local SearXNG instance (`SEARXNG_URL`, searched
+  first), the Hacker News / Wikipedia / GitHub / arXiv fan-out, and the
+  GitHub REST tools (spend kind `none`). Live evidence: the November ledger
+  hit 1000/1000 on browse volume while free searches kept working.
+- Tool grants survive repair and delegation (amends BP-10): peer-repair and
+  pipeline send-back re-cards copy the parent's `approvedTools`, and
+  `supervisor_delegate` carries an explicit `approvedTools` argument onto
+  the delegated card. Free-text instructions never grant commit-tier
+  authority (live: task-36984, task-36989, task-36993).
+- Free search lanes count as fetch evidence (amends BP-11 and Appendix B):
+  `searxng_search` and `free_source_search` log their result URLs in the
+  action row, so a report citing only free-lane results passes the
+  completion provenance gate instead of being refused for "no fetch
+  evidence" (live: task-36967, task-36994).
+- Queued-card cancel with exact-undo (new BP-87): an operator-gated
+  endpoint removes a queued card under an `expect` prove-before-mutate map
+  (409 on stale), parks the full card in a bounded `cancelledWorkQueue`
+  ticket, and restores byte-for-byte by ticket. See BP-87.
+- Typed work objects (amends BP-04): `world/core/work_types.py` is the one
+  task-type table and `world/core/work_contract.py` whitelists the work
+  objects at every hop; refinement and the queue builder validate through
+  them.
 
 **2026-11-21**
 
@@ -696,6 +724,7 @@ Owner request
 | BP-84 | Session vault and operator login requests | Agent hits an auth wall | On demand | Operator | Vaulted session, write-back grant |
 | BP-85 | Cross-village mail queue | Agent or API sends mail to another village | Per mail | Sender village, tick relay, recipient village | `state['villageMail']` entry, mailbox delivery, `village_mail_delivered` log |
 | BP-86 | Agent-improvable rule tables | Agent proposes an entry through its director | Per entry, review-gated | Director, operator review, rule loader | `agent_rules.json` overlay entry, `agent_rules_file_rejected` on bad edits |
+| BP-87 | Queued-card cancel and exact-undo | Operator or director cancels a queued card | On demand | Operator gate (player session or director/admin key) | `cancelledWorkQueue` ticket, `work_queue_card_cancel`, `work_queue_card_restore` |
 
 ## 4. Core delivery processes
 
@@ -1096,7 +1125,7 @@ be reached, the gate stays open and the cycle cap escalates it.
 
 ### BP-10 Failure handling and send-back
 
-**Last checked:** 2026-10-25
+**Last checked:** 2026-11-30
 
 **Purpose.** Turn a rejection into a fix and a reusable rule.
 
@@ -1127,11 +1156,19 @@ be reached, the gate stays open and the cycle cap escalates it.
 9. Re-queue the fix. Re-arm the gate. Fix instructions include the verified
    failing requirements and up to four evidence-anchored repair stories.
 10. Repeated cycles escalate rather than loop forever.
+11. A repair re-card inherits the parent's `approvedTools`, and a delegated
+    check card takes its grant explicitly: the parent earned the tool grant
+    from the player request, and a `Fix:` card that drops it would have every
+    commit-tier tool denied at the tool loop and could not use the tools its
+    instructions name (live 2026-11-30: task-36984/36989 lost their
+    `local_file` calls to `tool_policy_denied` while the instructions named
+    them). Free-text card instructions never grant commit-tier authority.
 
 **Controls.** Four-bucket taxonomy, deterministic-first classification,
 fail-closed label, bounded ledger, review cycle cap, infra-retry lane
 (separate counter + freeze at cap), transport retry cap, unchanged-failure
-signature stop, evidence-anchored repair instructions, escalation.
+signature stop, evidence-anchored repair instructions, grant-surviving
+repair cards, escalation.
 
 **Records.** `failures.json`, feedback buffer, fix task, decision tape,
 `repeatWorkFailures`, `transportRecovery`, `reviewFailureKind`.
@@ -2114,7 +2151,9 @@ tiers' catalog prices; a moved or vanished price triggers a full re-pick
 within about 30 minutes instead of at the next scheduled run. A real
 availability error on a live call queues an out-of-band re-pick that drains
 within a minute, so the band lands on a working model without waiting for
-either cadence.
+either cadence. The operator can also force a full re-pick outside the
+cadences with `POST /api/model-tiers/refresh` (operator-gated,
+rate-limited).
 
 **Fallback chain.** Each refresh stores three ranked alternates per band in
 `model_tier_fallbacks`: in-floor qualifiers first, then a quality-first fill
@@ -2200,18 +2239,28 @@ governance log.
 
 ### BP-46 Page request budget
 
-**Last checked:** 2026-10-25
+**Last checked:** 2026-11-30
 
 **Steps.**
 
-1. Each browse fetch and each Tavily search counts as one page request.
-2. Track monthly usage.
-3. When the allowance is spent, browsing and search are refused with a clear
-   message.
+1. One page request accrues per real `browse_page` fetch. First-party URLs
+   (the tank's own GitHub repo and control plane) always pass the JEV gate
+   but still count their fetch.
+2. The paid Tavily fallback search counts one page request.
+3. The free lanes accrue nothing: the local SearXNG instance
+   (`SEARXNG_URL`, the first lane `search_web` tries), the Hacker News /
+   Wikipedia / GitHub / arXiv fan-out, and the GitHub REST tools
+   (`github_get_repo`, `github_list_issues`, `github_get_issue`,
+   `github_search_code`, `github_get_ci_run`; spend kind `none`).
+4. Usage tracks monthly in the page budget ledger, keyed by UTC month; the
+   allowance resets on the month rollover.
+5. When the allowance is spent, browse and paid search are refused with a
+   clear message; free-lane searches keep working.
 
-**Controls.** Monthly cap, counted at the call site, fail-closed.
+**Controls.** Monthly cap (`PAGE_REQUEST_MONTHLY_BUDGET`, default 1000),
+counted at the call site, fail-closed, free-first lane order.
 
-**Records.** Page request ledger.
+**Records.** `kv_pagebudget` ledger.
 
 ## 9. Security, risk, and human oversight
 
@@ -4198,6 +4247,35 @@ table checks, review-gated entry proposals.
 **Records.** `agent_rules.json`, `agent_rules_file_rejected` action-log
 row, the reviewing director's decision-tape record.
 
+### BP-87 Queued-card cancel and exact-undo
+
+**Last checked:** 2026-11-30
+
+**Purpose.** Remove a card still sitting in the work queue without editing
+state by hand, and undo the removal exactly.
+
+**Steps.**
+
+1. `POST /api/work-queue/{index}/cancel` is gated like the other registry
+   endpoints: a player session or a director/admin agent key.
+2. An optional `expect` object must match the card's live fields at that
+   index; a mismatch returns 409 and nothing is mutated
+   (prove-before-mutate for a board that can shift between read and click).
+3. On success the card is popped from `workQueue`, parked byte-for-byte in
+   a `cancelledWorkQueue` ticket (cap 100, oldest dropped when over), and
+   the cancel status fields are stamped on the ticketed copy. A
+   `work_queue_card_cancel` action row records ticket, index, actor, and
+   reason.
+4. `POST /api/work-queue/restore` takes the ticket, strips the stamped
+   fields from the parked card, and appends it back to the tail of the
+   queue with an audit event and a `work_queue_card_restore` action row.
+
+**Controls.** Operator gate, index-range and terminal-status checks, expect
+map, bounded undo ticket, action-log record for both directions.
+
+**Records.** `cancelledWorkQueue`, `work_queue_card_cancel`,
+`work_queue_card_restore`.
+
 ## 11. Player and operator processes
 
 | Process | Surface | What the owner does |
@@ -4211,6 +4289,7 @@ row, the reviewing director's decision-tape record.
 | Set policy | `world/*.json` | Edit plain writing, browse policy, research desk passes, watchlist |
 | Set operator policy | `world/operator_policy.json`, settings | Tune the 108 policy knobs, including every former serve.py static (cadences, thresholds, caps) |
 | Reload policy | `POST /api/policy/reload` | Reload operator policy without a restart |
+| Cancel a queued card | `POST /api/work-queue/{index}/cancel`, `/api/work-queue/restore` | Cancel one queued card (prove-before-mutate), undo by ticket |
 | Set budgets | `.env`, settings | Spend cap, high-tier cap, page budget, agent cap |
 | Switch models | Settings | JEV model and judge model |
 | Manage villages | Villages UI | Create a village, assign agents |
@@ -4600,6 +4679,7 @@ rather than gate-integrity questions.
 | `HIGH_TIER_MAX_PRICE_USD` | `.env` | Price ceiling |
 | `SUBLOW_TIER_MAX_PRICE_USD` | `.env` | Hard cap |
 | `PAGE_REQUEST_MONTHLY_BUDGET` | `.env` | 1000 |
+| `SEARXNG_URL` | `.env` | Local SearXNG search lane, default `http://127.0.0.1:8888` when unset or blank; a dead instance skips the lane |
 | `LOG_RETENTION_DAYS` | `.env` | 7 |
 | `DB_BACKUP_INTERVAL_S` | `world/operator_policy.json` (`dbBackupIntervalS`) | 3600 |
 | `DB_BACKUP_KEEP` | `world/operator_policy.json` (`dbBackupKeep`) | 1 |
@@ -4664,7 +4744,7 @@ rather than gate-integrity questions.
 | Outbound webhooks | settings key `outbound_webhooks` | Subscribed URL, optional secret, event patterns; secrets stored, never returned |
 | `.env` quoting | `.env` | Values may be quoted; the loader strips one matching quote pair |
 | `THINK_TANK_DB_URL` | `.env` | Postgres DSN; absent means SQLite. `THINK_TANK_FORCE_SQLITE` pins SQLite for tools and tests |
-| `COMPLETION_PROVENANCE_GATE` | `.env` | Plain research cards must anchor the report to fetched sources |
+| `COMPLETION_PROVENANCE_GATE` | `.env` | Plain research cards must anchor the report to fetched sources; evidence actions: `browse`, `browser_act`, `search_web`, `api-call`, `x_search`, plus the free lanes `searxng_search`/`free_source_search` (result URLs logged in the action row) |
 | `scaleTierWorkers`, `maxActiveAgents` | `world/operator_policy.json` | Worker cheap-band pin (default off); active-agent cap 81, JSON bound 1,000 |
 | `maxTeamsPerVillage` | `world/operator_policy.json` | 12 top-level teams per village; subdirector sub-teams excluded |
 | `AUDIT_RETENTION_DAYS`, `DEPLOYMENT_ID` | `.env` | Enterprise audit export retention (365) and deployment identity |
@@ -4677,13 +4757,13 @@ rather than gate-integrity questions.
 | BP-01 | `serve._route_player_request`, `serve._route_lane_*`, `theo_policy` |
 | BP-02 | `sim.file_work_request` |
 | BP-03 | `sim._refinement_step`, `_resolve_refinement` |
-| BP-04 | `sim._breakdown_step`, `_resolve_breakdown` |
+| BP-04 | `sim._breakdown_step`, `_resolve_breakdown`, `core/work_types.py`, `core/work_contract.py` |
 | BP-05 | `sim.spawn_new_team_for_request` |
 | BP-06 | `sim.queue_sprint`, `sprint_progress`, `close_sprint` |
 | BP-07 | `sim.pick_next_due_index`, `_assign_due_item`, `on_call_agent`, `sim._normalize_dep_ids`, `sim._work_item_dependency_met`, `sim._prune_task_dep_cycles` |
 | BP-08 | `sim._task_cycle`, `content._server_content_dispatcher`, `code_workspaces`, `staged_work`, `work_reuse`, `completion_watchdog`, `transport_recovery`, `repeat_work` |
 | BP-09 | `sim._enter_peer_review`, `_peer_gate_should_close`, `_sweep_stuck_gates`, `review_quality.artifact_checks`, `url_evidence.citation_errors` |
-| BP-10 | `serve._classify_failure`, `_record_failure`, `sim._send_back_after_failure`, `repeat_work`, `transport_recovery`, `review_quality.clean_vote_errors` |
+| BP-10 | `serve._classify_failure`, `_record_failure`, `sim._send_back_after_failure`, `sim._repair_approved_tools`, `repeat_work`, `transport_recovery`, `review_quality.clean_vote_errors` |
 | BP-11 | `sim.finish_task`, `_deliver_card_report`, `serve` feedback endpoint |
 | BP-12 | `sim.create_product`, `product_release_record`, `content._run_product_build_content` |
 | BP-13 | `sim._roadmap_step` |
@@ -4761,6 +4841,7 @@ rather than gate-integrity questions.
 | BP-85 | `village/sim_parts/118_village_shards.py`, `village/sim_parts/010__reclaim_orphaned_walking_tasks.py`, `server/serve_parts/477_village_mail_api.py` |
 | BP-86 | `server/serve_parts/059_agent_rules.py`, `agent_rules.json`, `server/serve_parts/182_readonly_shell.py`, `agents/content_parts/70_body_08.py`, `server/serve_parts/425_scheduled_items.py` |
 | BP-52 | `server/serve_parts/182_readonly_shell.py`, `server/serve_parts/360_curl.py`, `server/serve_parts/168_url_trust.py` |
+| BP-87 | `server/serve_parts/398_work_queue_cancel.py` |
 
 ## 20. Appendix D: review checklist
 
