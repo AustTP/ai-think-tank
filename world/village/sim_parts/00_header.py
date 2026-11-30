@@ -17,6 +17,8 @@ from collections import deque
 # rebind functions.
 from core.config import apply_policy_bindings, bind_policy
 import core.governance as governance
+import core.work_types as work_types
+import core.work_contract as work_contract
 import core.policies as policies
 
 # Pure, self-contained helpers extracted to their own module to

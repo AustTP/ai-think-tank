@@ -67,6 +67,7 @@ from core.confirmations import gate_finish as _finish_confirmation
 import core.runtime_limits as runtime_limits
 from core.tool_policy import is_known_tool, task_tool_policy, tool_trust_tier
 import core.governance as governance
+import core.work_types as work_types
 import core.constitution as constitution
 import server.cron_scripts as cron_scripts
 from core.optimization_advisor import build_optimization_advice

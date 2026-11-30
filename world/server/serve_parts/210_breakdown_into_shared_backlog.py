@@ -618,9 +618,9 @@ async def intent_promote_spike(task_id: str, request: Request):
     # investigation, not a deliverable -- it stays out of the peer gate
     # entirely (NON_GATED_LANES), exactly the case that looped before.
     task_type = (body.get('taskType') or '').strip()
-    if task_type not in ('code', 'review', 'qa', 'spike', 'research'):
+    if not work_types.allowed(task_type, 'breakdown_allowed'):
         return JSONResponse({
-            'error': ('taskType is required and must be one of "code", "review", "qa", "spike", or "research". '
+            'error': ('taskType is required and must be one of ' + work_types.choices('breakdown_allowed') + '. '
                      'Choose "spike" when the finding is informational only (no concrete '
                      'recommendation to build) -- it skips peer review entirely rather than '
                      'looping on code no reviewer can approve. Choose "research" for open-ended '
@@ -739,7 +739,7 @@ async def promote_shadow_entry(idx: str, request: Request):
     if room not in _DELEGATABLE_ROOMS:
         room = 'pressoffice'
     task_type = (body.get('taskType') or entry.get('taskType') or 'code').strip()
-    if task_type not in ('code', 'review', 'qa', 'spike', 'research'):
+    if not work_types.allowed(task_type, 'breakdown_allowed'):
         task_type = 'code'
     finding = (entry.get('note') or '').strip()
     library_path = entry.get('libraryPath')

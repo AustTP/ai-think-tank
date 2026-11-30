@@ -173,7 +173,7 @@ _TAIL_GROWTH_PLANS_APPLIED = 50
 # (see the on-call phase); a MEETING is a deliberate conversation whose
 # minutes land on the card itself (see _run_meeting_content). None ships a
 # peer-reviewed story -- all three land a short artifact instead.
-NON_GATED_LANES = frozenset({'spike', 'bug', 'research', 'meeting', 'supervise', 'report'})
+NON_GATED_LANES = work_types.subset('non_gated')
 
 
 def _peer_gated_lane(task):

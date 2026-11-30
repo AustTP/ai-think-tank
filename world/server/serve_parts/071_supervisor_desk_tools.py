@@ -35,7 +35,7 @@ def supervisor_delegate(agent_id, title, instructions, task_type='spike',
     if len(title) < 6 or len(instructions) < 12:
         return False, {'error': 'a title and instructions are required'}
     task_type = (task_type or 'spike').strip().lower()
-    if task_type not in ('spike', 'research', 'code'):
+    if not work_types.allowed(task_type, 'directive_allowed'):
         return False, {'error': 'taskType must be spike, research, or code'}
     team_id = (team_row or {}).get('id')
     members = list((team_row or {}).get('members') or [])
@@ -114,7 +114,7 @@ def supervisor_backlog_directive(agent_id, team, title, reason,
         if len(title) < 6 or len(reason) < 12:
             return False, {'error': 'a title and a concrete reason are required'}
         issue_type = str(task_type or 'task').strip().lower()
-        if issue_type not in ('task', 'story', 'spike', 'bug'):
+        if not work_types.allowed(issue_type, 'issue_allowed'):
             return False, {'error': 'taskType must be task, story, spike, or bug'}
         import sim as _sim
         team_id = team_row.get('id')

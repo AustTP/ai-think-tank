@@ -523,7 +523,7 @@ def queue_work(state, items):
                 'tool (also links to this task). Never end the card without '
                 'saving the file; refusing completion as '
                 'missing_saved_deliverable wastes the whole attempt.')
-        work_queue.append({
+        entry = {
             'title': item['title'],
             'room': item.get('room') or None,
             'instructions': instructions_text,
@@ -753,7 +753,8 @@ def queue_work(state, items):
             # name the participants in the minutes it writes).
             'attendees': list(item.get('attendees') or []),
             'facilitatorId': item.get('facilitatorId') or None,
-        })
+        }
+        work_queue.append(work_contract.project('work_card', entry))
     return len(work_queue)
 
 

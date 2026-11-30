@@ -11,7 +11,9 @@ import cycles. The policy is intentionally small:
 
 from __future__ import annotations
 
-CODE_TASK_TYPES = frozenset({'code', 'bug', 'qa'})
+import core.work_types as work_types
+
+CODE_TASK_TYPES = work_types.subset('code_like')
 
 
 def _roster(state):

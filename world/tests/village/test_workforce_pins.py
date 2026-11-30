@@ -233,5 +233,19 @@ class SplitEvenShare(unittest.TestCase):
         self.assertEqual(child['playerConstraints'].get('roles'), ['research'])
 
 
+class QueueContract(unittest.TestCase):
+    def test_queue_work_card_matches_the_typed_contract(self):
+        from core import work_contract
+        state = {'workQueue': []}
+        sim.queue_work(state, [{'title': 'contract probe',
+                                'taskType': 'research',
+                                'unknownProducerField': 'drop me'}])
+        card = state['workQueue'][0]
+        self.assertEqual(set(card), set(work_contract.fields('work_card')))
+        self.assertEqual(work_contract.validate('work_card', card),
+                         {'missing': [], 'unknown': []})
+        self.assertNotIn('unknownProducerField', card)
+
+
 if __name__ == '__main__':
     unittest.main()

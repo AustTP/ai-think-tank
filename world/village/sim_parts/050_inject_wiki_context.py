@@ -963,7 +963,7 @@ def emit_signals(state, subject, data):
         return []
 
 
-_DELIVERABLE_TASK_TYPES = frozenset({'code', 'bug', 'research', 'spike', 'report'})
+_DELIVERABLE_TASK_TYPES = work_types.subset('deliverable')
 
 
 # The sandbox lane logs its navigations as browser_act (op goto/read over
