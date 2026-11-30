@@ -279,6 +279,8 @@ _SUPERVISOR_DELEGATE_TOOL = {
                 'budgetUsd': {'type': 'number'},
                 'returnContract': {'type': 'string', 'description': 'What the result must contain.'},
                 'team': {'type': 'string', 'description': 'Required for the chief of staff: which team to delegate to.'},
+                'approvedTools': {'type': 'array', 'items': {'type': 'string'},
+                                  'description': 'Commit-tier tools this delegation may use (e.g. local_file for a scoped /tanklib brief). Pass them whenever the scope names a tool; instructions alone never grant authority.'},
             },
             'required': ['title', 'instructions'],
         },
@@ -338,7 +340,7 @@ def _make_supervisor_delegate_executor(agent_id, parent_task_id=None):
             agent_id, args.get('title'), args.get('instructions'),
             args.get('taskType') or 'spike', args.get('assignee'),
             args.get('budgetUsd') or 0.10, args.get('returnContract'), args.get('team'),
-            parent_task_id=parent_task_id)
+            parent_task_id=parent_task_id, approved_tools=args.get('approvedTools'))
         return _json.dumps(payload, sort_keys=True)
     return run
 

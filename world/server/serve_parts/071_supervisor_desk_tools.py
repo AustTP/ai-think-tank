@@ -12,7 +12,7 @@ DELEGATE_MAX_OPEN = 3
 
 def supervisor_delegate(agent_id, title, instructions, task_type='spike',
                         assignee=None, budget_usd=0.10, return_contract='', team=None,
-                        parent_task_id=None):
+                        parent_task_id=None, approved_tools=None):
     """Queue one scoped investigation for a worker on the caller's own team,
     with a written return contract. The delegation is async (a card): the
     supervisor reads the result on a later turn. Bounded to three open
@@ -66,6 +66,10 @@ def supervisor_delegate(agent_id, title, instructions, task_type='spike',
     import sim as _sim
     contract = (str(return_contract or '')).strip() or (
         'Return: what you checked, what you found, the evidence, and the one next action.')
+    tools = approved_tools or []
+    if isinstance(tools, str):
+        tools = [tools]
+    approved = [str(t).strip() for t in tools if str(t).strip()]
     _sim.queue_work(state, [{
         'title': f'[DELEGATE] {title}'[:140],
         'room': 'observatory' if task_type == 'research' else 'pressoffice',
@@ -79,11 +83,16 @@ def supervisor_delegate(agent_id, title, instructions, task_type='spike',
         'sizeEstimate': 'S',
         'instructions': (f'Delegated by your supervisor ({agent_id}). Scope: {instructions} '
                          f'Return contract: {contract}'),
+        # A delegation that names a tool scope must carry the grant onto the
+        # card: the tool loop reads approvedTools, not free-text instructions
+        # (live 2026-11-30: task-36993 named local_file /tanklib and was denied).
+        'approvedTools': approved,
     }])
     save_state_to_db(state)
     log_action(agent_id, 'supervisor_delegate',
                {'title': title, 'assignee': assignee, 'taskType': task_type,
-                'budgetUsd': budget, 'returnContract': contract[:300]}, authorized=True)
+                'budgetUsd': budget, 'returnContract': contract[:300],
+                'approvedTools': approved}, authorized=True)
     return True, {'ok': True, 'title': title, 'assignee': assignee,
                   'taskType': task_type, 'budgetUsd': budget,
                   'parentTaskId': parent_task_id or None}

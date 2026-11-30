@@ -82,9 +82,14 @@ def _searxng_search(agent_id, query, max_results=_MAX_RESULTS):
         return None
     text = '\n'.join(f"- {r['title']} ({r['url']}): {r['snippet']}"
                      for r in out)
+    # The URLs land in the action row too: the completion provenance gate
+    # reads fetch-evidence URLs from the action log, so a report citing
+    # only SearXNG results must not be refused for "no fetch evidence"
+    # (live 2026-11-30: task-36967/36994 died on exactly that).
     try:
         serve.log_action(agent_id, 'searxng_search',
-                         {'query': query, 'hit': 1, 'count': len(out)},
+                         {'query': query, 'hit': 1, 'count': len(out),
+                          'urls': [r['url'] for r in out]},
                          authorized=True)
     except Exception:
         pass

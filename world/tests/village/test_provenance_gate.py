@@ -112,6 +112,24 @@ class TestProvenanceGate(ProvenanceGateBase):
         gap = sim._completion_evidence_gap(task)
         self.assertIn('no fetch evidence', gap)
 
+    def test_free_lane_searches_count_as_fetch_evidence(self):
+        """The free search lanes (searxng_search / free_source_search) log
+        their RESULT urls in the action row, so a report citing them is
+        anchored exactly like a browse fetch (live 2026-11-30: task-36967
+        died on "no fetch evidence" despite 15 real free-lane searches)."""
+        rel = self.write_artifact(
+            'reports/survey.md',
+            '# Survey\nSandflow dataset card: '
+            'https://huggingface.co/datasets/Sandflow/sand3d-objaverse '
+            'lists the CC BY 4.0 credit.\n')
+        self.log_fetch('searxng_search',
+                       'https://huggingface.co/datasets/Sandflow/sand3d-objaverse')
+        self.log_fetch('free_source_search',
+                       'http://arxiv.org/abs/2411.04954v3')
+        task = _research_task(libraryPath=rel)
+        self.assertTrue(sim._completion_has_evidence({}, task))
+
+
     def test_honest_refusal_artifact_passes_without_fetches(self):
         """The task-2193 escape: the artifact records WHY nothing was fetched."""
         rel = self.write_artifact(

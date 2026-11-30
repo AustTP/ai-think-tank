@@ -83,6 +83,23 @@ def test_delegate_requires_own_team_and_respects_cap(monkeypatch):
     assert state['workQueue'][0]['assignedTo'] == 'ruth'
 
 
+def test_delegate_stamps_explicit_tool_grants(monkeypatch):
+    state = _state()
+    _patch_state(monkeypatch, state)
+    ok, payload = serve.supervisor_delegate(
+        'nora', 'Check the brief', 'Read the scoped /tanklib brief and report findings.',
+        assignee='ruth', approved_tools=['local_file', 'api_call'])
+    assert ok is True, payload
+    assert state['workQueue'][0]['approvedTools'] == ['local_file', 'api_call']
+    # A single string is normalized, not iterated character by character.
+    state['workQueue'].clear()
+    ok, _ = serve.supervisor_delegate(
+        'nora', 'Check the other brief', 'Read the scoped /tanklib brief and report back.',
+        assignee='ruth', approved_tools='local_file')
+    assert ok is True
+    assert state['workQueue'][0]['approvedTools'] == ['local_file']
+
+
 def test_delegate_is_capped(monkeypatch):
     state = _state()
     _patch_state(monkeypatch, state)

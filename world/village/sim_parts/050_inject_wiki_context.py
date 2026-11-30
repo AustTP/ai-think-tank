@@ -971,8 +971,13 @@ _DELIVERABLE_TASK_TYPES = work_types.subset('deliverable')
 # ideabrowser pages through it and the gate still refused them because only
 # the legacy 'browse' kind was counted (22 false refusals in one morning,
 # ten repair loops churned to a stop). x_search is the X/Twitter fetch.
+# searxng_search / free_source_search (2026-11-30): the free search lanes
+# log their RESULT urls in the action row, so they count as fetch evidence
+# the same way search_web's Tavily lane does -- a card that only used the
+# free lanes must not be refused for having "no fetch evidence".
 _PROVENANCE_FETCH_ACTIONS = ('browse', 'browser_act', 'search_web',
-                             'api-call', 'x_search')
+                             'api-call', 'x_search',
+                             'searxng_search', 'free_source_search')
 # An artifact that records WHY nothing could be fetched (the vault refusal,
 # a budget stop, a rate limit) is honest inability, not fabrication -- the
 # provenance gate accepts it (task-2193's honest refusal report must keep

@@ -371,3 +371,31 @@ class FixRecardCarriesTeamId(unittest.TestCase):
         finally:
             sim.queue_work = original
         self.assertEqual(captured[0]['teamId'], 'dev')
+
+    def test_peer_repair_card_keeps_tool_grants(self):
+        parent = {'id': 'task-1', 'title': 'Story A', 'room': 'pressoffice',
+                  'teamId': 'dev', 'status': 'failed', 'peerReviews': [],
+                  'assignedTo': 'piper',
+                  'approvedTools': ['local_file', 'api_call']}
+        state = {'teams': [{'id': 'dev', 'directorId': 'giles'}],
+                 'agents': {'piper': {'id': 'piper'}},
+                 'workQueue': [], 'tasks': {}}
+        item = sim._queue_peer_repair(state, parent, rationale='fix it')
+        self.assertEqual(item['approvedTools'], ['local_file', 'api_call'])
+
+    def test_pipeline_failure_recard_keeps_tool_grants(self):
+        task = {'id': 'task-9', 'title': 'Story B', 'room': 'pressoffice',
+                'teamId': 'dev', 'taskType': 'report',
+                'approvedTools': 'local_file'}
+        state = {'teams': [{'id': 'dev', 'directorId': 'giles'}]}
+        captured = []
+        original = sim.queue_work
+
+        def capture(s, items):
+            captured.extend(items)
+        sim.queue_work = capture
+        try:
+            sim._send_back_after_failure(state, task, 'gate failed', is_infra=False)
+        finally:
+            sim.queue_work = original
+        self.assertEqual(captured[0]['approvedTools'], ['local_file'])

@@ -238,6 +238,16 @@ def test_executor_factories(monkeypatch):
                         lambda *a, **k: (True, {'ok': True}))
     assert json.loads(content._make_supervisor_delegate_executor('a')
                       ('delegate', {})) == {'ok': True}
+    seen = {}
+    monkeypatch.setattr(
+        serve, 'supervisor_delegate',
+        lambda *a, **k: (True, (seen.update(k) or {'ok': True})))
+    json.loads(content._make_supervisor_delegate_executor('a')(
+        'delegate', {'title': 'x', 'instructions': 'y',
+                     'approvedTools': ['local_file']}))
+    assert seen['approved_tools'] == ['local_file']
+
+
     monkeypatch.setattr(serve, 'supervisor_schedules', lambda a, x: {'s': 1})
     assert json.loads(content._make_supervisor_schedules_executor('a')('schedules', {})) == {'s': 1}
     monkeypatch.setattr(serve, 'supervisor_state_records', lambda a, x: {'st': 1})

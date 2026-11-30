@@ -640,6 +640,19 @@ def _stop_repair_loop(state, task, info, author):
                      'note': (task.get('failNote') or '')[:200]})
 
 
+def _repair_approved_tools(source):
+    """Copy an explicit tool grant onto a repair re-card.
+
+    The parent card earned its approvedTools from the player/backlog request.
+    A repair card that drops them gets every commit-tier tool denied at the
+    tool loop, so it cannot save the corrected deliverable and the failure
+    loop repeats (live 2026-11-30: task-36984/36989)."""
+    tools = source.get('approvedTools') or []
+    if isinstance(tools, str):
+        tools = [tools]
+    return [str(t) for t in tools if t]
+
+
 def _queue_peer_repair(state, parent, rationale=None, not_before=None):
     """Queue one author-owned repair for a rejected deliverable. `not_before`
     (ms) delays the repair past the current tick -- callers that must keep the
@@ -734,6 +747,9 @@ def _queue_peer_repair(state, parent, rationale=None, not_before=None):
         'requestId': parent.get('requestId'),
         'projectLabel': parent.get('projectLabel'),
         'budgetUsd': parent.get('budgetUsd'),
+        # Tool grants survive a repair: without them every commit-tier tool
+        # the player already approved is denied again on the re-card.
+        'approvedTools': _repair_approved_tools(parent),
         'priority': 'high',
     }
     parent['status'] = 'failed'
@@ -1247,6 +1263,8 @@ def _send_back_after_failure(state, task, fail_note=None, is_infra=None):
         'sourcePaths': task.get('sourcePaths'),
         'issueKey': task.get('issueKey'),
         'requestId': task.get('requestId'),
+        # Same grant-survival rule as the peer-repair card above.
+        'approvedTools': _repair_approved_tools(task),
         'priority': WORK_PRIORITY['high'],
     }])
 
