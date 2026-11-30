@@ -2047,6 +2047,16 @@ def _ensure_save_worker():
 
 
 def save_state_to_db(data):
+    """The single write facade for the state blob.
+
+    Server callers hold the lock via _state_begin/@_state_writer and call this
+    once; the async worker persists the EXTRACTED_SECTIONS tables by diff.
+    Out-of-process callers must use _save_state_to_db_sync in an offline
+    process instead: a direct write to the DB is invisible to a running server
+    until restart, because both the whole-blob read cache and the extracted-
+    section cache load once and are never re-read (cache['loaded']). Never
+    write a section table directly while the server is live.
+    """
     # Production: queue and return. The caller's lock (held via
     # _state_begin) is released by the @_state_writer wrapper's
     # _state_abort, exactly as before -- only the DB I/O left the request
