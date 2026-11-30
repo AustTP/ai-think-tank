@@ -119,9 +119,12 @@ class ApiCallEndpoint(unittest.TestCase):
         self.assertIn('registered-services list', r.json()['reason'])
 
     def test_registered_path_outside_rules_blocked(self):
+        # TAVILY_ENABLED=True keeps the path-rules gate independent of the
+        # kill-switch (which has its own refusal test below).
         self._start(self._gates())
-        r = self._client().post('/api/api-call', json={
-            'agentId': 'ben', 'url': 'https://api.tavily.com/delete-everything', 'method': 'POST', 'purpose': 'p'})
+        with unittest.mock.patch.object(serve, 'TAVILY_ENABLED', True):
+            r = self._client().post('/api/api-call', json={
+                'agentId': 'ben', 'url': 'https://api.tavily.com/delete-everything', 'method': 'POST', 'purpose': 'p'})
         self.assertFalse(r.json()['allowed'])
         self.assertIn('not in the registered service', r.json()['reason'])
 
@@ -209,6 +212,7 @@ class ApiCallEndpoint(unittest.TestCase):
         fake_result = {'status': 200, 'finalUrl': 'https://api.tavily.com/search',
                        'contentType': 'application/json', 'body': '{"results": []}', 'truncated': False}
         with unittest.mock.patch.object(serve, 'TAVILY_API_KEY', 'tok'), \
+             unittest.mock.patch.object(serve, 'TAVILY_ENABLED', True), \
              unittest.mock.patch.object(serve, '_api_request_sync', return_value=fake_result) as fetch:
             r = self._client().post('/api/api-call', json={
                 'agentId': 'ben', 'url': 'https://api.tavily.com/search', 'method': 'POST',
@@ -263,6 +267,7 @@ class ApiCallEndpoint(unittest.TestCase):
         fake_result = {'status': 200, 'finalUrl': 'https://api.tavily.com/search',
                        'contentType': 'application/json', 'body': '{"answer": "hi", "results": []}', 'truncated': False}
         with unittest.mock.patch.object(serve, 'TAVILY_API_KEY', 'tok'), \
+             unittest.mock.patch.object(serve, 'TAVILY_ENABLED', True), \
              unittest.mock.patch.object(serve, '_api_request_sync', return_value=fake_result), \
              unittest.mock.patch.object(serve, '_accrue_page_request') as accrue:
             r = self._client().post('/api/api-call', json={
@@ -270,6 +275,21 @@ class ApiCallEndpoint(unittest.TestCase):
                 'purpose': 'search the web', 'body': {'query': 'x'}})
         self.assertTrue(r.json()['allowed'])
         accrue.assert_called_once()
+
+    def test_tavily_disabled_refuses_registered_call(self):
+        # TAVILY_ENABLED=false (operator kill-switch) blocks every registered
+        # Tavily call at the chokepoint before credential injection or spend.
+        self._start(self._gates())
+        with unittest.mock.patch.object(serve, 'TAVILY_ENABLED', False), \
+             unittest.mock.patch.object(serve, '_api_request_sync') as fetch, \
+             unittest.mock.patch.object(serve, '_accrue_page_request') as accrue:
+            r = self._client().post('/api/api-call', json={
+                'agentId': 'ben', 'url': 'https://api.tavily.com/search', 'method': 'POST',
+                'purpose': 'search the web', 'body': {'query': 'x'}})
+        self.assertFalse(r.json()['allowed'])
+        self.assertIn('Tavily is disabled', r.json()['reason'])
+        fetch.assert_not_called()
+        accrue.assert_not_called()
 
     def test_opensky_mints_and_injects_bearer(self):
         # Registered OAuth2 service: the registry's client id/secret pair is

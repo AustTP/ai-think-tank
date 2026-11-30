@@ -85,6 +85,16 @@ def _api_execute(agent_id, agent_key, url, method='GET', req_body=None, req_head
     # reddit.com) is fetched through the channel's ordered backend chain instead
     # of a plain direct GET -- the channel is a transport improvement, never a
     # bypass (the host is still SSRF-gated here and Jev-gated in the endpoint).
+    # Operator kill-switch (TAVILY_ENABLED=false in .env): refuse every Tavily
+    # call before anything else -- the search_web Tavily fallback AND any
+    # direct api_call to api.tavily.com, before credential lookup, injection,
+    # or spend. Matched by spec id AND by host so the gate holds even when the
+    # registry was rebuilt without ids (json-seed fallback or an operator edit).
+    if not TAVILY_ENABLED and ((service or {}).get('id') == 'tavily'
+                               or parsed.hostname == 'api.tavily.com'):
+        return {'ok': False, 'allowed': False,
+                'reason': 'Tavily is disabled (TAVILY_ENABLED=false in .env); '
+                          'search_web still runs on the local SearXNG + free-source lanes.'}
     if not registered and _channel_depth == 0:
         channel = _api_channel_for_host(parsed.hostname)
         if channel is not None:

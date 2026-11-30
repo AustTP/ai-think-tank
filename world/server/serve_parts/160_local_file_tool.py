@@ -275,6 +275,8 @@ def _tavily_search_sync(query, max_results=5):
     same as a browse_page fetch."""
     if not TAVILY_API_KEY:
         return '__TOOL_ERROR__: search is not configured (no TAVILY_API_KEY).'
+    if not TAVILY_ENABLED:
+        return '__TOOL_ERROR__: Tavily is disabled (TAVILY_ENABLED=false in .env); use the SearXNG/free-source lanes via search_web.'
     if _api_key_is_broken('tavily'):
         return '__TOOL_ERROR__: Tavily API key is blocked after repeated auth failures -- swap the key in .env and reload env.'
     if _page_budget_exhausted():

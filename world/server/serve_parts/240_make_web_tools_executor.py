@@ -252,6 +252,12 @@ def _make_web_tools_executor(agent_id, agent_key, default_location=None, default
                 wrapped, _nonce, _tag, instruction = wrap_external_content(
                     free_text, 'web search results from free public sources')
                 return f'{instruction}\n\n{wrapped}'
+            # Operator kill-switch (TAVILY_ENABLED=false): report disabled
+            # without spending the call; lanes 0/1 above still serve search_web.
+            if not TAVILY_ENABLED:
+                return ('All search lanes came up empty and the Tavily fallback is '
+                        'disabled (TAVILY_ENABLED=false in .env). Try a narrower '
+                        'query, or use browse_page if you already know the URL.')
             # Runs through the generic chokepoint -- Tavily auth (body_field
             # api_key) injected server-side from the registry, page-request
             # spend accrued.

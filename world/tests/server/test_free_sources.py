@@ -175,7 +175,8 @@ class FreeFirstWiring(unittest.TestCase):
         api.assert_not_called()
 
     def test_tavily_fallback_when_free_empty(self):
-        with mock.patch.object(serve, '_searxng_search', return_value=None), \
+        with mock.patch.object(serve, 'TAVILY_ENABLED', True), \
+             mock.patch.object(serve, '_searxng_search', return_value=None), \
              mock.patch.object(serve, '_merged_search', return_value=None), \
              mock.patch.object(serve, '_api_execute',
                                return_value={'ok': True,
@@ -183,3 +184,14 @@ class FreeFirstWiring(unittest.TestCase):
                                              'textForModel': 'txt'}):
             out = self._ex()('search_web', {'query': 'q'})
         self.assertEqual(out, 'mi\n\ntxt')
+
+    def test_tavily_fallback_disabled_reports_disabled(self):
+        # TAVILY_ENABLED=false: lanes 0/1 empty -> the disabled note, and no
+        # Tavily call is attempted at all.
+        with mock.patch.object(serve, 'TAVILY_ENABLED', False), \
+             mock.patch.object(serve, '_searxng_search', return_value=None), \
+             mock.patch.object(serve, '_merged_search', return_value=None), \
+             mock.patch.object(serve, '_api_execute') as api:
+            out = self._ex()('search_web', {'query': 'q'})
+        self.assertIn('Tavily fallback is disabled', out)
+        api.assert_not_called()

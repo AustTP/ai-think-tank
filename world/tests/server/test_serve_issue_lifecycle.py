@@ -730,7 +730,8 @@ class MakeWebToolsExecutor(unittest.TestCase):
         self.assertIn("Could not file", out)
 
     def test_search_web(self):
-        with unittest.mock.patch.object(serve, "_searxng_search",
+        with unittest.mock.patch.object(serve, "TAVILY_ENABLED", True), \
+                unittest.mock.patch.object(serve, "_searxng_search",
                                         return_value=None), \
                 unittest.mock.patch.object(serve, "_merged_search",
                                         return_value=None), \

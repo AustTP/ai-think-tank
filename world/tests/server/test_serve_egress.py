@@ -904,8 +904,15 @@ class TavilySearchSync(unittest.TestCase):
             out = serve._tavily_search_sync('query')
         self.assertIn('not configured', out)
 
+    def test_disabled_flag_returns_tool_error(self):
+        with unittest.mock.patch.object(serve, 'TAVILY_API_KEY', 'key'), \
+             unittest.mock.patch.object(serve, 'TAVILY_ENABLED', False):
+            out = serve._tavily_search_sync('query')
+        self.assertIn('Tavily is disabled', out)
+
     def test_budget_exhausted_returns_tool_error(self):
         with unittest.mock.patch.object(serve, 'TAVILY_API_KEY', 'key'), \
+             unittest.mock.patch.object(serve, 'TAVILY_ENABLED', True), \
              unittest.mock.patch.object(serve, '_page_budget_exhausted', return_value=True):
             out = serve._tavily_search_sync('query')
         self.assertIn('page-request budget', out)
@@ -913,6 +920,7 @@ class TavilySearchSync(unittest.TestCase):
     def test_search_success_includes_answer_and_results(self):
         body = b'{"answer": "The sky is blue", "results": [{"title": "T1", "url": "https://e.com", "content": "snippet text"}]}'
         with unittest.mock.patch.object(serve, 'TAVILY_API_KEY', 'key'), \
+             unittest.mock.patch.object(serve, 'TAVILY_ENABLED', True), \
              unittest.mock.patch.object(serve, '_page_budget_exhausted', return_value=False), \
              unittest.mock.patch.object(serve, '_accrue_page_request') as accrue, \
              unittest.mock.patch('urllib.request.urlopen', return_value=_fake_urlopen_resp(body)):
@@ -923,6 +931,7 @@ class TavilySearchSync(unittest.TestCase):
 
     def test_no_results_returns_note(self):
         with unittest.mock.patch.object(serve, 'TAVILY_API_KEY', 'key'), \
+             unittest.mock.patch.object(serve, 'TAVILY_ENABLED', True), \
              unittest.mock.patch.object(serve, '_page_budget_exhausted', return_value=False), \
              unittest.mock.patch.object(serve, '_accrue_page_request'), \
              unittest.mock.patch('urllib.request.urlopen',
@@ -932,6 +941,7 @@ class TavilySearchSync(unittest.TestCase):
 
     def test_fetch_failure_returns_tool_error(self):
         with unittest.mock.patch.object(serve, 'TAVILY_API_KEY', 'key'), \
+             unittest.mock.patch.object(serve, 'TAVILY_ENABLED', True), \
              unittest.mock.patch.object(serve, '_page_budget_exhausted', return_value=False), \
              unittest.mock.patch('urllib.request.urlopen', side_effect=OSError('down')):
             out = serve._tavily_search_sync('query')

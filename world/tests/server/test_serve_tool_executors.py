@@ -491,7 +491,8 @@ class WebToolsExecutorTest(unittest.TestCase):
 
     def test_search_web(self):
         ex = self._ex()
-        with mock.patch.object(serve, '_searxng_search',
+        with mock.patch.object(serve, 'TAVILY_ENABLED', True), \
+             mock.patch.object(serve, '_searxng_search',
                                return_value=None), \
              mock.patch.object(serve, '_merged_search',
                                return_value=None), \
@@ -502,7 +503,8 @@ class WebToolsExecutorTest(unittest.TestCase):
                                              'modelInstruction': 'mi',
                                              'textForModel': 'txt'}):
             self.assertEqual(ex('search_web', {}), 'mi\n\ntxt')
-        with mock.patch.object(serve, '_searxng_search',
+        with mock.patch.object(serve, 'TAVILY_ENABLED', True), \
+             mock.patch.object(serve, '_searxng_search',
                                return_value=None), \
              mock.patch.object(serve, '_merged_search',
                                return_value=None), \

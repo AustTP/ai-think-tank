@@ -110,6 +110,11 @@ OPENROUTER_API_KEY = _load_env().get('OPENROUTER_API_KEY')
 # returns clean {title, url, content} results, no scraping/CAPTCHA involved.
 # search_web is simply absent from AGENT_ASK_TOOLS when this is unset.
 TAVILY_API_KEY = _load_env().get('TAVILY_API_KEY')
+# Operator kill-switch for the Tavily lane. search_web itself stays advertised
+# (the local SearXNG lane + the free-source fan-out serve it without Tavily);
+# when false, every Tavily HTTP call is refused at the _api_execute chokepoint
+# and in the sandbox search helper -- the paid fallback just reports disabled.
+TAVILY_ENABLED = _load_env().get('TAVILY_ENABLED', 'true').strip().lower() != 'false'
 # GitHub PAT: read-only access to real public repos/issues/PRs
 # so engineering work grounds itself in real code. Loaded as a module constant
 # like TAVILY/OPENROUTER keys; _github_call reads it for every request. Absent

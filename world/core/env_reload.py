@@ -23,6 +23,7 @@ def _env_flag(value, default='true'):
 ENV_RELOAD_FIELDS = {
     'OPENROUTER_API_KEY': lambda e: e.get('OPENROUTER_API_KEY'),
     'TAVILY_API_KEY': lambda e: e.get('TAVILY_API_KEY'),
+    'TAVILY_ENABLED': lambda e: _env_flag(e.get('TAVILY_ENABLED', 'true')),
     'GITHUB_TOKEN': lambda e: e.get('GITHUB_TOKEN'),
     'APIFY_API_KEY': lambda e: e.get('APIFY_API_KEY'),
     'HIGGSFIELD_API_KEY_ID': lambda e: e.get('HIGGSFIELD_API_KEY_ID'),
