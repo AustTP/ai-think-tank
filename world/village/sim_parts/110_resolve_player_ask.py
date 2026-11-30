@@ -826,10 +826,21 @@ def _auto_clear_dependency_blocks(state, completed_task_id, now_ms=None):
     landed_task = (state.get('tasks') or {}).get(completed_task_id)
     if isinstance(landed_task, dict):
         landed_title = landed_task.get('title') or None
+    landed_issue_key = None
+    if isinstance(landed_task, dict):
+        landed_issue_key = landed_task.get('issueKey') or None
+
+    def _dep_matches(dep_id):
+        """The landed task matches the block reference by task id, or by the
+        issue key the blocker named before grooming minted the task."""
+        if dep_id == completed_task_id:
+            return True
+        return bool(landed_issue_key) and dep_id == landed_issue_key
+
     # (a) Cards already committed blocked on this dependency.
     for issue in (state.get('issues') or {}).values():
         if (issue.get('blocked') and issue.get('blockedKind') == 'stuck_on_agent'
-                and completed_task_id in _normalize_dep_ids(issue.get('dependsOnTask'))):
+                and any(_dep_matches(d) for d in _normalize_dep_ids(issue.get('dependsOnTask')))):
             if _file_block_change(state, issue['key'], False, 'auto',
                                   'unblock_landed',
                                   f"dependency task {completed_task_id} landed",
@@ -861,7 +872,7 @@ def _auto_clear_dependency_blocks(state, completed_task_id, now_ms=None):
     for c in list(changes):
         if (c.get('state') == 'pending'
                 and c.get('kind') == 'stuck_on_agent'
-                and completed_task_id in _normalize_dep_ids(c.get('dependsOnTask'))):
+                and any(_dep_matches(d) for d in _normalize_dep_ids(c.get('dependsOnTask')))):
             changes.remove(c)
             clears += 1
     return clears

@@ -1108,9 +1108,21 @@ def _dependency_landed(state, task_id):
     """True when the dependency task `task_id` has reached 'done' in the durable
     task mirror. A dependency only 'lands' when a real done task exists under
     that id (old done tasks persist in state, so this stays true after
-    completion). Absent / walking / working / needs_review -> not landed."""
+    completion). Absent / walking / working / needs_review -> not landed.
+    Issue keys are accepted too: a block filed before grooming names the ISSUE
+    (e.g. BEN-215), and the task that grooming later mints carries that
+    issueKey -- without this bridge the pre-groom block can never land
+    (live 2026-11-30: CAIRO-6 blocked on BEN-215)."""
     t = (state.get('tasks') or {}).get(task_id)
-    return isinstance(t, dict) and t.get('status') == 'done'
+    if isinstance(t, dict) and t.get('status') == 'done':
+        return True
+    key = str(task_id or '')
+    if key and not key.startswith('task-'):
+        for t2 in (state.get('tasks') or {}).values():
+            if (isinstance(t2, dict) and t2.get('status') == 'done'
+                    and t2.get('issueKey') == key):
+                return True
+    return False
 
 
 def _normalize_dep_ids(value):

@@ -268,3 +268,34 @@ def _pending_kinds(state, issue_key):
 
 if __name__ == '__main__':
     unittest.main()
+
+class DependencyByIssueKey(unittest.TestCase):
+    """A block filed before grooming names the ISSUE key (BEN-215); the task
+    that grooming later mints carries that issueKey. The dependency lands when
+    that task is done -- matched by key, not only by the task id the blocker
+    could not have known (live 2026-11-30: CAIRO-6 blocked on BEN-215)."""
+
+    def test_dependency_landed_matches_done_task_by_issue_key(self):
+        st = _state()
+        st['tasks']['task-99999'] = {
+            'status': 'done', 'issueKey': 'BEN-215', 'title': 'Answer'}
+        self.assertTrue(sim._dependency_landed(st, 'BEN-215'))
+        self.assertTrue(sim._dependency_landed(st, 'task-99999'))
+        st['tasks']['task-99999']['status'] = 'working'
+        self.assertFalse(sim._dependency_landed(st, 'BEN-215'))
+        self.assertFalse(sim._dependency_landed(st, 'BEN-999'))
+
+    def test_auto_clear_fires_on_issue_key_match(self):
+        st = _state()
+        issue = sim.file_issue(st, 'dev', 'story', 'build the thing',
+                               'checkout', 'priya', now_ms=_NOW_MS)
+        issue['blocked'] = True
+        issue['blockedKind'] = 'stuck_on_agent'
+        issue['dependsOnTask'] = ['BEN-215']
+        st['issues'][issue['key']] = issue
+        st['tasks']['task-99999'] = {
+            'status': 'done', 'issueKey': 'BEN-215', 'title': 'Answer'}
+        cleared = sim._auto_clear_dependency_blocks(st, 'task-99999',
+                                                    now_ms=_NOW_MS)
+        self.assertEqual(cleared, 1)
+        self.assertEqual(_pending_kinds(st, issue['key']), ['unblock_landed'])
