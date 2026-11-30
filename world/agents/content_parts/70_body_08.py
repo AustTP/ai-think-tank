@@ -283,9 +283,24 @@ def _spike_file_issue_wish(finding, task, name, backlog):
     # completion gate has a contract it can satisfy (task-417 looped because
     # this became a bug card that could never publish code).
     report_deliverable = any(sig in haystack for sig in _SPIKE_REPORT_DELIVERABLE_SIGNALS)
+    # A Jev file_bug verdict names a CONCERN, not a code remedy. The recurring
+    # audit-scan findings (an observed machinery behavior like a benign
+    # scheduled-item skip, a low-severity pattern note, a "should" style
+    # recommendation) cannot publish code, so as bug/code cards they could
+    # only loop on missing_saved_deliverable (live 2026-11-30: 27 of 30
+    # completion refusals were re-filed [BUG] audit-scan findings whose
+    # remedy was verification/report). Route machinery observations and
+    # recommendations to the report lane; only findings that demand a real
+    # code remedy stay bug/code.
+    machinery_observation = any(sig in haystack for sig in (
+        'scheduled_item_skipped', 'pattern-suppressed', 'pattern_suppressed',
+        'already recovered', 'already resolved', 'already covered', 'benign',
+        'no action needed', 'low severity', 'severity: low', '(low)',
+        'advisory', 'observation only', 'recommend', 'consider',
+        'review whether', 'investigate whether'))
     issue_type = 'bug' if choice == 'file_bug' else 'story'
     deliverable = 'code'
-    if report_deliverable:
+    if report_deliverable or machinery_observation:
         issue_type = 'spike'
         deliverable = 'report'
     return {

@@ -168,6 +168,39 @@ class TestProvenanceGate(ProvenanceGateBase):
         task = _research_task(libraryPath=rel)
         self.assertTrue(sim._completion_has_evidence({}, task))
 
+    def test_library_reads_count_as_internal_provenance(self):
+        """Internal desk work (a delegated triage over Library records, a
+        delivery-status check) legitimately fetches NOTHING external; its
+        provenance is observed Library reads in-task (live 2026-11-30:
+        maya's delegated Writers' Room triage and the weatherstation
+        delivery check were refused with zero fetches -- Library-only by
+        contract)."""
+        rel = self.write_artifact(
+            'reports/triage.md',
+            '# Triage\nChecked library/archive spike 1796...; verdict: '
+            'two cards need contract fixes.\n')
+        conn = sqlite3.connect(serve.DB_PATH)
+        conn.execute(
+            'INSERT INTO action_log (ts, agent_id, action, details) VALUES (?,?,?,?)',
+            (int(time.time()), 'tester', 'search_library',
+             '{"query": "writers room contracts", "matches": 3}'))
+        conn.execute(
+            'INSERT INTO action_log (ts, agent_id, action, details) VALUES (?,?,?,?)',
+            (int(time.time()), 'tester', 'read_library_file',
+             '{"path": "archive/1796067789097-spike-task-37229.md", "found": true}'))
+        conn.commit()
+        conn.close()
+        task = _research_task(libraryPath=rel)
+        self.assertTrue(sim._completion_has_evidence({}, task))
+
+    def test_zero_fetch_zero_read_report_still_refused(self):
+        """No fetches AND no Library reads: the memory-written report hole."""
+        rel = self.write_artifact('reports/empty.md', 'Nothing to report.\n')
+        task = _research_task(libraryPath=rel)
+        self.assertFalse(sim._completion_has_evidence({}, task))
+        gap = sim._completion_evidence_gap(task)
+        self.assertIn('no fetch evidence', gap)
+
     def test_gate_env_disable(self):
         rel = self.write_artifact('reports/whatever.md', 'claims without sources')
         task = _research_task()

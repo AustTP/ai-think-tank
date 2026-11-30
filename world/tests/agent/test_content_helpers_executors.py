@@ -856,3 +856,49 @@ class TaskToolPolicy(unittest.TestCase):
     def test_allow_commit_and_trusted_pipeline(self):
         self.assertTrue(content.task_tool_policy({'allowCommit': True})('apify_run_actor'))
         self.assertTrue(content.task_tool_policy({'taskType': 'code'})('local_file'))
+
+
+class TriageLaneRoutingForMachineryObservations(unittest.TestCase):
+    """A Jev file_bug verdict names a concern, not a code remedy. Findings
+    whose text describes observed machinery behavior (benign scheduled-item
+    skips, pattern suppressions, low-severity notes) cannot publish code, so
+    as bug/code cards they only loop on missing_saved_deliverable (live
+    2026-11-30: 27 of 30 completion refusals were re-filed [BUG] audit-scan
+    findings). They mint as spike/report instead."""
+
+    def _wish_for(self, text, verdict='file_bug'):
+        with mock.patch.object(serve, '_call_openrouter_decision_sync',
+                               return_value={'d': 1}), \
+             mock.patch.object(serve, '_jev_choice',
+                               return_value=(verdict, 0.9, 0.01)):
+            return content._spike_file_issue_wish(
+                text, {'teamId': 't1', 'projectLabel': 'P'}, 'Ada', 'b')
+
+    def test_benign_scheduled_skip_routes_to_report(self):
+        wish = self._wish_for('PROBLEM 1 (confirmed recurring): '
+                              'scheduled_item_skipped hourly at :06 past the hour.')
+        self.assertEqual(wish['issueType'], 'spike')
+        self.assertEqual(wish['deliverable'], 'report')
+
+    def test_pattern_suppressed_finding_routes_to_report(self):
+        wish = self._wish_for("The audit scan's bug-card family has been "
+                              'pattern-suppressed after 3 failures in 24h.')
+        self.assertEqual(wish['issueType'], 'spike')
+        self.assertEqual(wish['deliverable'], 'report')
+
+    def test_low_severity_note_routes_to_report(self):
+        wish = self._wish_for('Quality gate reject (LOW) — new instance of a '
+                              'recurring review problem.')
+        self.assertEqual(wish['issueType'], 'spike')
+        self.assertEqual(wish['deliverable'], 'report')
+
+    def test_real_code_bug_stays_bug_code(self):
+        wish = self._wish_for('Bug found: login fails with 500 on POST /login.')
+        self.assertEqual(wish['issueType'], 'bug')
+        self.assertEqual(wish['deliverable'], 'code')
+
+    def test_report_signal_beats_story(self):
+        wish = self._wish_for('Missing deliverable: the saved report is missing.',
+                              verdict='file_story')
+        self.assertEqual(wish['issueType'], 'spike')
+        self.assertEqual(wish['deliverable'], 'report')

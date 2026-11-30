@@ -1033,6 +1033,29 @@ def _research_fetch_urls(task):
     return sorted(urls)
 
 
+def _research_library_read_count(task):
+    """Observed Library reads for THIS task's agent since the task started
+    (search_library / read_library_file rows in the action log, same
+    in-task window as _research_fetch_urls). Internal desk work (a delegated
+    triage over Library records, a delivery-status check against tank state)
+    legitimately fetches NOTHING external; its provenance is the Library
+    reads themselves."""
+    agent = task.get('assignedTo')
+    started = task.get('createdAt')
+    if not agent or not isinstance(started, (int, float)):
+        return 0
+    import serve
+    try:
+        with serve._db() as conn:
+            row = conn.execute(
+                'SELECT count(*) FROM action_log WHERE agent_id = ? AND ts >= ? '
+                "AND action IN ('search_library', 'read_library_file')",
+                (agent, int(started / 1000))).fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+
+
 def _research_provenance_gap(task):
     """None when a plain research card's deliverable is anchored to observed
     work; otherwise the exact refusal reason. The gate (not the weekly audit)
@@ -1065,11 +1088,19 @@ def _research_provenance_gap(task):
             return None
     if any(m in text for m in _PROVENANCE_INABILITY_MARKERS):
         return None
+    # Internal desk work: an in-task report over Library records has no
+    # external URLs by design. Observed Library reads (action_log rows for
+    # this agent) anchor it the same way fetched URLs anchor web research
+    # (live 2026-11-30: maya's delegated Writers' Room triage and the
+    # weatherstation delivery check were refused for having no fetches --
+    # both are Library-only investigations by contract).
+    if not fetched and _research_library_read_count(task) > 0:
+        return None
     if not fetched:
         return ('no fetch evidence in the action log for this task: do the '
-                'research (browse, search_web, or the browser sandbox) '
-                'before completing, then cite the URLs you actually '
-                'retrieved')
+                'research (browse, search_web, or the browser sandbox, or '
+                'read the Library) before completing, then cite the sources '
+                'you actually retrieved')
     return ('the report cites no source that was fetched in-task: add the '
             'retrieved URLs, or record the exact refusal that stopped the '
             'fetches')
