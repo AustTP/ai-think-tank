@@ -27,6 +27,7 @@ injected as plain callables so no network is needed.
 """
 import os
 import sys
+import datetime
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -299,3 +300,26 @@ class DependencyByIssueKey(unittest.TestCase):
                                                     now_ms=_NOW_MS)
         self.assertEqual(cleared, 1)
         self.assertEqual(_pending_kinds(st, issue['key']), ['unblock_landed'])
+
+
+class BlockRequestForClosedIssue(unittest.TestCase):
+    """A pending block request whose issue closed before the SM pass is dead
+    weight at the queue head (one commit per pass), starving later requests
+    (live 2026-11-30: blk-CAIRO-5 outlived closed CAIRO-5)."""
+
+    def test_withdrawn_when_issue_already_closed(self):
+        st = _state()
+        issue = sim.file_issue(st, 'dev', 'story', 'to be closed',
+                               'checkout', 'priya', now_ms=_NOW_MS)
+        sim.request_block_dependency(st, issue['key'], 'priya', 'task-5',
+                                     'waiting', now_ms=_NOW_MS)
+        sim.set_issue_status(st, issue['key'], 'closed')
+        committed = sim._block_step(st, datetime.datetime.now(datetime.timezone.utc), _NOW_MS + 5000)
+        # Nothing to commit; the stale request must be withdrawn, not stuck.
+        pending = [c for c in (st.get('_pendingBlockChanges') or [])
+                   if c.get('state') == 'pending']
+        self.assertIsNone(committed)
+        self.assertEqual(pending, [])
+        stale = [c for c in st['_pendingBlockChanges']
+                 if c['issueKey'] == issue['key']]
+        self.assertEqual(stale[0]['state'], 'withdrawn')

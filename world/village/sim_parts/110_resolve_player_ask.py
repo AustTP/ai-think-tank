@@ -704,6 +704,15 @@ def _block_step(state, now, now_ms):
     # only ONE request per pass (others wait until a later pass).
     for c in pending:
         issue = (state.get('issues') or {}).get(c.get('issueKey'))
+        # A block request for an issue that has since closed is dead weight:
+        # committing blocked=true on a closed card is meaningless and the
+        # request would sit at the queue head forever (one commit per pass),
+        # starving every later request. Withdraw it (live 2026-11-30:
+        # blk-CAIRO-5 outlived its issue when the operator closed CAIRO-5).
+        if issue and issue.get('status') in ('closed', 'rejected', 'done'):
+            c['state'] = 'withdrawn'
+            c['note'] = 'issue closed before the SM commit'
+            continue
         team_id = c.get('teamId')
         t = _team_row(state, team_id)
         if not t:
