@@ -684,6 +684,7 @@ class VerifyDecisionTapeTest(unittest.TestCase):
 class TavilySearchTest(unittest.TestCase):
     def _call(self, broken=False, side=None):
         with mock.patch.object(serve, 'TAVILY_API_KEY', 'k'), \
+             mock.patch.object(serve, 'TAVILY_ENABLED', True), \
              mock.patch.object(serve, '_api_key_is_broken',
                                return_value=broken), \
              mock.patch.object(serve, '_page_budget_exhausted',
