@@ -153,5 +153,38 @@ class WorkQueueCancel(unittest.TestCase):
         self.assertEqual(len(self.st['workQueue']), 3)
 
 
+    def test_expect_must_be_an_object(self):
+        r = client().post('/api/work-queue/1/cancel', headers=AUTH,
+                          json={'expect': 'wrong'})
+        self.assertEqual(r.status_code, 400)
+
+    def test_restore_requires_a_ticket(self):
+        r = client().post('/api/work-queue/restore', headers=AUTH, json={})
+        self.assertEqual(r.status_code, 400)
+
+    def test_malformed_bodies_are_accepted_as_empty(self):
+        r = client().post('/api/work-queue/1/cancel', headers={
+            **AUTH, 'content-type': 'application/json'}, data='not-json')
+        self.assertEqual(r.status_code, 200)
+        r = client().post('/api/work-queue/restore', headers={**AUTH,
+            'content-type': 'application/json'}, data='not-json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_missing_queue_and_cancel_ledger_are_explicit(self):
+        self.st['workQueue'] = None
+        r = client().post('/api/work-queue/0/cancel', headers=AUTH, json={})
+        self.assertEqual(r.status_code, 503)
+        self.st['workQueue'] = []
+        self.st['cancelledWorkQueue'] = None
+        r = client().post('/api/work-queue/restore', headers=AUTH,
+                          json={'ticket': 'wqc-x'})
+        self.assertEqual(r.status_code, 404)
+
+    def test_done_card_is_not_cancelled(self):
+        self.st['workQueue'][0]['status'] = 'done'
+        r = client().post('/api/work-queue/0/cancel', headers=AUTH, json={})
+        self.assertEqual(r.status_code, 409)
+
+
 if __name__ == '__main__':
     unittest.main()
