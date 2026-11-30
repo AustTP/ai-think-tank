@@ -72,6 +72,18 @@ class BlockedIsAField(unittest.TestCase):
         self.assertIs(issue['blocked'], False)
         self.assertIsNone(issue.get('blockedAt'))
 
+    def test_question_issue_has_report_deliverable(self):
+        # A question asks another team for an answer; the answer is a saved
+        # report so a dependent card can block on it and find the artifact.
+        st = _state()
+        issue = sim.file_issue(st, 'dev', 'question', 'What are the set dimensions?',
+                               'checkout', 'priya', now_ms=_NOW_MS)
+        self.assertIsNotNone(issue)
+        self.assertEqual(issue['deliverable'], 'report')
+        self.assertIn('question', sim.ISSUE_TYPES)
+        req = st['backlogRequests'][-1]
+        self.assertEqual(req['title'], '[QUESTION] What are the set dimensions?')
+
     def test_set_issue_status_rejects_blocked(self):
         st = _state()
         issue = _file(st)

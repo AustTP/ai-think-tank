@@ -42,6 +42,22 @@ class DispatchGovernor(unittest.TestCase):
         finally:
             sim._TASK_CONTENT_MAX_CONCURRENT = old_cap
 
+    def test_dependency_answer_note_points_at_landed_artifact(self):
+        # A gated card unblocks silently; its worker gets the answer path.
+        state = {
+            'tasks': {
+                'task-q': {'status': 'done', 'title': 'Set dimensions?',
+                           'reportPath': 'archive/q-answer.md'},
+                'task-wip': {'status': 'working', 'title': 'Still running'},
+            }
+        }
+        note = sim._dependency_answer_note(
+            state, {'dependsOn': ['task-q', 'task-wip']})
+        self.assertIn('Set dimensions?', note)
+        self.assertIn('archive/q-answer.md (read_library_file)', note)
+        self.assertNotIn('Still running', note)
+        self.assertEqual(sim._dependency_answer_note(state, {}), '')
+
     def test_active_content_runs_counts_only_working_in_flight(self):
         state = self._state(running=2)
         state['tasks']['task-light'] = {'status': 'working'}

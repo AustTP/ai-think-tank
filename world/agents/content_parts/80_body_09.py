@@ -368,7 +368,8 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
                                             _GOOGLE_CALENDAR_LIST_TOOL, _GOOGLE_CALENDAR_CREATE_TOOL,
                                             _GMAIL_SEARCH_TOOL, _GMAIL_READ_TOOL, _GMAIL_CREATE_DRAFT_TOOL,
                                              _GOOGLE_DOCS_READ_TOOL, _GOOGLE_DOCS_CREATE_TOOL,
-                                             _PUBLISH_SKILL_TOOL, _WRITE_SPIKE_REPORT_TOOL]
+                                             _PUBLISH_SKILL_TOOL, _WRITE_SPIKE_REPORT_TOOL,
+                                            _serve._BLENDER_TOOL]
     # Scoped player-folder + Notes access (world/fs.py): offered to spike
     # workers under the same condition as the ask lane -- FILE_ACCESS_ENABLED
     # AND a grant from state OR the operator-edited world/grants.json. Every
@@ -467,6 +468,13 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
             return apify_tool(tool_name, args)
         if tool_name == 'run_on_colab' and colab_compute_tool is not None:
             return colab_compute_tool(tool_name, args)
+        if tool_name == 'blender_render':
+            # Headless Blender render lane (475): trusted-codebase gated,
+            # guardrailed, output lands in library/renders/<agent id>/. The
+            # 3D set builds live in this lane -- the code-lane sandbox has no
+            # blender binary, which is why they kept closing as empty changes
+            # (live 2026-11-30, tasks 37206/37207).
+            return _serve._blender_render_tool(agent_id, args)
         if tool_name == 'local_file':
             return _serve._local_file_tool(agent_id, args)
         if tool_name == 'read_store':

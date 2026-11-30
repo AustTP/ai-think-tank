@@ -645,6 +645,34 @@ def _active_content_runs(state):
                and t.get('status') == 'working')
 
 
+def _dependency_answer_note(state, pick):
+    """Instruction block naming each LANDED dependency's saved answer.
+
+    A question card (or any gated card) waits in the queue until its
+    ``dependsOn`` tasks ship. When it finally gets assigned, the answer is
+    already a done task with a libraryPath/reportPath, but nothing carried
+    that pointer into the worker's instructions. This composes one line per
+    landed dependency so the worker reads the answer directly instead of
+    searching the Library or redoing the investigation.
+
+    Only done tasks with a saved artifact get a line; an empty result means
+    the assignment path adds nothing. Never mutates state."""
+    deps = _normalize_dep_ids(pick.get('dependsOn'))
+    lines = []
+    for dep in deps:
+        t = (state.get('tasks') or {}).get(dep)
+        if not isinstance(t, dict) or t.get('status') != 'done':
+            continue
+        artifact = t.get('libraryPath') or t.get('reportPath') or ''
+        line = f"- {t.get('title') or dep}"
+        if artifact:
+            line += f" -- answer saved at {artifact} (read_library_file)"
+        lines.append(line)
+    if not lines:
+        return ''
+    return '[landed prerequisite answers]\n' + '\n'.join(lines)
+
+
 def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_id_holder=None):
     """Deterministic assignment of one due queue item: pick the most-idle
     eligible candidate (round-robin, zero JEV spend), wake her if off-duty,
@@ -1122,6 +1150,14 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
     lesson_note = _team_lesson_note_for(state, pick)
     if lesson_note:
         instructions = (instructions + '\n' + lesson_note) if instructions else lesson_note
+    # Cross-team answer wiring: a card gated on a dependency unblocks SILENTLY
+    # when that dependency lands, so its worker has to hunt for the answer in
+    # the Library (live 2026-11-30: CAIRO-5 unblocked on the set-plan card, but
+    # its instructions never named the saved report). Compose the pointer here,
+    # once, at the assignment chokepoint where all deps are already landed.
+    dep_note = _dependency_answer_note(state, pick)
+    if dep_note:
+        instructions = (instructions + '\n' + dep_note) if instructions else dep_note
     task = assign_task(state, chosen_id, pick.get('title'), pick.get('room'),
                        instructions, pick.get('projectLabel') or pick.get('goal'), extra,
                        grid, doors, now_ms, task_id_holder or _TASK_ID_HOLDER)

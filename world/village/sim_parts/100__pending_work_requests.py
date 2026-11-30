@@ -214,7 +214,7 @@ def file_large_request(state, authority_id, goal, team_id, now_ms=None, constrai
 # turning a card into worked agent labor) -- it is not a dead ledger.
 # ---------------------------------------------------------------------------
 
-ISSUE_TYPES = ('story', 'spike', 'bug', 'task', 'meeting')
+ISSUE_TYPES = ('story', 'spike', 'bug', 'task', 'meeting', 'question')
 # What the card must actually produce. The completion gate reads this instead
 # of guessing from the type or title: a bug that is really a missing report is
 # minted as a spike with deliverable='report', and a code bug as 'code'.
@@ -228,6 +228,12 @@ _DELIVERABLE_BY_ISSUE_TYPE = {
     # It records the outcome in a note instead of running the coding lane.
     # Code work uses story/bug, or an explicit deliverable='code'.
     'task': 'note',
+    # A question asks ANOTHER TEAM for an answer. The answer must be a saved
+    # report (the report lane writes one), so the asking card can block on it
+    # via block-dependency and have the answer path wired into its instructions
+    # at assignment time. Same evidence contract as a spike, with intent
+    # explicit in the type/title ([QUESTION]) instead of buried in prose.
+    'question': 'report',
 }
 # `blocked` is a boolean FIELD on an issue (issue['blocked'], default False), NOT
 # a status. Only the owning team's scrum master commits it (via _file_block_change
