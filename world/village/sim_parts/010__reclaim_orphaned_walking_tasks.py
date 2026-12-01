@@ -1022,6 +1022,42 @@ SIM_PAUSE_MIN_GAP_MS = 60_000           # tick gaps shorter than this are normal
 SIM_PAUSE_WINDOWS_MAX = 64              # keep the tail bounded (state is whole-blob saved)
 
 
+def _write_sim_heartbeat(state, phase=''):
+    """Atomic freshness file for an OUT-OF-PROCESS watchdog. The in-process
+    sim watchdog can only recycle a task inside the same (possibly wedged)
+    event loop; on 2026-12-01 it logged 'recycling sim loop' every 30s for
+    25 minutes while a writer held _STATE_LOCK on a stalled DB link. A
+    separate process must be able to see the dead tick and restart us.
+
+    Written at each phase stamp, so a heavy pass stays fresh; a genuinely
+    wedged pass stops writing. Best-effort: a full or read-only /tmp must
+    never take down the sim. Path override is for tests/other installs.
+    """
+    try:
+        import json as _json
+        import os as _os
+        import tempfile as _tempfile
+        path = _os.environ.get('THINK_TANK_SIM_HEARTBEAT') \
+            or '/tmp/think-tank-sim-heartbeat.json'
+        payload = _json.dumps({
+            'heartbeat': round(time.time(), 3),
+            'tick': int((state.get('sim') or {}).get('tick') or 0),
+            'phase': str(phase or (state.get('_tickPhase') or {}).get('phase') or ''),
+            'pid': _os.getpid(),
+        })
+        directory = _os.path.dirname(path) or '.'
+        fd, tmp = _tempfile.mkstemp(prefix='.sim-heartbeat-', dir=directory)
+        try:
+            with _os.fdopen(fd, 'w') as handle:
+                handle.write(payload)
+            _os.replace(tmp, path)
+        finally:
+            if _os.path.exists(tmp):
+                _os.unlink(tmp)
+    except Exception:
+        pass
+
+
 def _tick_phase_stamp(state, name):
     """Tick-phase breadcrumb: the autosave persists this tiny dict with the
     state, so a pure-Python wedge inside one phase names itself on the next
@@ -1033,6 +1069,7 @@ def _tick_phase_stamp(state, name):
                                'tick': int((state.get('sim') or {}).get('tick') or 0)}
     except Exception:
         pass
+    _write_sim_heartbeat(state, name)
 
 
 def _record_tick_gap(state, now_ms):

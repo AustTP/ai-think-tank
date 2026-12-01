@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Think Tank sim heartbeat every minute
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1min
+Unit=think-tank-sim-watchdog.service
+
+[Install]
+WantedBy=timers.target

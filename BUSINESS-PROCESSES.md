@@ -47,6 +47,15 @@ points still open.
 Each process has an ID (`BP-nn`). Use the IDs when proposing changes so a
 review comment points at one process, not at a whole subsystem.
 
+**Prompt changes need evidence.** Any edit to model-facing text (the
+constitution, seeded instructions, tool descriptions, router prompts) is a
+behavior change. Run `evals/run_evals.py` before the edit and again after, and
+record both results in the change note. If no eval was run, say so plainly;
+do not claim the wording is safe because it reads well. Keep times, ids and
+counts out of the cached prefix. `python scripts/prompt_change_report.py
+--base HEAD~1` lists the usual model-facing files changed in a revision so
+the note cannot miss one; pass `--path` for files outside that list.
+
 Three source documents were used:
 
 - `README.md` for purpose and operator setup.

@@ -1,0 +1,7 @@
+[Unit]
+Description=Restart the Think Tank service if the sim loop heartbeat is stale
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/think-tank.env
+ExecStart=/home/ubuntu/think-tank/.venv/bin/python /home/ubuntu/think-tank/scripts/sim_liveness.py --restart
