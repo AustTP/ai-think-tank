@@ -6,11 +6,11 @@ description = "Known fake values and generated test fixtures"
 regexes = [
   '''test-device-key-[a-z0-9]+''',
   '''sk-test-[A-Za-z0-9_-]+''',
-  '''ghp_test_[A-Za-z0-9]+'''
+  '''ghp_test_[A-Za-z0-9]+''',
+  # 2026-12-01: the redaction-pattern tests feed gitleaks-shaped FAKE values
+  # to core/secret_redact.redact() -- 16 chars of hex, never a credential.
+  '''abcd1234efgh5678'''
 ]
 paths = [
   '''world/tests/fixtures/.*'''
 ]
-# 2026-12-01: the redaction-pattern tests feed gitleaks-shaped FAKE values to
-# core/secret_redact.redact() -- 16 chars of hex, never a real credential.
-  '''abcd1234efgh5678'''
