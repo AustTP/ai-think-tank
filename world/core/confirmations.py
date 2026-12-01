@@ -119,6 +119,7 @@ def propose(action, target, args, actor, channel='web', ttl_s=DEFAULT_TTL_S) -> 
     ttl = max(MIN_TTL_S, min(MAX_TTL_S, ttl))
     target = _clean_json(target, 'target', {})
     args = _clean_json(args, 'args', {})
+    args = _redact_args(args)
     now = time.time()
     proposal_id = 'cfm_' + secrets.token_hex(12)
     digest = payload_hash(action, target, args)
@@ -253,11 +254,27 @@ def required() -> bool:
         '1', 'true', 'yes', 'on')
 
 
+def _redact_args(args):
+    """Secrets never enter the trail (OpenBot discipline, 2026-12-01): a
+    stored confirmation carries the executed payload verbatim, so an execute
+    command quoting a credential would otherwise land in
+    confirmation_proposals.args_json. Redact string leaves to
+    [REDACTED:TYPE:lenN]; the payload hash covers the REDACTED args so the
+    assert_ready re-check stays consistent. Fail closed: a redaction error
+    replaces the whole payload with a marker -- the value never leaks."""
+    try:
+        from core.secret_redact import redact_deep
+        return redact_deep(args)
+    except Exception:
+        return {'redactionError': True}
+
+
 def gate(body, actor, action, target, args):
     """Bind an execution to a durable confirmation. Returns
     (response_or_None, confirmation_id_or_None)."""
     serve = _serve()
     confirmation_id = str(body.get('confirmationId') or '').strip()
+    args = _redact_args(args)
     try:
         if confirmation_id:
             assert_ready(confirmation_id, action, target, args, actor)

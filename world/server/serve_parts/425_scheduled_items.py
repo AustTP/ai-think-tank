@@ -164,6 +164,15 @@ def write_telegram_alert_digest(now=None, since_ts=None):
             d = json.loads(details_raw) if isinstance(details_raw, str) else details_raw
         except Exception:
             d = {}
+        # A quiet-window scheduled skip is the digest machinery working as
+        # designed (owner direction 2026-11-20: nothing to triage means no
+        # file and no card) -- it is not a signal. Treating it as one turned
+        # 78 normal quiet skips into a "recurring problem" the hourly scan
+        # re-reported every hour, spawning the [AUDIT] bug-churn loop of
+        # 2026-12-01. Only OTHER skip reasons (no live holder, breaker
+        # disable) reach the triage feed.
+        if action == 'scheduled_item_skipped' and 'quiet' in str(d.get('reason') or '').lower():
+            continue
         tail = ''
         if action == 'task_requeued_unreachable':
             tail = f"{d.get('agent')} could not reach {d.get('room')}"
@@ -171,6 +180,8 @@ def write_telegram_alert_digest(now=None, since_ts=None):
             tail = str(d.get('taskId') or '')
         elif action == 'finding_triage_unsure':
             tail = f"{d.get('headline') or ''} ({d.get('choice')} @ {d.get('confidence')})"
+        elif action in ('scheduled_item_skipped', 'scheduled_item_disabled'):
+            tail = f"{d.get('id') or ''}: {d.get('reason') or ''}"
         else:
             tail = str(d.get('title') or d.get('taskId') or d.get('path') or '')
         internal_by_class.setdefault(action, []).append(
@@ -208,7 +219,13 @@ def write_telegram_alert_digest(now=None, since_ts=None):
     lines.append('')
     for action in sorted(internal_by_class, key=lambda a: -len(internal_by_class[a])):
         occurrences = internal_by_class[action]
-        lines.append(f'### {action} (x{len(occurrences)})')
+        # Freshness evidence (2026-12-01): the scan agent kept re-reporting
+        # "confirmed recurring" families whose newest occurrence was hours
+        # old. Every family header now names the age of its LATEST occurrence
+        # so a stale family is visibly resolved, not recurring.
+        latest_age_h = max(0.0, (now - max(ts for ts, _tail in occurrences)) / 3600.0)
+        lines.append(f'### {action} (x{len(occurrences)}, latest '
+                     f'{latest_age_h:.1f}h ago)')
         for ts, tail in occurrences[:6]:
             stamp = datetime.datetime.fromtimestamp(
                 ts, datetime.timezone.utc).strftime('%H:%M')

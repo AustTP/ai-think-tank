@@ -551,6 +551,17 @@ def log_action(agent_id, action, details=None, authorized=None, trace_id=None):
     # per-agent-key concept at all (state saves, the collision/door
     # editors); True/False once agent keys are actually checked (see
     # verify_agent_key() below).
+    # Secrets never enter the transcript (OpenBot discipline, 2026-12-01):
+    # every string leaf of the log payload is scrubbed to
+    # [REDACTED:TYPE:lenN] BEFORE the row lands. The trail records that a
+    # secret was present and how long it was, not what it said. A redaction
+    # error fails CLOSED: the details are dropped (the action name, agent,
+    # and trace_id survive) -- a value never leaks through.
+    try:
+        from core.secret_redact import redact_deep
+        details = redact_deep(details)
+    except Exception:
+        details = {'redactionError': True} if details is not None else None
     with _db() as conn:
         conn.execute(
             'INSERT INTO action_log (agent_id, action, details, authorized, ts, trace_id) VALUES (?, ?, ?, ?, ?, ?)',
@@ -726,19 +737,38 @@ def _append_decision_tape(kind, model, prompt, criteria, choice, confidence, cos
             prev = conn.execute(
                 'SELECT hash FROM decision_tape ORDER BY id DESC LIMIT 1').fetchone()
             prev_hash = prev[0] if prev else ''
+            # Same trail discipline as log_action: the tape's prompt/raw
+            # carry decision CONTEXT that can quote an agent's notes -- redact
+            # secret-shaped values before hashing and storing so the chain
+            # stays verifiable over redacted bytes. Fail closed: a redaction
+            # error stores a marker, never the secret.
+            try:
+                from core.secret_redact import redact as _tape_redact
+                prompt = _tape_redact(prompt if isinstance(prompt, str) else '')
+                raw_text = raw if isinstance(raw, str) else json.dumps(raw)
+                raw = _tape_redact(raw_text)
+                _crit = json.dumps(criteria) if criteria is not None else None
+                _crit = _tape_redact(_crit) if _crit is not None else None
+                _meta = json.dumps(meta) if meta else None
+                _meta = _tape_redact(_meta) if _meta is not None else None
+            except Exception:
+                # Fail closed: markers, never the secret. criteria is NOT NULL
+                # in the Postgres schema, so its marker must be a string too.
+                prompt, raw, _crit, _meta = ('[REDACTION_FAILED]', '',
+                                             '[REDACTION_FAILED]', None)
             values = (
                 time.time(),
                 kind,
                 model,
                 prompt,
-                json.dumps(criteria) if criteria is not None else None,
+                _crit,
                 choice,
                 confidence,
                 cost,
-                raw if isinstance(raw, str) else json.dumps(raw),
+                raw,
                 int(bool(ok)),
                 trace_id,
-                json.dumps(meta) if meta else None,
+                _meta,
             )
             # NULL meta hashes as the 11-field legacy row (the verifier
             # reconstructs the same list from the stored column).

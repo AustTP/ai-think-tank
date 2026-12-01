@@ -33,6 +33,10 @@ import re
 import threading
 import time
 
+# Shared credential pattern set (the trails use the same list, with a
+# length-recording marker shape; see core/secret_redact.py).
+from core.secret_redact import SECRET_PATTERNS as _SHARED_SECRET_PATTERNS  # noqa: E402
+
 # The typed memories LTM distills conversations into.
 LTM_TYPES = frozenset({'preference', 'fact', 'decision', 'unresolved_question'})
 
@@ -73,27 +77,12 @@ _SUMMARY_CAP_CHARS = 2000
 # its context ("user asked about a password reset") while the secret value is
 # scrubbed. Also applied to the rolling STM summary so pruned turns don't bake
 # a secret into the recap.
-_CREDENTIAL_PATTERNS = (
-    ('PASSWORD_STATEMENT', re.compile(
-        r"\b(my\s+)?password\s*(is|was|:)\s*[\"']?[\w@#$%^&*!]+[\"']?", re.IGNORECASE)),
-    ('API_KEY', re.compile(
-        r"\b(api[\s_-]?key|apikey|api[\s_-]?token)\s*(:|=|is)\s+[\"']?[a-zA-Z0-9_\-]{16,}[\"']?",
-        re.IGNORECASE)),
-    ('BEARER_TOKEN', re.compile(r"\bbearer\s+[a-zA-Z0-9_\-\.]+", re.IGNORECASE)),
-    ('AWS_KEY', re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{12,20}\b")),
-    ('SECRET', re.compile(
-        r"\b(secret|credential|private[_-]?key)\s*(:|=|is)\s*[\"']?[^\s\"']{8,}[\"']?",
-        re.IGNORECASE)),
-    ('CONN_STRING', re.compile(r"(password|pwd|passwd)\s*=\s*[^\s;]+", re.IGNORECASE)),
-    ('JWT', re.compile(r"eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+")),
-    ('GIT_TOKEN', re.compile(r"\b(ghp_|gho_|ghu_|ghs_|ghr_|glpat-)[a-zA-Z0-9_]{20,}\b")),
-    ('DAPI_TOKEN', re.compile(r"\bdapi[a-f0-9]{32,}\b", re.IGNORECASE)),  # Databricks personal access token shape
-    # 2026-11-01: sk- prefixed keys (OpenRouter sk-or-v1-, OpenAI sk-proj-,
-    # Anthropic sk-ant-, Stripe sk-live/sk-test) were the one common shape
-    # the filters above missed; agent work-notes quote them routinely.
-    ('SK_KEY', re.compile(
-        r"\bsk-(?:or-v1|proj|ant|live|test|svcacct)-[A-Za-z0-9_\-]{16,}\b")),
-)
+# Migrated to core/secret_redact.py (2026-12-01, the OpenBot
+# "secrets never enter the transcript" trail discipline): the shared set
+# carries the same patterns plus the provider key prefixes and PEM blocks.
+# Memory keeps its compact [REDACTED:TYPE] marker shape; the trails
+# (action_log, decision tape, confirmations) use the length-recording one.
+_CREDENTIAL_PATTERNS = _SHARED_SECRET_PATTERNS
 
 
 def _redact_secrets(text):

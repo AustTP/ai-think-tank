@@ -380,17 +380,83 @@ class DigestTests(unittest.TestCase):
         self.assertIsNotNone(path)
         text = written['text']
         self.assertIn('Internal tank signals', text)
-        self.assertIn('card_pattern_suppressed (x1)', text)
-        self.assertIn('grade_artifact_mismatch (x1)', text)
-        self.assertIn('task_requeued_unreachable (x1)', text)
+        # Family headers carry the latest-occurrence age (2026-12-01) so
+        # the scan agent can tell a STALE family from a recurring one.
+        self.assertIn('card_pattern_suppressed (x1, latest 1.0h ago)', text)
+        self.assertIn('card_pattern_suppressed (x1', text)
+        self.assertIn('grade_artifact_mismatch (x1, latest 0.9h ago)', text)
+        self.assertIn('task_requeued_unreachable (x1, latest 0.9h ago)', text)
         self.assertIn('piper could not reach observatory', text)
-        self.assertIn('finding_triage_unsure (x1)', text)
+        self.assertIn('finding_triage_unsure (x1, latest 0.9h ago)', text)
         self.assertIn('login endpoint returns 500 (file_bug @ 0.31)', text)
         # The log row records the internal counts so the operator can see the
         # feed is no longer blind.
         counts = la.call_args[0][2]
         self.assertEqual(counts['internalSignals'], 4)
         self.assertEqual(counts['internalClasses'], 4)
+
+    def test_digest_excludes_quiet_window_scheduled_skips(self):
+        # 2026-12-01: a quiet digest window is the machinery working as
+        # designed (owner direction 2026-11-20), NOT a signal. Reporting
+        # quiet-window skips turned 78 normal skips into a "recurring
+        # problem" the hourly scan re-reported every hour -- the [AUDIT]
+        # bug-churn loop. Other skip reasons still surface.
+        written = {}
+        now = datetime.datetime(2026, 12, 1, 5, 0,
+                                tzinfo=datetime.timezone.utc).timestamp()
+        telegram_rows = []
+        internal_rows = [
+            (now - 3500, 'scheduled_item_skipped', json.dumps(
+                {'id': 'sch-a', 'reason': 'telegram digest window was quiet '
+                                          '(no alerts, no internal signals)'})),
+            (now - 3400, 'scheduled_item_skipped', json.dumps(
+                {'id': 'sch-b', 'reason': 'no live holder for ownerRole '
+                                          'regional-vp'})),
+            (now - 3300, 'scheduled_item_disabled', json.dumps(
+                {'id': 'sch-c', 'reason': '10 consecutive failed outcomes'})),
+        ]
+
+        def fake_db():
+            conn = mock.MagicMock()
+
+            def execute(sql, *params):
+                m = mock.MagicMock()
+                if 'telegram_sent' in sql:
+                    m.fetchall.return_value = telegram_rows
+                else:
+                    m.fetchall.return_value = internal_rows
+                return m
+
+            conn.execute.side_effect = execute
+            return mock.MagicMock(__enter__=lambda s: conn,
+                                  __exit__=lambda s, *a: False)
+
+        def fake_open(*a, **k):
+            class Writer:
+                def __enter__(self2):
+                    return self2
+
+                def __exit__(self2, *a2):
+                    return False
+
+                def write(self2, text):
+                    written['text'] = text
+            return Writer()
+
+        with mock.patch.object(serve, '_db', fake_db), \
+                mock.patch.object(serve, '_safe_library_path',
+                                  return_value='/tmp/digest.md'), \
+                mock.patch.object(serve, 'log_action') as la, \
+                mock.patch('builtins.open', fake_open), \
+                mock.patch.object(serve.os.path, 'dirname',
+                                  return_value='/tmp'):
+            path = serve.write_telegram_alert_digest(now=now)
+        self.assertIsNotNone(path)
+        text = written['text']
+        self.assertIn('scheduled_item_skipped (x1', text)
+        self.assertIn('no live holder', text)
+        self.assertIn('scheduled_item_disabled (x1', text)
+        self.assertNotIn('quiet', text.split('Internal tank signals')[1])
 
     def test_digest_carries_selfedit_integrity_reconciliation(self):
         # Owner direction 2026-11-14: the normalized-deviation review found
