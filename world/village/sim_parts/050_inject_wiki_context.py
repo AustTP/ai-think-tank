@@ -429,6 +429,10 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         # a one-off. Standing cadence cards already mark themselves via
         # research/skillReview/distill; notBefore covers queue_once one-offs.
         'notBefore': (extra or {}).get('notBefore'),
+        # A scheduled item's feature marker rides onto the task (the queue
+        # item already carries it): the failure breaker (165) attributes a
+        # refusal/abandonment/budget event back to the item through it.
+        'feature': (extra or {}).get('feature'),
         'skillReview': bool((extra or {}).get('skillReview')),
         'distill': bool((extra or {}).get('distill')),
         'kbClass': (extra or {}).get('kbClass') or None,
@@ -1364,6 +1368,8 @@ def finish_task(state, agent_id, grid=None):
                    {'taskId': task['id'] if task else None,
                     'title': task['title'] if task else None,
                     'taskType': task.get('taskType') if task else None,
+                    # Minting-item marker: the failure breaker (165) reads it.
+                    'feature': (task or {}).get('feature'),
                     'evidence': {
                         'libraryPath': bool(task and task.get('libraryPath')),
                         'reportPath': bool(task and task.get('reportPath')),
@@ -1380,7 +1386,8 @@ def finish_task(state, agent_id, grid=None):
             category='refused')
     else:
         log_action(agent_id, 'task_completed', {'taskId': task['id'] if task else None,
-                                                'title': task['title'] if task else None},
+                                                'title': task['title'] if task else None,
+                                                'feature': (task or {}).get('feature')},
                    authorized=True)
         # Change lane (393): a validated code deliverable (codePublished)
         # entry point is _change_lane_on_task_completed(task, agent_id) --

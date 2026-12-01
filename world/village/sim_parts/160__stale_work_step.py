@@ -1720,7 +1720,11 @@ def _task_cycle(state, now=None, grid=None, doors=None, task_id_holder=None):
                 from serve import log_action
                 log_action(None, 'work_item_abandoned',
                            {'title': pick.get('title'), 'room': pick.get('room'),
-                            'attempts': pick['attempts']}, authorized=True)
+                            'attempts': pick['attempts'],
+                            # The minting scheduled item's marker (if any): the
+                            # failure breaker (165) attributes this abandonment
+                            # back to the item and counts its streak.
+                            'feature': pick.get('feature')}, authorized=True)
                 _notify_card_failure(
                     state, pick,
                     f'could not be assigned after {pick["attempts"]} attempts',

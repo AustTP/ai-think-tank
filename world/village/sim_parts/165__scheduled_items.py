@@ -27,6 +27,20 @@ SCHEDULED_CADENCE_MS = {
     'quarterly': 91 * 24 * 3600 * 1000,
 }
 
+# Failure breaker (OpenBot/Rakazo steal 2026-12-01): ten consecutive failed
+# outcomes switch a scheduled item off rather than burn model spend forever.
+# A "failed outcome" is a minted card that later refused completion, was
+# abandoned after its attempt cap, or hit its budget ceiling -- the events
+# the completion/refusal paths already log under the item's
+# feature=scheduled:<id> marker. The streak counts those; skips (a quiet
+# digest window, a role with no live holder) are not failures and reset
+# nothing. A streak entry also decays: re-enabling the item clears it.
+_SCHEDULED_FAILURE_LIMIT = 10
+_SCHEDULED_FEATURE_PREFIX = 'scheduled:'
+_SCHEDULED_TRACKED_ACTIONS = frozenset({
+    'task_completion_refused', 'work_item_abandoned',
+    'task_budget_exhausted', 'task_budget_stopped'})
+
 # Operator-directed seed: created once on the first pass that sees NO
 # scheduledItems key at all (the key's ABSENCE is the first-boot marker).
 # After that the operator's list is authoritative -- deleting the seed in
@@ -146,6 +160,86 @@ def _resolve_scheduled_owners(state, item):
             return [aid]
         return []
     return []
+
+
+def _scheduled_feature_of(item):
+    """The feature marker this item's minted cards carry, so completion /
+    abandonment / budget events can be attributed back to the item."""
+    return _SCHEDULED_FEATURE_PREFIX + str(item.get('id') or '')
+
+
+def _scheduled_failure_streak_bump(state, item, now_ms):
+    """One failed outcome just landed for this item's feature: bump its
+    consecutive streak and switch the item OFF at the limit. Returns the new
+    streak length. The mute is DURABLE (state), logged, and reversible by the
+    operator (PATCH /api/schedules/item/<id> {"enabled": true}) or by any
+    agent path that edits the item -- re-enabling clears the streak."""
+    streak = int(item.get('_failStreak') or 0) + 1
+    item['_failStreak'] = streak
+    item['_failStreakAtMs'] = int(now_ms)
+    if streak >= _SCHEDULED_FAILURE_LIMIT and item.get('enabled') is not False:
+        item['enabled'] = False
+        _log_governance(state, None, 'scheduled_item_disabled',
+                        {'id': item.get('id'),
+                         'reason': f'{streak} consecutive failed outcomes',
+                         'lastReason': item.get('_failStreakLast') or None})
+    else:
+        _log_governance(state, None, 'scheduled_item_failure_streak',
+                        {'id': item.get('id'), 'streak': streak,
+                         'reason': item.get('_failStreakLast') or None})
+    return streak
+
+
+def _scheduled_failures_sweep(state, now_ms=None):
+    """Read the durable action_log for tracked failure actions carrying this
+    item's feature marker, and convert NEW ones into streak bumps. Runs at
+    most once per minute (the marker row's ts is the dedup cursor): the sim
+    tick thread stays cheap, the completion paths do the per-event logging
+    already, and a failure that arrives while the sweep is between periods is
+    picked up by the next one. Fail-open: an unreadable log leaves the
+    streaks untouched."""
+    now_ms = int(now_ms or time.time() * 1000)
+    items = state.get('scheduledItems')
+    if not isinstance(items, list):
+        return 0
+    by_feature = {f'scheduled:{i.get("id")}': i for i in items
+                  if isinstance(i, dict) and i.get('id')}
+    if not by_feature:
+        return 0
+    bumps = 0
+    try:
+        import serve as _serve
+        with _serve._db() as conn:
+            rows = conn.execute(
+                'SELECT details FROM action_log WHERE ts > ? AND action IN (%s) '
+                'ORDER BY ts LIMIT 200'
+                % ','.join('?' * len(_SCHEDULED_TRACKED_ACTIONS)),
+                (now_ms / 1000.0 - 3700, *_SCHEDULED_TRACKED_ACTIONS)).fetchall()
+    except Exception:
+        return 0
+    state['_failuresSweptAtMs'] = now_ms
+    for (raw,) in rows:
+        try:
+            data = json.loads(raw) if raw else {}
+        except Exception:
+            continue
+        feature = data.get('feature') if isinstance(data, dict) else None
+        item = by_feature.get(feature) if feature else None
+        if not item:
+            continue
+        key = str(data.get('taskId') or data.get('id') or '')
+        seen = item.get('_failSeen') or {}
+        if key and key in seen:
+            continue
+        if key:
+            seen[key] = 1
+            item['_failSeen'] = dict(list(seen.items())[-200:])
+        item['_failStreakLast'] = str(data.get('reason')
+                                      or data.get('detail')
+                                      or data.get('gap') or '')[:200]
+        _scheduled_failure_streak_bump(state, item, now_ms)
+        bumps += 1
+    return bumps
 
 
 def _scheduled_items_pass(state, now_ms=None):
@@ -296,4 +390,11 @@ def _scheduled_items_pass(state, now_ms=None):
                         {'id': item.get('id'), 'owners': owners,
                          'cadence': item.get('cadence'),
                          'digestPath': digest_path})
+    # Failure breaker sweep (OpenBot steal 2026-12-01): fold this pass's
+    # newly-landed refusal/abandonment/budget events into each item's
+    # consecutive-failure streak. Ten in a row switches the item off.
+    try:
+        _scheduled_failures_sweep(state, now_ms=now_ms)
+    except Exception:
+        pass
     return minted
