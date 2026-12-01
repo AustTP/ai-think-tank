@@ -1255,6 +1255,129 @@ def _tier_throttled(item, tier_ratios):
     return ratio < TIER_THROTTLE_RATIO
 
 
+# --- stigmergic trail field (2026-12-01) ------------------------------------
+# Ants coordinate through traces: leave a mark, the next reader acts on it,
+# marks evaporate. The work queue is the ground, and agent activity is the
+# chemical trace. state['trails'] is the shared space: per-title hit counts
+# reinforced by every logged action that mentions the card and decayed on a
+# half-life. The score is a TIEBREAK between the lane weight and the size
+# estimate -- recent traffic makes a card the next pick at equal priority,
+# never across urgency or lanes. Fail-open everywhere: an unreadable log or a
+# malformed field just leaves the plain ordering in place.
+_TRAIL_REFRESH_S = 30.0
+
+
+def _trail_halflife_s():
+    """Operator-tunable evaporation half-life (seconds) from
+    THINK_TANK_TRAIL_HALFLIFE_S; default 2h -- read at call time like the
+    other env-backed sim constants so an .env/reload applies without a
+    restart. Unreadable or non-positive values fall back to the default."""
+    try:
+        import serve as _serve
+        value = float(_serve._load_env().get('THINK_TANK_TRAIL_HALFLIFE_S', '7200') or 7200)
+        return value if value > 0 else 7200.0
+    except Exception:
+        return 7200.0
+_TRAIL_ACTIONS = ('task_assigned', 'task_completed', 'work_item_abandoned',
+                  'task_attempt_failed', 'request_block', 'task_completion_refused',
+                  'content_grace_extended', 'help_signal', 'card_dedup_blocked',
+                  'review_fix_suppressed', 'task_reopened')
+_TRAIL_MAX = 8.0
+
+
+def trail_strength(state, title):
+    """The cached trail field's value for one card title: time-decayed hit
+    count, 0.0 when nothing was recorded (or the field is missing/malformed).
+    Read-only -- the scoring path never mutates state."""
+    try:
+        entry = ((state.get('trails') or {}).get('by') or {}).get(title)
+        return float(entry.get('hits') or 0) if entry else 0.0
+    except Exception:
+        return 0.0
+
+
+def trail_bucket(state, title):
+    """The trail field as a small ordinal for the pick score tuple: bounded
+    to 0..3 so one hot card can never outweigh more than a few quiet
+    siblings. 0.0/no field -> 0; a None state never scores."""
+    if not state:
+        return 0
+    try:
+        return min(3, int(trail_strength(state, title)))
+    except Exception:
+        return 0
+
+
+def trail_refresh(state, now_s=None):
+    """Pull one refresh window of action_log rows into the shared trail field:
+    reinforce every card title the log mentions (one card-relevant action =
+    one ant passing over), decay existing hits on _TRAIL_HALFLIFE_S, and age
+    the window cursor forward. Cached for _TRAIL_REFRESH_S, bounded to
+    _TRAIL_MAX per card, and entirely fail-open -- a DB error leaves the
+    previous field intact (the old 'since' cursor is NOT advanced past an
+    unreadable window, so the next refresh retries the same rows)."""
+    now_s = _ctime.time() if now_s is None else now_s
+    field = state.get('trails')
+    if not isinstance(field, dict):
+        field = state['trails'] = {'since': 0.0, 'at': 0.0, 'by': {}}
+    by = field.setdefault('by', {})
+    if not isinstance(by, dict):
+        by = field['by'] = {}
+    if now_s - float(field.get('at') or 0) < _TRAIL_REFRESH_S:
+        return field
+    # Evaporation rate is computed from the PREVIOUS refresh time before the
+    # cursor is stamped forward -- decay accumulates over the elapsed window.
+    decay = 0.5 ** (max(0.0, now_s - float(field.get('at') or now_s)) / _trail_halflife_s())
+    field['at'] = now_s
+    try:
+        import serve as _serve
+        since = float(field.get('since') or 0)
+        with _serve._db() as conn:
+            if since <= 0:
+                # Cold start (or a corrupted field): seed from the last hour
+                # only -- a big backfill would front-load one card forever.
+                rows = conn.execute(
+                    'SELECT ts, details FROM action_log '
+                    'WHERE ts > ? AND action IN (%s) ORDER BY ts DESC LIMIT 500'
+                    % ','.join('?' * len(_TRAIL_ACTIONS)),
+                    (now_s - 3600, *_TRAIL_ACTIONS)).fetchall()
+                field['since'] = max((float(r[0]) for r in rows), default=now_s)
+            else:
+                rows = conn.execute(
+                    'SELECT ts, details FROM action_log '
+                    'WHERE ts > ? AND action IN (%s) ORDER BY ts DESC LIMIT 500'
+                    % ','.join('?' * len(_TRAIL_ACTIONS)),
+                    (since, *_TRAIL_ACTIONS)).fetchall()
+                if rows:
+                    field['since'] = max(float(r[0]) for r in rows)
+    except Exception:
+        return field  # fail-open: keep the last field, retry next refresh
+    for _ts, raw in rows:
+        title = None
+        try:
+            data = _cjson.loads(raw) if raw else None
+            title = data.get('title') if isinstance(data, dict) else None
+        except Exception:
+            title = None
+        if not title or not isinstance(title, str):
+            continue
+        entry = by.setdefault(title, {'hits': 0.0})
+        entry['hits'] = min(_TRAIL_MAX, float(entry.get('hits') or 0) + 1.0)
+    # Evaporation: every existing trace loses half its life over the
+    # half-life window, refreshed cards included (they were reinforced on
+    # top of the decayed base).
+    for entry in by.values():
+        try:
+            entry['hits'] = min(_TRAIL_MAX, float(entry.get('hits') or 0) * decay)
+        except Exception:
+            entry['hits'] = 0.0
+    # Prune fully evaporated traces so the field cannot grow without bound.
+    for title in [t for t, e in by.items()
+                  if not isinstance(e, dict) or float(e.get('hits') or 0) < 0.01]:
+        by.pop(title, None)
+    return field
+
+
 def pick_next_due_index(work_queue, now_ms, exclude_items, state=None, tier_ratios=None):
     """Port of tasks.js _pickNextDueIndex: highest due priority wins; at EQUAL
     priority, the larger size estimate (L > M > S) starts first -- an L story
@@ -1265,6 +1388,13 @@ def pick_next_due_index(work_queue, now_ms, exclude_items, state=None, tier_rati
     (the live assignment loop), an item whose `dependsOn` dependency hasn't
     landed is skipped too -- a gated card waits for its dependency, never
     leaks into assignment. Returns index or -1.
+
+    Stigmergic trail tiebreak (2026-12-01): between the tier boost and the
+    size estimate sits a bounded 0..3 bucket from state['trails'] -- the
+    per-title, time-decayed count of recent agent actions on the card (see
+    trail_refresh / trail_strength). Traffic reinforces, time evaporates, and
+    the bucket orders same-priority siblings the way ants order a trail:
+    the busiest card is walked first.
 
     Attention lanes (see LANES): a `parking-lot` card is never auto-picked --
     it waits with a bookmark, so no booking pulls it in. The lane weight
@@ -1301,8 +1431,15 @@ def pick_next_due_index(work_queue, now_ms, exclude_items, state=None, tier_rati
             continue
         priority = item.get('priority', WORK_PRIORITY['normal'])
         lane_weight = LANE_WEIGHT.get(item.get('lane') or '', 0)
+        # Stigmergic tiebreak (2026-12-01): recent agent traffic on the card's
+        # title (the shared trail field, refreshed per tick) orders
+        # same-priority siblings between the tier boost and the size estimate.
+        # A card everyone keeps touching is the ground's strongest trace; a
+        # card nobody reads evaporates to the back. Never crosses urgency,
+        # priority, or lanes.
+        trail = trail_bucket(state, item.get('title') or '')
         score = (priority, lane_weight, _tier_value_boost(item, tier_ratios),
-                 size_estimate_weight(item.get('sizeEstimate')))
+                 trail, size_estimate_weight(item.get('sizeEstimate')))
         if best_score is None or score > best_score:
             best_score, best_index = score, i
     return best_index

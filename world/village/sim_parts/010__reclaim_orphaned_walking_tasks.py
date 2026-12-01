@@ -303,6 +303,16 @@ class SimEngine:
                 # re-fires. Cadence mirrors the browser's 6s runTaskCycle.
                 if now - self._last_task_wall >= TASK_CYCLE_S:
                     self._last_task_wall = now
+                    # Stigmergic trail field (2026-12-01): refresh the shared
+                    # trace space BEFORE the assignment loop reads it -- the
+                    # ground the pick layer reads must be one refresh old at
+                    # most. Same-namespace call like _task_cycle; fail-open
+                    # inside (a DB blip leaves the previous field in place).
+                    _tick_phase_stamp(state, 'trail_refresh')
+                    try:
+                        trail_refresh(state, now_s=now)
+                    except Exception:
+                        pass
                     _tick_phase_stamp(state, 'task_cycle')
                     _task_cycle(state, now=now, grid=self._grid, doors=self._doors,
                                 task_id_holder=_TASK_ID_HOLDER)
