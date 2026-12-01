@@ -465,8 +465,14 @@ def _card_pattern_failures(state, keys, now_ms):
         if now_ms - int(ts) <= CARD_PATTERN_WINDOW_MS:
             recent[t.get('id')] = int(ts)
     # Same ledger union: archived failures must keep counting (2026-11-05).
+    # An entry carries its FULL key list ('keys') when new; legacy entries
+    # have only the primary 'key' (2026-12-01: the DEV-205 escape also lived
+    # here -- issue-linked failures archived into the ledger recorded only
+    # their primary key, so a later unlinked copy of the same root still
+    # split the count past the union fix on the live-row scan).
     for e in (state.get('_repairFailureLog') or []):
-        if e.get('key') not in keyset:
+        e_keys = e.get('keys') or [e.get('key')]
+        if not keyset.intersection(k for k in e_keys if k):
             continue
         ts = int(e.get('ts') or 0)
         if now_ms - ts <= CARD_PATTERN_WINDOW_MS:
@@ -555,6 +561,10 @@ def _record_repair_failure(state, task, now_ms, related_task_id=None):
         log = state['_repairFailureLog'] = []
     entry = {'root': root,
              'key': _card_pattern_key(task),
+             # Full key union, not just the primary: the count query matches
+             # entries by intersection, so a primary-only record re-splits the
+             # namespaces the live-row scan no longer splits.
+             'keys': _card_pattern_keys(task),
              'taskId': task.get('id'),
              'ts': int(now_ms)}
     if related_task_id:

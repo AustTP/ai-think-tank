@@ -151,3 +151,44 @@ def test_distinct_roots_do_not_cross_count():
     assert sim._card_pattern_suppressed(
         state, {'issueKey': 'DEV-205', 'title': 'alpha'}, now) is None
     assert sim._card_pattern_suppressed(state, {'title': 'beta'}, now) is None
+
+
+def test_failure_ledger_records_and_matches_the_key_union():
+    # 2026-12-01 follow-up: the DEV-205 split survived in the LEDGER path.
+    # Archived failures recorded only their PRIMARY key, so an issue-linked
+    # failure landed as 'issue:X' and a later unlinked copy of the same root
+    # (keyset {'title:R'}) missed it -- the durable counter re-split the
+    # namespaces the live-row scan no longer splits. Ledger entries must
+    # record the full key union and match by intersection.
+    now = int(time.time() * 1000)
+    root = '[AUDIT] Hourly village scan: read the failure surface'
+    task = {'id': 'task-a', 'status': 'failed', 'failedAt': now,
+            'assignedTo': 'ada', 'title': root, 'issueKey': 'DEV-205'}
+    state = {'tasks': {}, '_repairFailureLog': []}
+    for i in range(3):
+        sim._record_repair_failure(
+            state, {**task, 'id': f'task-a{i}'}, now - i)
+    entry = state['_repairFailureLog'][0]
+    assert entry['keys'] == ['issue:DEV-205', 'title:' + root], entry
+    assert entry['key'] == 'issue:DEV-205'
+    # An unlinked copy of the same root sees the archived issue failures.
+    info = sim._card_pattern_suppressed(
+        state, {'issueKey': 'DEV-205', 'title': root}, now + 1)
+    assert info is not None and info['failures'] == 3
+    # And the mirror: an issue-keyed query still counts them.
+    info2 = sim._card_pattern_suppressed(state, {'title': root}, now + 1)
+    assert info2 is not None and info2['failures'] == 3
+
+
+def test_legacy_ledger_entries_match_by_intersection():
+    # Pre-union entries carry only the primary 'key'; they must still count
+    # when a queried card's keyset contains it.
+    now = int(time.time() * 1000)
+    state = {'tasks': {}, '_repairFailureLog': [
+        {'key': 'issue:DEV-205', 'root': 'whatever',
+         'taskId': f'task-old-{i}', 'ts': now - 1000 - i}
+        for i in range(3)
+    ]}
+    info = sim._card_pattern_suppressed(
+        state, {'issueKey': 'DEV-205', 'title': 'alpha'}, now)
+    assert info is not None and info['failures'] == 3
