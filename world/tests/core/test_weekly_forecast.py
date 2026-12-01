@@ -225,7 +225,8 @@ class FundingForecastView(unittest.TestCase):
     def _view(self, ledger, **patches):
         merged = {'_spend_ledger_read': (lambda: ledger),
                   '_openrouter_account_credits': (lambda: None),
-                  '_straitly_account_credits': (lambda: None)}
+                  '_straitly_account_credits': (lambda: None),
+                  '_spend_cap_period': (lambda: '2026-11')}
         merged.update(patches)
         # The default provider rides a fixed "now" so mtd-scaling is
         # deterministic: Nov 29 2026 -> 2 days left of 30.
