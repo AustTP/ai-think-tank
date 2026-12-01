@@ -11,3 +11,6 @@ regexes = [
 paths = [
   '''world/tests/fixtures/.*'''
 ]
+# 2026-12-01: the redaction-pattern tests feed gitleaks-shaped FAKE values to
+# core/secret_redact.redact() -- 16 chars of hex, never a real credential.
+  '''abcd1234efgh5678'''
