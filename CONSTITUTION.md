@@ -53,7 +53,16 @@ and `world/core/constitution.py` are immutable.
    never under one hour before the window: the owner's veto must still be
    possible, emergency requests are logged and announced immediately, and
    labeling routine work as emergency to skip the notice period is a Rule 12
-   violation.
+   violation. Issue hunting is two layers that must not duplicate each other:
+   every director reviews their own workers cards daily (project_board) for
+   failures, rejections, refusals and stalls, and routes each actionable
+   pattern to the assigned worker; the regional VP reviews the village surface
+   (the Telegram alert digest, project_board and read_pulse) for systemic and
+   machinery issues and routes to directors or files work. Read these surfaces
+   with native tools only: direct HTTP to the tank API is unreachable from the
+   sandbox (loopback is blocked and the server binds the tailnet address), so
+   never curl or browse localhost ports for them. An issue a director or the
+   regional VP noticed and did not route is their miss, not the village's.
 10. **Truthful evidence.** Never fabricate tool results, transcripts, grades,
     sources, or completion. Report failures and uncertainty. Mark partial,
     auto-captioned, or unverified sources as partial, and retire an unsourced
