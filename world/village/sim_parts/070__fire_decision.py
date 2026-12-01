@@ -395,12 +395,39 @@ CARD_PATTERN_WINDOW_MS = 24 * 60 * 60 * 1000
 CARD_PATTERN_FAILURE_LIMIT = 3
 
 
-def _card_pattern_key(task):
+def _card_pattern_keys(task):
+    """Every pattern key a card counts under. An issueKey-carrying card ALSO
+    counts under its title root (and a title-keyed card is the root itself):
+    the DEV-205 pump (2026-12-01) kept escaping because the issue-linked
+    copies and the re-planned unlinked copies logged their failures under
+    DIFFERENT keys -- 'issue:DEV-205' vs 'title:<root>' -- so neither
+    namespace ever reached the 3-failure limit alone. A single key namespace
+    is escapable by one re-planned copy; a union is not."""
     tid = (task or {}).get('issueKey')
-    if tid:
-        return 'issue:' + str(tid)
     root = _fix_title_root((task or {}).get('title'))
-    return ('title:' + root) if root else None
+    keys = []
+    if tid:
+        keys.append('issue:' + str(tid))
+    if root:
+        keys.append('title:' + root)
+    # Dedup while keeping order (an issue-titled card can produce the same
+    # string under both prefixes only via degenerate input).
+    seen = set()
+    out = []
+    for k in keys:
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def _card_pattern_key(task):
+    """Primary key (legacy callers): the issue key when present, else the
+    title root. The suppression scan uses _card_pattern_keys (the union)."""
+    keys = _card_pattern_keys(task)
+    if not keys:
+        return None
+    return keys[0] if keys[0].startswith('issue:') else keys[-1]
 
 
 def _failure_is_transient(task):
@@ -420,14 +447,17 @@ def _failure_is_transient(task):
         'request failed:', 'returned nothing usable'))
 
 
-def _card_pattern_failures(state, key, now_ms):
-    if not key:
+def _card_pattern_failures(state, keys, now_ms):
+    if not keys:
         return []
+    if isinstance(keys, str):
+        keys = [keys]
+    keyset = set(keys)
     recent = {}
     for t in (state.get('tasks') or {}).values():
         if t.get('status') not in ('failed', 'blocked', 'abandoned'):
             continue
-        if _card_pattern_key(t) != key:
+        if not keyset.intersection(_card_pattern_keys(t)):
             continue
         if _failure_is_transient(t):
             continue
@@ -436,7 +466,7 @@ def _card_pattern_failures(state, key, now_ms):
             recent[t.get('id')] = int(ts)
     # Same ledger union: archived failures must keep counting (2026-11-05).
     for e in (state.get('_repairFailureLog') or []):
-        if e.get('key') != key:
+        if e.get('key') not in keyset:
             continue
         ts = int(e.get('ts') or 0)
         if now_ms - ts <= CARD_PATTERN_WINDOW_MS:
@@ -445,13 +475,16 @@ def _card_pattern_failures(state, key, now_ms):
 
 
 def _card_pattern_suppressed(state, task, now_ms):
-    key = _card_pattern_key(task)
-    if not key:
+    keys = _card_pattern_keys(task)
+    if not keys:
         return None
-    failures = _card_pattern_failures(state, key, now_ms)
+    failures = _card_pattern_failures(state, keys, now_ms)
     if len(failures) < CARD_PATTERN_FAILURE_LIMIT:
         return None
-    return {'key': key, 'failures': len(failures),
+    # `key` stays the primary key (issue when present) so notified-stamp and
+    # logging keep their stable identity; the COUNT is the union.
+    return {'key': keys[0] if keys[0].startswith('issue:') else keys[-1],
+            'keys': keys, 'failures': len(failures),
             'taskIds': [(t.get('id') if isinstance(t, dict) else t.get('id'))
                         for t in failures][:8]}
 

@@ -112,3 +112,42 @@ def test_transient_transport_failures_do_not_count():
     info = sim._card_pattern_suppressed(
         state, {'issueKey': 'IRIS-1', 'title': 'x'}, now)
     assert info is not None and info['failures'] == 3
+
+
+def test_failure_ledger_cannot_be_split_across_namespaces():
+    # 2026-12-01 (the DEV-205 [AUDIT] scan pump): the issue-linked copies and
+    # the re-planned unlinked copies logged their failures under DIFFERENT
+    # keys -- 'issue:DEV-205' vs 'title:<root>' -- so neither namespace alone
+    # reached the 3-failure limit and the pump minted for hours. An
+    # issueKey-carrying card must ALSO count under its title root: the union
+    # suppresses regardless of which namespace the failures landed in.
+    now = int(time.time() * 1000)
+    root = '[AUDIT] Hourly village scan: read the failure surface'
+    state = {'tasks': {
+        # two failures under the issue key
+        'task-a': _failed('task-a', now, issue='DEV-205', title=root),
+        'task-b': _failed('task-b', now - 1000, issue='DEV-205', title=root),
+        # one failure under the bare title root (unlinked copy)
+        'task-c': _failed('task-c', now - 2000, title=root),
+    }}
+    info = sim._card_pattern_suppressed(
+        state, {'issueKey': 'DEV-205', 'title': root}, now)
+    assert info is not None, 'union across key namespaces must suppress'
+    assert info['failures'] == 3
+    assert info['key'] == 'issue:DEV-205'
+    # and the mirror direction: a title-rooted query sees the issue failures
+    info2 = sim._card_pattern_suppressed(state, {'title': root}, now)
+    assert info2 is not None and info2['failures'] == 3
+
+
+def test_distinct_roots_do_not_cross_count():
+    # The union must not over-block unrelated patterns: a card whose title
+    # root differs counts separately.
+    now = int(time.time() * 1000)
+    state = {'tasks': {
+        'task-a': _failed('task-a', now, issue='DEV-205', title='alpha'),
+        'task-b': _failed('task-b', now - 1000, title='beta'),
+    }}
+    assert sim._card_pattern_suppressed(
+        state, {'issueKey': 'DEV-205', 'title': 'alpha'}, now) is None
+    assert sim._card_pattern_suppressed(state, {'title': 'beta'}, now) is None
