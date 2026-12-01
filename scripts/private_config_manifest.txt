@@ -16,4 +16,6 @@ library/ingested
 library/x-articles
 library/research
 library/media
+library/renders
+library/assets
 x_scrape
