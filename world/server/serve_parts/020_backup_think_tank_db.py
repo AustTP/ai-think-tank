@@ -1838,10 +1838,26 @@ def _reconcile_extracted_sections(conn, data):
                                    [(rid,) for rid in deleted])
         except sqlite3.OperationalError:
             continue
+        # Cache snapshots, never live references (2026-12-01): `desired`
+        # values alias the caller's state, so caching them as-is meant any
+        # later IN-PLACE mutation (a mint's lastRunAtMs stamp, an operator
+        # PATCH via item.update) mutated the cached copy too -- the next
+        # diff then compared the object against itself and stayed silent
+        # forever. One write per process per entry, all subsequent changes
+        # lost until a restart rebuilt the cache from the rows (observed
+        # 2026-12-01: scheduled_item froze 15:29-19:16 across a restart;
+        # task_live/task_archive dodge this only because their entries are
+        # compacted/replaced rather than mutated in place). Same contract as
+        # the read path: _merge_extracted_sections deep-copies for exactly
+        # this reason ("an aliased cache entry would swallow those
+        # mutations at the next diff -- silent data loss").
         with _EXTRACTED_LOCK:
-            cache['rows'] = {**{rid: val for rid, val in rows.items()
-                                if rid not in deleted},
-                             **changed}
+            cache['rows'] = {
+                **{rid: (seq, copy.deepcopy(obj))
+                   for rid, (seq, obj) in rows.items() if rid not in deleted},
+                **{rid: (seq, copy.deepcopy(obj))
+                   for rid, (seq, obj) in changed.items()},
+            }
             cache['db'] = DB_PATH
             cache['loaded'] = True
         ok.append(key)

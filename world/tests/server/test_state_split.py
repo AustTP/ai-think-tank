@@ -277,6 +277,34 @@ class StateSplitTest(unittest.TestCase):
         self.assertEqual(after['ada'], before['ada'])
         self.assertGreater(after['ben'], before['ben'])
 
+    def test_in_place_mutation_survives_the_row_cache(self):
+        # 2026-12-01: _reconcile_extracted_sections cached the live state
+        # objects as-is, so a later IN-PLACE mutation of the SAME state dict
+        # (a mint's lastRunAtMs stamp, an operator PATCH via item.update)
+        # mutated the cached copy too and the next diff compared the object
+        # against itself -- scheduled_item froze at one write per process.
+        # The cache must hold deep copies; this test mutates the same dict
+        # the first save cached, exactly the production aliasing pattern.
+        state = _with_stage3(_base_state())
+        serve.save_state_to_db(state)
+        with serve._db() as conn:
+            before = conn.execute(
+                "SELECT updated_at FROM scheduled_item "
+                "WHERE id = 'sch-rvp-telegram-digest'").fetchone()[0]
+        time.sleep(0.02)
+        state['scheduledItems'][0]['lastRunAtMs'] = 1795200000000
+        serve.save_state_to_db(state)
+        with serve._db() as conn:
+            blob, after = conn.execute(
+                "SELECT blob, updated_at FROM scheduled_item "
+                "WHERE id = 'sch-rvp-telegram-digest'").fetchone()
+        self.assertEqual(json.loads(blob)['lastRunAtMs'], 1795200000000)
+        self.assertGreater(after, before)
+        # And the round trip keeps the stamped value.
+        back = serve.get_state_from_db()
+        self.assertEqual(
+            back['scheduledItems'][0]['lastRunAtMs'], 1795200000000)
+
     def test_legacy_blob_migrates_on_first_save(self):
         # Pre-split database: the blob carries the sections, the row tables
         # are empty. Reads serve the blob copy; the first save moves the
