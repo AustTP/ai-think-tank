@@ -85,6 +85,7 @@ PROVIDER_CATALOGS = {
     'cheaperinference': '_fetch_cheaperinference_catalog_sync',
     'nous': '_fetch_nous_catalog_sync',
     'deeprelay': '_fetch_deeprelay_catalog_sync',
+    'martllm': '_fetch_martllm_catalog_sync',
 }
 
 # Tier-distinct rule (operator, 2026-11-24): sublow/low/mid/high are distinct

@@ -438,6 +438,11 @@ NOUS_SPEND_CAP_USD = float(_load_env().get('NOUS_SPEND_CAP_USD', '20') or 0)
 # value pending the operator's number; when spent, _pick_provider skips
 # deeprelay and every band falls back to the other dialing providers.
 DEEPRELAY_SPEND_CAP_USD = float(_load_env().get('DEEPRELAY_SPEND_CAP_USD', '5') or 0)
+# MartLLM (operator key 2026-12-01): same disaster brake as the other
+# marketplaces. The account balance is not exposed through a credits
+# endpoint, so this cap is the only ceiling -- raise it once the operator
+# reports the funded amount.
+MARTLLM_SPEND_CAP_USD = float(_load_env().get('MARTLLM_SPEND_CAP_USD', '5') or 0)
 # The shared model-router pool (operator, 2026-11-13): OpenRouter and
 # Straitly draw from ONE monthly budget -- not a hard half each. Either
 # router may spend the whole pool; THIS gate at the transport is the binding

@@ -739,7 +739,9 @@ OPENROUTER_CHAT_COMPLETIONS_URL = 'https://openrouter.ai/api/v1/chat/completions
 # same OpenRouter-shaped field. Gemini/Groq/Numes endpoints are NOT on this
 # list -- Numes pins data_collection=deny in its endpoint spec's extra, and
 # the other hosts must not receive an unknown top-level provider field.
-_MODEL_DATA_DENY_HOSTS = ('openrouter.ai', 'api.straitly.ai')
+# MartLLM accepts the OpenRouter-shaped provider field (verified live
+# 2026-12-01: a chat POST carrying data_collection=deny returned 200).
+_MODEL_DATA_DENY_HOSTS = ('openrouter.ai', 'api.straitly.ai', 'api.martllm.com')
 
 # --- dialing-provider registry (provider-agnostic transports) ---------------
 # Every vendor a model call can be sent to. The DEFAULT transport is the
@@ -751,7 +753,7 @@ _MODEL_DATA_DENY_HOSTS = ('openrouter.ai', 'api.straitly.ai')
 # (<NAME>_SPEND_CAP_USD) enforced at the transport; the tier pick layer
 # reads the same registry to re-select from a provider with spend left.
 DEFAULT_DIALING_PROVIDER = 'openrouter'
-DIALING_PROVIDERS = ('openrouter', 'straitly', 'cheaperinference', 'nous', 'deeprelay')
+DIALING_PROVIDERS = ('openrouter', 'straitly', 'cheaperinference', 'nous', 'deeprelay', 'martllm')
 # `settlement` marks how a vendor prices its calls (2026-11-13):
 #   * absent          -- prepaid key (the normal shape; spend caps only)
 #   * 'mpp'           -- per-call machine payments: a 402 with a
@@ -782,6 +784,12 @@ _PROVIDER_DIALING = {
         # completions; tier rows dial `deeprelay/<model-id>` slugs here.
         'base_url': 'https://api.deeprelay.ai/v1/chat/completions',
         'api_key_env': 'DEEPRELAY_API_KEY',
+    },
+    'martllm': {
+        # MartLLM (api.martllm.com) is an OpenRouter-shaped marketplace:
+        # the same /v1/models and /v1/chat/completions bodies, own key.
+        'base_url': 'https://api.martllm.com/v1/chat/completions',
+        'api_key_env': 'MARTLLM_API_KEY',
     },
 }
 

@@ -585,5 +585,94 @@ class TierProviderPin(unittest.TestCase):
         self.assertEqual(chosen['mid']['id'], 'or/cheap')
 
 
+class MartllmFetcher(unittest.TestCase):
+    """_fetch_martllm_catalog_sync: fail-open without the key, OpenRouter-
+    shaped per-token prices, chat-only rows, display_name and context."""
+
+    def test_missing_key_is_empty_not_error(self):
+        with unittest.mock.patch.object(serve, '_load_env', return_value={}):
+            self.assertEqual(serve._fetch_martllm_catalog_sync(), [])
+
+    def _fetch(self, rows):
+        payload = json.dumps({'data': rows}).encode()
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return payload
+
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured['url'] = req.full_url
+            captured['auth'] = req.headers.get('Authorization')
+            return Resp()
+
+        with unittest.mock.patch.object(
+                serve, '_load_env',
+                return_value={'MARTLLM_API_KEY': 'k'}), \
+             unittest.mock.patch.object(serve.urllib.request, 'urlopen',
+                                        fake_urlopen):
+            data = serve._fetch_martllm_catalog_sync()
+        return data, captured
+
+    def test_openrouter_shaped_rows_translate(self):
+        rows = [
+            {'id': 'z-ai/glm-5.3-flash', 'type': 'chat',
+             'display_name': 'DeepSeek V4 Flash', 'context_length': 128000,
+             'pricing': {'prompt': '0.0000001', 'completion': '0.0000004',
+                         'unit': '1M tokens'},
+             'architecture': {'input_modalities': ['text'],
+                              'output_modalities': ['text']}},
+            {'id': 'some/image-model', 'type': 'image',
+             'pricing': {'prompt': '0.1', 'completion': '0.2'}},
+        ]
+        data, captured = self._fetch(rows)
+        self.assertEqual(captured['url'], 'https://api.martllm.com/v1/models')
+        self.assertEqual(captured['auth'], 'Bearer k')
+        self.assertEqual([m['id'] for m in data], ['z-ai/glm-5.3-flash'])
+        entry = data[0]
+        self.assertEqual(entry['name'], 'DeepSeek V4 Flash')
+        self.assertAlmostEqual(float(entry['pricing']['prompt']), 1e-7, places=12)
+        self.assertAlmostEqual(float(entry['pricing']['completion']), 4e-7, places=12)
+        self.assertEqual(entry['architecture']['input_modalities'], ['text'])
+        self.assertEqual(entry['context_length'], 128000)
+
+    def test_rows_without_chat_tag_are_dropped(self):
+        rows = [{'id': 'untagged', 'display_name': 'Untagged',
+                 'pricing': {'prompt': '0.1', 'completion': '0.2'}}]
+        data, _captured = self._fetch(rows)
+        self.assertEqual(data, [])
+
+
+class MartllmTransport(unittest.TestCase):
+    """The dialing side: registry, key env, cap constant and the data-
+    collection preference host (verified live against MartLLM)."""
+
+    def test_transport_and_cap_registered(self):
+        self.assertIn('martllm', serve.DIALING_PROVIDERS)
+        entry = serve._PROVIDER_DIALING['martllm']
+        self.assertEqual(entry['base_url'],
+                         'https://api.martllm.com/v1/chat/completions')
+        self.assertEqual(entry['api_key_env'], 'MARTLLM_API_KEY')
+        self.assertTrue(hasattr(serve, 'MARTLLM_SPEND_CAP_USD'))
+        self.assertIn('api.martllm.com', serve._MODEL_DATA_DENY_HOSTS)
+
+    def test_spec_and_catalog_fetcher_registered(self):
+        self.assertEqual(
+            serve._PROVIDER_CATALOG_SPECS['martllm']['url'],
+            'https://api.martllm.com/v1/models')
+        self.assertEqual(
+            serve._PROVIDER_CATALOG_SPECS['martllm']['key_env'],
+            'MARTLLM_API_KEY')
+        self.assertEqual(serve._fetch_martllm_catalog_sync.__name__,
+                         '_fetch_martllm_catalog_sync')
+
+
 if __name__ == '__main__':
     unittest.main()

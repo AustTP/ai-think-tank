@@ -668,6 +668,24 @@ _PROVIDER_CATALOG_SPECS = {
         'context_path': ('context_length',),
         'name_path': ('name',),
     },
+    'martllm': {
+        # MartLLM (api.martllm.com) — OpenRouter-shaped /v1/models with an
+        # extra `type` chat tag and a human `display_name`. pricing.prompt
+        # and .completion are per-token decimals (the `unit` field is only a
+        # display label: e.g. 7.95677e-7 == $0.795677/M), so the shared
+        # price_unit=1.0 path applies unchanged. Rows carry the reasoning
+        # flags the call layer already knows how to cap.
+        'url': 'https://api.martllm.com/v1/models',
+        'key_env': 'MARTLLM_API_KEY',
+        'items_path': 'data',
+        'chat_types': ('chat',),
+        'price_unit': 1.0,
+        'price_input': ('pricing', 'prompt'),
+        'price_output': ('pricing', 'completion'),
+        'context_path': ('context_length',),
+        'modalities_path': ('architecture', 'input_modalities'),
+        'name_path': ('display_name',),
+    },
 }
 
 
@@ -793,6 +811,13 @@ def _fetch_deeprelay_catalog_sync():
     contributes nothing to the sync instead of failing the whole refresh
     (keyed off the spec's key_env)."""
     return _fetch_provider_catalog_sync(_PROVIDER_CATALOG_SPECS['deeprelay'])
+
+
+def _fetch_martllm_catalog_sync():
+    """Empty list when MARTLLM_API_KEY is unset -- same per-provider
+    fail-open as the rest of the registry: an unconfigured provider
+    contributes nothing to the sync instead of failing the whole refresh."""
+    return _fetch_provider_catalog_sync(_PROVIDER_CATALOG_SPECS['martllm'])
 
 
 def _bucket_models_by_price(models):
