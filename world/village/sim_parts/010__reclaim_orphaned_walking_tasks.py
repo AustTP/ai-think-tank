@@ -5,8 +5,10 @@ def _reclaim_orphaned_walking_tasks(state):
     longer holds it (agent.task != task_id, or the assignee vanished) will never
     resolve -- neither _task_cycle's completion loop (iterates AGENTS, so a task
     with no holder is invisible) nor _repair_stalled_walkers (guards on the agent
-    holding the task) can see it. Seen live: a review-spawned fix task (task-4)
-    stuck 'walking' forever while its assignee was parked idle. Nothing had
+    holding the task)     can see it. Seen live: a review-spawned fix task (task-4)
+    stuck 'walking' forever while its assignee was parked idle; and again
+    2026-12-02, 13 cards stuck 'working' 7-8h whose assignees were busy on
+    OTHER tasks -- the old assignee-busy guard skipped them every pass. Nothing had
     cleared it, so the fix the review loop trusted as pending never landed.
 
     Reclaim: re-queue the orphan so a fresh assignment re-issues it (same
@@ -43,17 +45,36 @@ def _reclaim_orphaned_walking_tasks(state):
         holder = agents.get(task.get('assignedTo')) if task.get('assignedTo') else None
         held = holder is not None and holder.get('task') == task_id
         if not held:
-            held = any(a.get('task') == task_id for a in agents.values()
+            # A pair session's navigator references the card through
+            # pairTaskId, not .task -- an active pair session (navigator
+            # walking in, driver mid-flow) must read as held, or the sweep
+            # tears the session down mid-arrival.
+            held = any(a.get('task') == task_id
+                       or a.get('pairTaskId') == task_id
+                       for a in agents.values()
                        if isinstance(a, dict))
         if held:
             continue
-        # Don't yank a task whose assignee is mid-anything (busy). A busy-hold on
-        # a non-working task is a STALE-BUSY case that _task_cycle's own repair
-        # clears in the same pass -- treating it as a lingering orphan here would
-        # re-queue work whose holder is actively being reconciled. A true orphan
-        # is one whose assignee is gone, parked, or free.
-        if holder is not None and holder.get('busy'):
-            continue
+        # A live content executor for this card (fresh heartbeat) is still
+        # writing; yanking the card mid-run would orphan the run's own
+        # report. Let the heartbeat go stale first -- the boot reconcile
+        # (_reconcile_restarted_content_runs) applies the same rule. A
+        # missing heartbeat is NOT live (the same semantics the timeout
+        # path uses), so an executor that never opted in reaps immediately.
+        if task.get('_contentInFlight'):
+            hb = _content_heartbeat_at(task)
+            if isinstance(hb, (int, float)) \
+                    and time.time() - hb < TASK_CONTENT_HB_STALE_S:
+                continue
+        # An assignee busy on a DIFFERENT task does not rescue this card:
+        # the held scan above already skipped every card an agent points
+        # at, and the stale-busy repair restores pointers only to cards
+        # the assignee still holds -- never to this one. So the old
+        # blanket `holder.get('busy')` guard hid a real orphan class
+        # forever (seen live 2026-12-02: 13 cards stuck 'working' 7-8h
+        # whose assignees had all moved on to other work). A true orphan
+        # is one whose assignee is gone, parked, or free -- or busy with
+        # somebody else's card.
         # Orphaned: no agent is walking/working this. Re-queue it fresh (the
         # whitelist drops nothing assignment needs -- reviewOf/assignedTo pins a
         # re-opened fix to its author, incident to team on-call).
@@ -75,6 +96,26 @@ def _reclaim_orphaned_walking_tasks(state):
             del tasks[task_id]
             reclaimed += 1
             continue
+        # A content run orphaned mid-flight may have already written its
+        # report (or stored its result) before this sweep reaped the card.
+        # Attach the recovered path so the re-issued assignment carries the
+        # finished work instead of redoing it blind, and drop the
+        # never-consumed stored result so it cannot leak in the
+        # process-local store. (The boot reconcile runs the same recovery;
+        # only reportPath is carried here because the re-queue whitelist
+        # drops nothing assignment needs and libraryPath is not on it.)
+        if task.get('_contentInFlight'):
+            recovered = _find_recent_content_report(task, time.time())
+            _take_content_result(task_id)
+            if recovered and not task.get('reportPath'):
+                task['reportPath'] = recovered
+            try:
+                from serve import log_action
+                log_action(task.get('assignedTo'), 'content_run_orphan_reclaimed',
+                           {'taskId': task_id, 'path': recovered},
+                           authorized=False)
+            except Exception:
+                pass
         work_queue.append({
             'title': task.get('title'),
             'room': task.get('room'),

@@ -246,6 +246,59 @@ class MovementResidual(SimIsolation):
         self.assertEqual(reclaimed, 1)
         self.assertNotIn('task-1', state['tasks'])
 
+    def test_reclaim_busy_assignee_other_task(self):
+        # A card whose assignee is busy on a DIFFERENT task is a true
+        # orphan: the held scan sees no pointer at it and the assignee
+        # will never come back (2026-12-02: 13 cards stuck 'working' 7-8h
+        # behind the old assignee-busy guard).
+        state = {
+            'agents': {'ada': {'id': 'ada', 'task': 'task-2', 'busy': True}},
+            'tasks': {
+                'task-1': {'id': 'task-1', 'status': 'working',
+                           'assignedTo': 'ada', 'title': 'orphan'},
+                'task-2': {'id': 'task-2', 'status': 'working',
+                           'assignedTo': 'ada', 'title': 'held'},
+            },
+        }
+        self.assertEqual(sim._reclaim_orphaned_walking_tasks(state), 1)
+        self.assertNotIn('task-1', state['tasks'])
+        self.assertIn('task-2', state['tasks'])
+        self.assertEqual([p['title'] for p in state['workQueue']], ['orphan'])
+
+    def test_reclaim_live_content_run_not_reaped(self):
+        # An unheld card whose content executor still heartbeats is left
+        # alone until the heartbeat goes stale (mirrors the boot
+        # reconcile); a missing heartbeat is NOT live and reaps at once.
+        state = {
+            'agents': {'ada': {'id': 'ada', 'task': None, 'busy': True}},
+            'tasks': {'task-1': {'id': 'task-1', 'status': 'working',
+                                 'assignedTo': 'ada', '_contentInFlight': True,
+                                 'title': 'running'}},
+        }
+        sim._bump_content_heartbeat('task-1')
+        self.assertEqual(sim._reclaim_orphaned_walking_tasks(state), 0)
+        self.assertIn('task-1', state['tasks'])
+        with unittest.mock.patch.object(sim, '_content_heartbeat_at',
+                                        return_value=time.time() - 1000):
+            self.assertEqual(sim._reclaim_orphaned_walking_tasks(state), 1)
+        self.assertNotIn('task-1', state['tasks'])
+
+    def test_reclaim_orphaned_content_run_drops_stored_result(self):
+        # A stale in-flight run reaps with its stored (never-consumed)
+        # result popped, so the process-local store cannot leak the entry.
+        state = {
+            'agents': {},
+            'tasks': {'task-1': {'id': 'task-1', 'status': 'working',
+                                 'assignedTo': 'ada', '_contentInFlight': True,
+                                 'title': 'abandoned-run'}},
+        }
+        sim._content_results['task-1'] = {'note': 'done elsewhere'}
+        with unittest.mock.patch.object(sim, '_content_heartbeat_at',
+                                        return_value=time.time() - 1000):
+            self.assertEqual(sim._reclaim_orphaned_walking_tasks(state), 1)
+        self.assertNotIn('task-1', state['tasks'])
+        self.assertNotIn('task-1', sim._content_results)
+
     def test_tick_non_dict_returns_input(self):
         engine = sim.SimEngine()
         self.assertEqual(engine.tick('not-a-dict'), 'not-a-dict')
