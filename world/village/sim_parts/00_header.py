@@ -5,6 +5,7 @@ import datetime
 import json
 import math
 import os
+import queue
 import random
 import re
 import threading
@@ -1201,6 +1202,65 @@ FAILURE_COOLDOWN_THRESHOLD = 0.5
 FAILURE_KIND_WEIGHTS = {'infra': 0.2, 'refusal': 0.7, 'quality': 1.0}
 
 
+# Seer investigations used to run INLINE inside the tick (record_agent_
+# failure's hook): one investigation is several DB statements, each paying
+# the SAVEPOINT+statement+RELEASE triple round trip on the 60ms link, and a
+# pass that reaps several orphans stacked them end to end (2026-12-02: the
+# first post-boot tick spent minutes in seer ledger writes before its
+# heartbeat advanced). The 300s rate limit bounds how OFTEN one agent is
+# investigated, not how long one takes, so the hook now enqueues the job and
+# a single daemon worker drains it outside the tick. Jobs are dropped with a
+# throttled log when the queue is full -- an investigation is best-effort
+# diagnostics, never load-bearing, and the question registry dedupes by
+# text so a dropped job converges on the next failure.
+_SEER_QUEUE = queue.Queue(maxsize=64)
+_SEER_WORKER_LOCK = threading.Lock()
+_SEER_WORKER = None
+_SEER_DROP_LAST_LOG = 0.0
+
+
+def _run_seer_job(job):
+    import core.seer as _seer
+    return _seer.investigate_failure(**job)
+
+
+def _seer_investigator_loop():
+    while True:
+        try:
+            job = _SEER_QUEUE.get(timeout=60)
+        except queue.Empty:
+            continue
+        try:
+            _run_seer_job(job)
+        except Exception:
+            pass  # a seer failure must never kill the worker
+
+
+def _enqueue_seer_investigation(agent_id, kind, task_id, failure_count):
+    """Queue one failure investigation for the background seer worker and
+    make sure the worker is running. Returns False when the queue is full
+    (the job is dropped -- see the _SEER_QUEUE comment)."""
+    global _SEER_WORKER, _SEER_DROP_LAST_LOG
+    job = {'agent_id': agent_id, 'kind': kind, 'task_id': task_id,
+           'failure_count': failure_count, 'team_name': None, 'actor': 'seer'}
+    try:
+        _SEER_QUEUE.put_nowait(job)
+    except queue.Full:
+        now = time.time()
+        if now - _SEER_DROP_LAST_LOG > 300:
+            _SEER_DROP_LAST_LOG = now
+            print(f'[seer] investigation queue full, dropping failure '
+                  f'investigation for {agent_id}')
+        return False
+    with _SEER_WORKER_LOCK:
+        if _SEER_WORKER is None or not _SEER_WORKER.is_alive():
+            _SEER_WORKER = threading.Thread(
+                target=_seer_investigator_loop, name='seer-investigator',
+                daemon=True)
+            _SEER_WORKER.start()
+    return True
+
+
 def record_agent_failure(state, agent_id, now_ms=None, kind='quality'):
     """Bump agent_id's fault-memory the moment its work attempt genuinely
     failed to complete (currently: its task was orphaned/reclaimed -- see
@@ -1222,17 +1282,15 @@ def record_agent_failure(state, agent_id, now_ms=None, kind='quality'):
     # Seer hook (2026-11-17): a real failure is worth a structured
     # investigation, not just a fault score. Best-effort and rate-limited
     # (min 300s per agent): the question registry dedupes by text, so the
-    # investigation converges instead of spamming. Must never raise into
-    # the reclaim path.
+    # investigation converges instead of spamming. The investigation runs
+    # on the background seer worker (_enqueue_seer_investigation), never
+    # inline -- a tick pass must not pay its DB round trips. Must never
+    # raise into the reclaim path.
     try:
         if now_ms - (entry.get('seerAt') or 0) >= 300_000:
             entry['seerAt'] = now_ms
-            import core.seer as _seer
-            task_id = entry.get('lastTaskId')
-            _seer.investigate_failure(
-                agent_id, kind, task_id=task_id,
-                failure_count=entry['count'],
-                team_name=None, actor='seer')
+            _enqueue_seer_investigation(
+                agent_id, kind, entry.get('lastTaskId'), entry['count'])
     except Exception:
         pass
 

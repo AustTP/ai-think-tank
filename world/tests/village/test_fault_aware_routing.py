@@ -13,6 +13,7 @@ redirected to a temp dir for the whole module.
 """
 
 import os
+import queue
 import shutil
 import sys
 import tempfile
@@ -346,6 +347,52 @@ class OrphanReclaimRecordsFailure(unittest.TestCase):
         reclaimed = sim._reclaim_orphaned_walking_tasks(state)
         self.assertEqual(reclaimed, 1)
         self.assertEqual(state.get('agentFailureMemory', {}), {})
+
+    def _fake_alive_worker(self):
+        worker = unittest.mock.Mock()
+        worker.is_alive.return_value = True
+        return worker
+
+    def test_seer_hook_enqueues_instead_of_investigating_inline(self):
+        # The investigation runs on the background seer worker, never
+        # inside the tick: one investigation is several DB statements and
+        # a pass reaping several orphans stacked them inline (2026-12-02
+        # boot pass spent minutes in seer ledger writes).
+        state = {}
+        fresh = queue.Queue(maxsize=8)
+        fake_worker = self._fake_alive_worker()
+        try:
+            with unittest.mock.patch.object(sim, '_SEER_QUEUE', fresh), \
+                    unittest.mock.patch.object(sim, '_SEER_WORKER', fake_worker), \
+                    unittest.mock.patch.object(sim, '_run_seer_job') as run:
+                sim.record_agent_failure(state, 'ben', now_ms=400_000)
+                sim.record_agent_failure(state, 'ben', now_ms=400_001)  # inside 300s
+            job = fresh.get_nowait()
+            self.assertEqual(job['agent_id'], 'ben')
+            self.assertEqual(job['kind'], 'quality')
+            self.assertEqual(job['failure_count'], 1)
+            self.assertTrue(fresh.empty(),
+                            'the rate limit enqueued exactly one investigation')
+            run.assert_not_called()
+            self.assertEqual(state['agentFailureMemory']['ben']['seerAt'], 400_000)
+        finally:
+            while not fresh.empty():
+                fresh.get_nowait()
+
+    def test_seer_queue_full_drops_the_job(self):
+        fresh = queue.Queue(maxsize=8)
+        fake_worker = self._fake_alive_worker()
+        try:
+            with unittest.mock.patch.object(sim, '_SEER_QUEUE', fresh), \
+                    unittest.mock.patch.object(sim, '_SEER_WORKER', fake_worker):
+                for _ in range(fresh.maxsize):
+                    fresh.put({'agent_id': 'filler'})
+                self.assertFalse(
+                    sim._enqueue_seer_investigation('ben', 'quality', None, 1))
+                self.assertEqual(fresh.qsize(), fresh.maxsize)
+        finally:
+            while not fresh.empty():
+                fresh.get_nowait()
 
 
 if __name__ == '__main__':
