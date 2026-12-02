@@ -375,6 +375,59 @@ def _dedup_blocked(state, title, force=False):
     return twin
 
 
+# Proactive claims (operator direction 2026-12-02, s3 paper arXiv 2611.08615):
+# when a worker takes a card the swarm gets one short structured signal
+# naming who is on it, so peers with matching work can route around it
+# instead of racing and only discovering the collision after failures.
+# Claims are a VISIBILITY instrument keyed like the fire decision's pattern
+# namespace (issue:<key> for issue-scoped cards, else the title root); the
+# existing mint gates (_find_open_twin, _open_fix_exists, pattern
+# suppression) keep owning what actually blocks minting.
+_CARD_CLAIM_TTL_MS = 6 * 60 * 60 * 1000
+_CARD_CLAIMS_MAX = 200
+
+
+def _card_claim_keys(item):
+    """Every claim key a live card answers for: its issue namespace when
+    issue-scoped, plus its normalized-title namespace."""
+    item = item or {}
+    keys = []
+    if item.get('issueKey'):
+        keys.append('issue:' + str(item['issueKey']))
+    key = card_dedup_key(item.get('title'))
+    if key:
+        keys.append('title:' + key)
+    seen, out = set(), []
+    for k in keys:
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def record_card_claim(state, task_id, title, issue_key=None, agent_id=None,
+                      now_ms=None):
+    """Record one claim per key for a freshly assigned card. Bounded: keys
+    overwrite (latest claim wins) and _prune_state_blob expires claims with
+    their card or the TTL, so the map cannot grow without bound."""
+    if not task_id:
+        return
+    now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    claims = state.get('_cardClaims')
+    if not isinstance(claims, dict):
+        claims = {}
+        state['_cardClaims'] = claims
+    entry = {'taskId': task_id, 'agent': agent_id or None, 'ts': now_ms}
+    for k in _card_claim_keys({'issueKey': issue_key, 'title': title}):
+        claims[k] = dict(entry)
+    try:
+        _log_governance(state, agent_id or 'system', 'card_claimed',
+                        {'taskId': task_id, 'title': (title or '')[:120],
+                         'issueKey': issue_key or None})
+    except Exception:
+        pass  # the claim signal must never break the assignment path
+
+
 # CI-premise staleness (2026-11-29): the repo watch (serve 195) records the
 # latest completed main run in watches_github.json on every poll. Sim reads
 # that snapshot to refuse manufacturing new fix cards for a CI failure that

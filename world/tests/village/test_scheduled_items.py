@@ -276,6 +276,125 @@ class VillageScanSeedTests(unittest.TestCase):
 
 
 class DigestTests(unittest.TestCase):
+    def test_participation_inequality_lines_and_gini(self):
+        # Operator direction 2026-12-02 (s3 paper, arXiv 2611.08615): the
+        # digest carries a 24h contribution-inequality metric. Counts come
+        # from their own action_log query, keyed per agent.
+        now = datetime.datetime(2026, 12, 2, 10, 0,
+                                tzinfo=datetime.timezone.utc).timestamp()
+        written = {}
+
+        class FakeFile:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def write(self, text):
+                written['text'] = text
+
+        alerts = [(now - 3600, json.dumps({'preview':
+            '[AI Think Tank] Failure: A content run was abandoned\n\nAgent: marcus'}))]
+        contributions = [('ada', 5), ('ben', 1), ('cy', 1), ('dee', 1),
+                         ('ev', 1), ('fay', 1)]
+
+        def execute(sql, *params):
+            result = mock.MagicMock()
+            result.fetchall.return_value = (
+                contributions if 'GROUP BY agent_id' in sql else alerts)
+            return result
+
+        with mock.patch.object(serve, '_db') as db, \
+                mock.patch.object(serve, '_safe_library_path',
+                                  return_value='/tmp/digest.md'), \
+                mock.patch.object(serve, 'log_action'), \
+                mock.patch('builtins.open', return_value=FakeFile()), \
+                mock.patch.object(serve.os.path, 'dirname',
+                                  return_value='/tmp'):
+            conn = mock.MagicMock()
+            conn.execute.side_effect = execute
+            db.return_value.__enter__.return_value = conn
+            serve.write_telegram_alert_digest(now=now)
+        text = written['text']
+        self.assertIn('Participation inequality (24h trend', text)
+        self.assertIn('10 actions across 6 agents', text)
+        # Sorted [1,1,1,1,1,5]: Gini = 2*45/(6*10) - 7/6 = 0.33
+        self.assertIn('Gini: 0.33', text)
+        self.assertIn('ada: 5', text)
+
+    def test_participation_concentration_flag(self):
+        now = datetime.datetime(2026, 12, 2, 10, 0,
+                                tzinfo=datetime.timezone.utc).timestamp()
+        written = {}
+
+        class FakeFile:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def write(self, text):
+                written['text'] = text
+
+        alerts = [(now - 60, json.dumps({'preview':
+            '[AI Think Tank] Failure: A content run was abandoned\n\nAgent: marcus'}))]
+        contributions = [('tycoon', 14)] + [
+            (f'agent{i}', 1) for i in range(7)]
+
+        def execute(sql, *params):
+            result = mock.MagicMock()
+            result.fetchall.return_value = (
+                contributions if 'GROUP BY agent_id' in sql else alerts)
+            return result
+
+        with mock.patch.object(serve, '_db') as db, \
+                mock.patch.object(serve, '_safe_library_path',
+                                  return_value='/tmp/digest.md'), \
+                mock.patch.object(serve, 'log_action'), \
+                mock.patch('builtins.open', return_value=FakeFile()), \
+                mock.patch.object(serve.os.path, 'dirname',
+                                  return_value='/tmp'):
+            conn = mock.MagicMock()
+            conn.execute.side_effect = execute
+            db.return_value.__enter__.return_value = conn
+            serve.write_telegram_alert_digest(now=now)
+        self.assertIn('CONCENTRATION', written['text'])
+
+    def test_participation_alone_never_makes_a_window_noisy(self):
+        # Quiet-window rule (owner direction 2026-11-20): routine plumbing
+        # must not manufacture digests. The trend section is plumbing; only
+        # alerts, internal signals, or integrity anomalies are a result.
+        now = datetime.datetime(2026, 12, 2, 10, 0,
+                                tzinfo=datetime.timezone.utc).timestamp()
+        contributions = [('ada', 5), ('ben', 1)]
+
+        def execute(sql, *params):
+            result = mock.MagicMock()
+            result.fetchall.return_value = (
+                contributions if 'GROUP BY agent_id' in sql else [])
+            return result
+
+        with mock.patch.object(serve, '_db') as db, \
+                mock.patch.object(serve, 'log_action') as logged:
+            conn = mock.MagicMock()
+            conn.execute.side_effect = execute
+            db.return_value.__enter__.return_value = conn
+            path = serve.write_telegram_alert_digest(now=now)
+        self.assertIsNone(path)
+        actions = [c.args[1] for c in logged.call_args_list
+                   if len(c.args) > 1]
+        self.assertIn('telegram_digest_quiet', actions)
+
+    def test_gini_formula(self):
+        self.assertEqual(serve._gini([]), 0.0)
+        self.assertEqual(serve._gini([0, 0]), 0.0)
+        self.assertEqual(serve._gini([1, 1, 1, 1]), 0.0)
+        # Sorted [0,0,0,9]: Gini = 2*36/(4*9) - 5/4 = 0.75
+        self.assertEqual(serve._gini([0, 0, 0, 9]), 0.75)
+        self.assertGreater(serve._gini([1, 2, 3]), 0.0)
+
     def test_digest_writes_grouped_alerts_to_the_library(self):
         now = datetime.datetime(2026, 11, 7, 19, 0,
                                 tzinfo=datetime.timezone.utc).timestamp()

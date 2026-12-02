@@ -540,6 +540,8 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         from serve import log_action
         log_action(agent_id, 'task_assigned',
                    {'taskId': task_id, 'title': title, 'room': room}, authorized=True)
+        record_card_claim(state, task_id, title, issue_key=task.get('issueKey'),
+                          agent_id=agent_id, now_ms=now_ms)
         log_action(None, 'sim_arrive', {'kind': 'task', 'agent': agent_id},
                    authorized=True)
         _arrive_at_task(state, agent_id, now=now_ms / 1000.0)
@@ -553,6 +555,8 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
     from serve import log_action
     log_action(agent_id, 'task_assigned',
                {'taskId': task_id, 'title': title, 'room': room}, authorized=True)
+    record_card_claim(state, task_id, title, issue_key=task.get('issueKey'),
+                      agent_id=agent_id, now_ms=now_ms)
     return task
 
 

@@ -870,11 +870,36 @@ def _auto_clear_dependency_blocks(state, completed_task_id, now_ms=None):
                 if _agent_still_blocked(state, waiting_agent, except_task_id=completed_task_id):
                     continue
                 what = landed_title or f"task {completed_task_id}"
-                _deliver_mail(
+                delivered = _deliver_mail(
                     state, waiting_agent, 'dependency_landed',
                     {'issueKey': issue['key'], 'taskId': completed_task_id,
                      'text': (f"{what} landed; {issue['key']} is unblocked. "
                               f"Resume your work on that card.")})
+                # Helper credit (operator direction 2026-12-02, s3 paper
+                # arXiv 2611.08615): landing a dependency that frees a
+                # peer's chain is work done for OTHERS, and under an
+                # individual-only grading signal it pays nothing -- the
+                # exact social dilemma that made the paper's individually
+                # rewarded swarms go silent. One structured credit per
+                # actually delivered resume, attributed to the completing
+                # agent; the digest's participation metric counts it.
+                helper = (landed_task or {}).get('assignedTo')
+                if delivered and helper and helper != waiting_agent:
+                    try:
+                        from serve import log_action
+                        credits = state.get('_helperCredits')
+                        if not isinstance(credits, dict):
+                            credits = {}
+                            state['_helperCredits'] = credits
+                        credits[helper] = int(credits.get(helper, 0) or 0) + 1
+                        log_action('system', 'helper_credit',
+                                   {'helper': helper,
+                                    'unblocked': issue['key'],
+                                    'landedTask': completed_task_id,
+                                    'waiter': waiting_agent},
+                                   authorized=True)
+                    except Exception:
+                        pass  # credit is a signal, never a completion blocker
     # (b) Pending (not-yet-committed) dependency blocks on this task -- drop the
     # queue entry entirely; no need to set the field it never got to set.
     changes = state.get('_pendingBlockChanges') or []

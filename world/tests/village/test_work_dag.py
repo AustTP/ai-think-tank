@@ -18,6 +18,7 @@ long-horizon topic/pipeline gates, and the player-card prose.
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -186,6 +187,66 @@ class CascadeMatchers(unittest.TestCase):
                  'agentRoster': [], 'teams': [], 'workQueue': [],
                  '_pendingBlockChanges': []}
         self.assertEqual(sim._auto_clear_dependency_blocks(state, 't-done'), 1)
+
+
+class HelperCredit(unittest.TestCase):
+    """Operator direction 2026-12-02 (s3 paper): landing a dependency that
+    frees a peer's chain credits the completing agent -- work done for
+    others pays, instead of the individual-reward social dilemma."""
+
+    def _tank(self, helper='ada', waiter='zoe'):
+        state = {'issues': {'ISS-1': {'key': 'ISS-1', 'blocked': True,
+                                      'blockedKind': 'stuck_on_agent',
+                                      'dependsOnTask': 't-done'}},
+                 'tasks': {'t-done': {'id': 't-done', 'status': 'done',
+                                      'title': 'Landed work',
+                                      'assignedTo': helper}},
+                 'agents': {waiter: {'id': waiter}},
+                 'agentRoster': [], 'teams': [], 'workQueue': [],
+                 '_pendingBlockChanges': [
+                     {'issueKey': 'ISS-1', 'kind': 'stuck_on_agent',
+                      'dependsOnTask': 't-done', 'requesterId': waiter,
+                      'state': 'committed'}]}
+        return state
+
+    def test_landing_a_peer_dependency_credits_the_helper(self):
+        state = self._tank()
+        with mock.patch('serve.log_action') as logged:
+            cleared = sim._auto_clear_dependency_blocks(state, 't-done')
+        self.assertEqual(cleared, 1)
+        self.assertEqual(state.get('_helperCredits', {}).get('ada'), 1)
+        rows = [c for c in logged.call_args_list
+                if len(c.args) > 1 and c.args[1] == 'helper_credit']
+        self.assertEqual(len(rows), 1)
+        details = rows[0].args[2]
+        self.assertEqual(details['helper'], 'ada')
+        self.assertEqual(details['unblocked'], 'ISS-1')
+        self.assertEqual(details['waiter'], 'zoe')
+
+    def test_each_freed_waiter_credits_once(self):
+        state = self._tank()
+        state['issues']['ISS-2'] = dict(state['issues']['ISS-1'],
+                                        key='ISS-2')
+        state['_pendingBlockChanges'].append(
+            {'issueKey': 'ISS-2', 'kind': 'stuck_on_agent',
+             'dependsOnTask': 't-done', 'requesterId': 'pat',
+             'state': 'committed'})
+        state['agents']['pat'] = {'id': 'pat'}
+        with mock.patch('serve.log_action'):
+            sim._auto_clear_dependency_blocks(state, 't-done')
+        self.assertEqual(state.get('_helperCredits', {}).get('ada'), 2)
+
+    def test_self_unblock_and_unknown_waiter_credit_nothing(self):
+        state = self._tank(helper='zoe')  # the waiter unblocked herself
+        with mock.patch('serve.log_action'):
+            sim._auto_clear_dependency_blocks(state, 't-done')
+        self.assertEqual(state.get('_helperCredits'), None)
+
+        state = self._tank(waiter='ghost')  # no roster record -> no delivery
+        state['agents'].pop('ghost', None)
+        with mock.patch('serve.log_action'):
+            sim._auto_clear_dependency_blocks(state, 't-done')
+        self.assertEqual(state.get('_helperCredits'), None)
 
 
 if __name__ == '__main__':

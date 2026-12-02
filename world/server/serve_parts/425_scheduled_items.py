@@ -75,6 +75,82 @@ def _staging_usage():
     return total, files
 
 
+# Participation-inequality metric (operator direction 2026-12-02, from the
+# s3 swarm paper, arXiv 2611.08615): a team-rewarded swarm drove messaging
+# Gini from 0.30 to 0.04 while an individually-rewarded one went silent in
+# 85% of teams -- communication inequality is the LEADING indicator of an
+# incentive misdesign, and the tank had no instrument for it. Contribution
+# actions are the work a peer did for OTHERS (shipped cards, filed issues,
+# helper credits, proactive claims); alerts are system-sent, so they carry
+# no agent attribution and are excluded.
+_PARTICIPATION_ACTIONS = ('task_completed', 'worker_filed_issue',
+                          'helper_credit', 'card_claimed')
+
+
+def _gini(values):
+    """Gini coefficient of a list of non-negative counts: 0 = perfectly
+    equal, 1 = one agent does everything. Standard sorted-pairs formula."""
+    counts = sorted(float(v) for v in values if v is not None)
+    n = len(counts)
+    total = sum(counts)
+    if n < 2 or total <= 0:
+        return 0.0
+    weighted = sum((i + 1) * v for i, v in enumerate(counts))
+    return max(0.0, min(1.0, (2.0 * weighted) / (n * total) - (n + 1.0) / n))
+
+
+def _participation_lines(now):
+    """Digest lines for the last 24h of per-agent contributions. A fixed 24h
+    window (not the scan window) keeps the number comparable across scans
+    instead of swinging with a 30-min slice. The section is routine trend
+    plumbing like the selfedit integrity block: it never makes a quiet
+    window noisy on its own -- only the concentration flag names a concern,
+    and the RVP triages it on the scans that are already running."""
+    cutoff = now - 24 * 3600
+    counts = {}
+    try:
+        with _db() as conn:
+            marks = ','.join('?' * len(_PARTICIPATION_ACTIONS))
+            rows = conn.execute(
+                'SELECT agent_id, COUNT(*) FROM action_log '
+                f'WHERE action IN ({marks}) AND agent_id IS NOT NULL '
+                'AND agent_id NOT IN (?, ?) AND ts >= ? GROUP BY agent_id',
+                (*_PARTICIPATION_ACTIONS, 'system', 'player', cutoff)).fetchall()
+        # Row parsing stays inside the guard: a mocked or legacy cursor that
+        # returns alert-shaped rows must degrade to "no metric", never crash
+        # the scan.
+        for agent, n in rows:
+            if agent and n:
+                counts[str(agent)] = int(n)
+    except Exception:
+        return []
+    if not counts:
+        return []
+    n_agents = len(counts)
+    total = sum(counts.values())
+    gini = _gini(counts.values())
+    ranked = sorted(counts.items(), key=lambda kv: -kv[1])
+    top_n = max(1, max(1, n_agents) // 5)  # top 20%
+    top_agents = ranked[:top_n]
+    top_share = sum(v for _a, v in top_agents) / float(total)
+    lines = [
+        '- 24h contributions: %d actions across %d agents '
+        '(task_completed/worker_filed_issue/helper_credit/card_claimed)'
+        % (total, n_agents),
+        '- Gini: %.2f (0 = everyone shares equally; top 20%% of agents '
+        'carried %.0f%% of the work)' % (gini, top_share * 100.0),
+    ]
+    for agent, n in ranked[:3]:
+        lines.append('-   %s: %d' % (agent, n))
+    if n_agents >= 6 and gini >= 0.5:
+        lines.append(
+            '- CONCENTRATION: contribution is heavily unequal (Gini %.2f) '
+            '-- an incentive-design signal, not an incident. Rationale: '
+            'library/analysis/2026-12-02-s3-swarm-self-organization.md'
+            % gini)
+    return lines
+
+
 def write_telegram_alert_digest(now=None, since_ts=None):
     """Land the last 24h of outbound Telegram alerts into the Library so the
     regional VP's daily scan card can read them with read_library_file.
@@ -280,6 +356,7 @@ def write_telegram_alert_digest(now=None, since_ts=None):
             'failing)' % (stage_bytes / (1024 * 1024), stage_files))
     except Exception:
         integrity_lines = []
+    participation_lines = _participation_lines(now)
     # Quiet-window skip (owner direction 2026-11-20): nothing to triage
     # means no file and no card. The selfedit trend/invariant lines are
     # routine plumbing, so they do NOT make a window noisy on their own --
@@ -294,6 +371,12 @@ def write_telegram_alert_digest(now=None, since_ts=None):
         lines.append('## Selfedit integrity (7d trend + invariants)')
         lines.append('')
         lines.extend(integrity_lines)
+        lines.append('')
+    if participation_lines:
+        lines.append('## Participation inequality (24h trend, operator '
+                     'direction 2026-12-02)')
+        lines.append('')
+        lines.extend(participation_lines)
         lines.append('')
     rel = telegram_digest_scan_path(now)
     target = _safe_library_path(rel)

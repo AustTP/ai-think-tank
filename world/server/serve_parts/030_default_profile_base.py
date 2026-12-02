@@ -478,6 +478,21 @@ def _send_failure_notice(subject, body):
         pass
 
 
+def _log_digest_only_notice(subject, body):
+    """Operator direction 2026-12-02 (share-once-share-early, s3 paper
+    arXiv 2611.08615): LOW-severity failures never ping the operator's
+    Telegram; they ride the hourly alert digest instead. The digest already
+    reads `telegram_digest_only` rows and classifies them by the
+    '[AI Think Tank] ...' headline, so the notice carries the same preview
+    shape a sent alert would have -- nothing downstream changes."""
+    try:
+        log_action('system', 'telegram_digest_only',
+                   {'preview': f'{subject}\n\n{(body or "")[:300]}'},
+                   authorized=True)
+    except Exception:
+        pass
+
+
 def _maybe_notify_failure(agent_id, action, details):
     spec = _failure_spec(action, details)
     if spec is None:
@@ -496,10 +511,10 @@ def _maybe_notify_failure(agent_id, action, details):
         # Measured 2026-11-07: 183 pushes reached the player in about six
         # hours, mostly low-severity 'review or gate rejected' notices keyed
         # per distinct task/agent -- the operator's channel drowned. Low
-        # severity now shares ONE window per label: the first failure sends
-        # normally, later ones accumulate, and the next send after the window
-        # expires reports the total plus up to five recent sources. Medium
-        # and above keep their per-key cooldowns.
+        # severity shares ONE window per label; since 2026-12-02
+        # (share-once-share-early, s3 paper) it never pings Telegram at all
+        # -- first failure and suppressed summaries alike ride the hourly
+        # digest. Medium and above keep their per-key cooldowns.
         low_key = f'__batched__|{severity}|{label}'
         with _FAILURE_NOTICE_LOCK:
             bucket = _FAILURE_NOTICE_STATE.get(low_key)
@@ -524,8 +539,13 @@ def _maybe_notify_failure(agent_id, action, details):
             }
             subject, body = _failure_notice_message(
                 '', action, digest, label, severity, count=total + 1)
-            threading.Thread(target=_send_failure_notice,
-                             args=(subject, body), daemon=True).start()
+            if severity == 'low':
+                # 2026-12-02: low no longer pings at window expiry either --
+                # the suppressed-count summary rides the digest.
+                _log_digest_only_notice(subject, body)
+            else:
+                threading.Thread(target=_send_failure_notice,
+                                 args=(subject, body), daemon=True).start()
             return
         # First failure in this label's window: fall through to the shared
         # per-key path so the ordinary notice still carries its own detail.
@@ -540,6 +560,11 @@ def _maybe_notify_failure(agent_id, action, details):
         _FAILURE_NOTICE_STATE[key] = {'last': now, 'suppressed': 0}
     subject, body = _failure_notice_message(
         agent_id, action, details, label, severity, count)
+    if severity == 'low':
+        # 2026-12-02 (operator direction, share-once-share-early): low
+        # severity never pings per-event; the hourly digest carries it.
+        _log_digest_only_notice(subject, body)
+        return
     threading.Thread(target=_send_failure_notice,
                      args=(subject, body), daemon=True).start()
 

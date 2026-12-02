@@ -56,6 +56,28 @@ def _prune_state_blob(state, now_ms):
         if len(closed_entries) > _TAIL_ISSUES_CLOSED:
             closed_entries = closed_entries[-_TAIL_ISSUES_CLOSED:]
         state['issues'] = {e.get('key') or i: e for i, e in enumerate(open_entries + closed_entries)}
+    # Proactive claims (2026-12-02): a claim is only live while its card is
+    # open (the same statuses the open-twin dedup trusts) and younger than
+    # its TTL; a terminal or deleted task drops the claim so a finished
+    # story never blocks anything, and the map stays tail-bounded like the
+    # rest of the bookkeeping.
+    claims = state.get('_cardClaims')
+    if isinstance(claims, dict):
+        live = {}
+        for k, c in claims.items():
+            if not isinstance(c, dict) or not c.get('taskId'):
+                continue
+            task = (state.get('tasks') or {}).get(c.get('taskId'))
+            if task is None or task.get('status') not in _OPEN_TWIN_STATUSES:
+                continue
+            if now_ms - int(c.get('ts') or 0) > _CARD_CLAIM_TTL_MS:
+                continue
+            live[k] = c
+        if len(live) > _CARD_CLAIMS_MAX:
+            keep = sorted(live.items(), key=lambda kv: int(kv[1].get('ts') or 0),
+                          reverse=True)[:_CARD_CLAIMS_MAX]
+            live = dict(keep)
+        state['_cardClaims'] = live
     gp = state.get('growthPlans')
     if isinstance(gp, list):
         keep = [p for p in gp if (p or {}).get('status') != 'applied']
