@@ -280,7 +280,7 @@ _SUPERVISOR_DELEGATE_TOOL = {
                 'returnContract': {'type': 'string', 'description': 'What the result must contain.'},
                 'team': {'type': 'string', 'description': 'Required for the chief of staff: which team to delegate to.'},
                 'approvedTools': {'type': 'array', 'items': {'type': 'string'},
-                                  'description': 'Commit-tier tools this delegation may use (e.g. local_file for a scoped /tanklib brief). Pass them whenever the scope names a tool; instructions alone never grant authority.'},
+                                  'description': 'Commit-tier tools this delegation may use (e.g. local_file for a scoped /tanklib brief). Tools your own card already carries flow through automatically; name extras explicitly. Instructions alone never grant authority.'},
             },
             'required': ['title', 'instructions'],
         },

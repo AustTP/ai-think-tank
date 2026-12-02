@@ -10,6 +10,42 @@ DELEGATE_BUDGET_CAP_USD = 0.50
 DELEGATE_MAX_OPEN = 3
 
 
+def _delegate_approved_tools(state, parent_task_id, explicit):
+    """Commit-tier approvals for a delegation card: the tools the delegating
+    card itself already carries, unioned with any named in the delegate call
+    (explicit names first, then inherited, deduped).
+
+    Fix 2026-12-02 (live task-37663): the 2026-11-30 task-36993 fix carried
+    only the EXPLICITLY named scope, but the delegate tool's approvedTools
+    argument is optional and the model usually leaves it empty -- so the
+    delegated conversation lost every commit-tier grant the delegator's own
+    card held (`local_file` refused in the delegate conversation although the
+    director's card carried it; the report's conclusions rested on weaker
+    evidence than the scope demanded). The delegator's card is the authority
+    chain here: whatever the player/backlog request granted it flows to the
+    scoped check it spawns. allowCommit and the code/review pipeline trust
+    are NOT inherited: they belong to the delegating conversation, not the
+    delegate.
+    """
+    if isinstance(explicit, str):
+        explicit = [explicit]
+    merged = []
+    seen = set()
+    for t in list(explicit or []):
+        t = str(t).strip() if isinstance(t, str) else t
+        if t and t not in seen:
+            seen.add(t)
+            merged.append(t)
+    parent = (state.get('tasks') or {}).get(parent_task_id) \
+        if parent_task_id else None
+    for t in ((parent or {}).get('approvedTools') or []):
+        t = str(t).strip() if isinstance(t, str) else t
+        if t and t not in seen:
+            seen.add(t)
+            merged.append(t)
+    return merged
+
+
 def supervisor_delegate(agent_id, title, instructions, task_type='spike',
                         assignee=None, budget_usd=0.10, return_contract='', team=None,
                         parent_task_id=None, approved_tools=None):
@@ -66,10 +102,7 @@ def supervisor_delegate(agent_id, title, instructions, task_type='spike',
     import sim as _sim
     contract = (str(return_contract or '')).strip() or (
         'Return: what you checked, what you found, the evidence, and the one next action.')
-    tools = approved_tools or []
-    if isinstance(tools, str):
-        tools = [tools]
-    approved = [str(t).strip() for t in tools if str(t).strip()]
+    approved = _delegate_approved_tools(state, parent_task_id, approved_tools)
     _sim.queue_work(state, [{
         'title': f'[DELEGATE] {title}'[:140],
         'room': 'observatory' if task_type == 'research' else 'pressoffice',
@@ -83,9 +116,13 @@ def supervisor_delegate(agent_id, title, instructions, task_type='spike',
         'sizeEstimate': 'S',
         'instructions': (f'Delegated by your supervisor ({agent_id}). Scope: {instructions} '
                          f'Return contract: {contract}'),
-        # A delegation that names a tool scope must carry the grant onto the
-        # card: the tool loop reads approvedTools, not free-text instructions
-        # (live 2026-11-30: task-36993 named local_file /tanklib and was denied).
+        # A delegation carries the grants it needs onto the card: the tool
+        # loop reads approvedTools, not free-text instructions (live
+        # 2026-11-30: task-36993 named local_file /tanklib and was denied).
+        # Since 2026-12-02 this is the delegating card's own grants PLUS the
+        # explicitly named scope (_delegate_approved_tools) -- the optional
+        # tool argument is usually left empty, and an unnamed scope still
+        # deserved the authority its delegator already held (task-37663).
         'approvedTools': approved,
     }])
     save_state_to_db(state)

@@ -100,6 +100,57 @@ def test_delegate_stamps_explicit_tool_grants(monkeypatch):
     assert state['workQueue'][0]['approvedTools'] == ['local_file']
 
 
+def test_delegate_inherits_the_delegating_cards_grants(monkeypatch):
+    # Fix 2026-12-02 (live task-37663): the optional approvedTools argument
+    # is usually left empty, and the delegation then lost every commit-tier
+    # grant the delegator's own card held -- `local_file` refused in the
+    # delegate conversation although the director's card carried it.
+    state = _state()
+    state['tasks']['task-1'] = {'id': 'task-1', 'approvedTools': ['local_file']}
+    _patch_state(monkeypatch, state)
+    ok, _ = serve.supervisor_delegate(
+        'nora', 'Check the brief', 'List the scoped /tanklib directory and report.',
+        assignee='ruth', parent_task_id='task-1')
+    assert ok is True
+    assert state['workQueue'][0]['approvedTools'] == ['local_file']
+    # The parent card is the source; no grant, no inheritance.
+    state['workQueue'].clear()
+    ok, _ = serve.supervisor_delegate(
+        'nora', 'Check the board', 'Read the project board and report statuses.',
+        assignee='ruth', parent_task_id='task-missing')
+    assert ok is True
+    assert state['workQueue'][0]['approvedTools'] == []
+
+
+def test_delegate_merges_explicit_and_inherited_grants_without_duplicates(monkeypatch):
+    state = _state()
+    state['tasks']['task-1'] = {'id': 'task-1', 'approvedTools': ['local_file', 'mcp_call']}
+    _patch_state(monkeypatch, state)
+    ok, _ = serve.supervisor_delegate(
+        'nora', 'Check the brief', 'Read the scoped /tanklib brief and call the API.',
+        assignee='ruth', parent_task_id='task-1',
+        approved_tools=['mcp_call', 'api_call'])
+    assert ok is True
+    # Explicit names first, then inherited, deduped.
+    assert state['workQueue'][0]['approvedTools'] == ['mcp_call', 'api_call', 'local_file']
+
+
+def test_delegate_does_not_inherit_allow_commit_or_pipeline_trust(monkeypatch):
+    # allowCommit and code/review pipeline trust belong to the delegating
+    # conversation, not the delegate: a scoped spike must not gain "any
+    # commit tool" authority from its parent card.
+    state = _state()
+    state['tasks']['task-1'] = {'id': 'task-1', 'allowCommit': True,
+                                'taskType': 'code'}
+    _patch_state(monkeypatch, state)
+    ok, _ = serve.supervisor_delegate(
+        'nora', 'Check the brief', 'Read the scoped /tanklib brief and report.',
+        assignee='ruth', parent_task_id='task-1')
+    assert ok is True
+    assert state['workQueue'][0]['approvedTools'] == []
+    assert 'allowCommit' not in state['workQueue'][0]
+
+
 def test_delegate_is_capped(monkeypatch):
     state = _state()
     _patch_state(monkeypatch, state)
