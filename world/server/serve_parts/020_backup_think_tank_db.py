@@ -2199,6 +2199,16 @@ def _save_state_to_db_sync(data):
             if live_ok:
                 blob = {k: v for k, v in blob.items() if k != 'tasks'}
             _save_phase(data, 'save_blob_serialize')
+            # Truthful freeze breadcrumb: the blob view was built at the
+            # save_archive_reconcile stamp, so the committed blob froze its
+            # _tickPhase at that phase forever and every boot-pass freeze
+            # row named a phase the save had long passed (every
+            # tick_froze_at_phase row read 'save_archive_reconcile' even
+            # when the wedge was elsewhere). Sync the snapshot's CURRENT
+            # stamp into the blob view right before serialization so the
+            # committed stamp names the real last save phase and heldForS
+            # measures the true gap since the last checkpoint.
+            blob['_tickPhase'] = data['_tickPhase']
             if extracted_ok:
                 blob = {k: v for k, v in blob.items() if k not in extracted_ok}
                 for nkey in extracted_ok:

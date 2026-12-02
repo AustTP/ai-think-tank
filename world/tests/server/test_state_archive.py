@@ -198,6 +198,19 @@ class TaskArchive(_StateCase):
         serve.save_state_to_db(state)
         self.assertEqual(self._live_ids(),
                          {'t-active', 't-manual', 't-recent'})
+
+    def test_blob_carries_the_last_save_phase_stamp(self):
+        # Truthful freeze breadcrumb: the blob view is built at the
+        # save_archive_reconcile stamp, so the committed blob used to freeze
+        # its _tickPhase at that phase forever and every boot-pass freeze
+        # row named a phase the save had long passed. The committed stamp
+        # must be the save path's CURRENT phase (the last one set before
+        # serialization), not the build-time snapshot.
+        serve.save_state_to_db(self._state())
+        loaded = serve.get_state_from_db()
+        phase = loaded.get('_tickPhase') or {}
+        self.assertEqual(phase.get('phase'), 'save_blob_serialize')
+        self.assertIsInstance(phase.get('at'), (int, float))
         with serve._db() as conn:
             archived = dict(conn.execute('SELECT id, blob FROM task_archive').fetchall())
         self.assertEqual(set(archived), {'t-done'})

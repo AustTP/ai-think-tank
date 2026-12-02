@@ -421,6 +421,13 @@ class CompatRow:
     def __getitem__(self, key):
         if isinstance(key, int):
             return self._values[key]
+        if isinstance(key, slice):
+            # sqlite3.Row slices return a tuple of values. Without this,
+            # every row-slicing call site (e.g. _rag_index_pass's
+            # `tuple(r[1:])` known-index build) raised KeyError on Postgres
+            # only -- the swallowed failure degraded the RAG index for two
+            # weeks (2026-11-16..12-02) while sqlite and CI stayed green.
+            return tuple(self._values[key])
         return self._map[key]
 
     def keys(self):

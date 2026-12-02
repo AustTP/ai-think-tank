@@ -626,6 +626,37 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                        or ('note' if card_type == 'task' else None))
         if deliverable and not req.get('deliverable'):
             req['deliverable'] = deliverable
+        # Mint-time read-only remap (2026-12-02, the CAIRO-25 class): an
+        # agent-filed BUG/story whose ask is investigative ("review",
+        # "assess", "route", ...) graded as a CODE card and the completion
+        # gate refused every honest attempt (missing_saved_deliverable
+        # churn, tasks stuck working). The player side already maps these
+        # at filing time (serve 220_create_issue); agents file through
+        # worker_filed_issue with no such remap. Same word lists, applied
+        # here over the request's own contract text, only when the filer
+        # named no deliverable and the ask carries no build step.
+        if not req.get('deliverable') and card_type in ('bug', 'story'):
+            _ro_bits = [str(req.get(k) or '') for k in
+                        ('title', 'reason', 'body', 'userStory')]
+            for _list_field in ('acceptanceCriteria', 'never'):
+                _lf = req.get(_list_field)
+                if isinstance(_lf, (list, tuple)):
+                    _ro_bits.extend(str(c) for c in _lf)
+                else:
+                    _ro_bits.append(str(_lf or ''))
+            _ro_blob = ' '.join(_ro_bits).lower()
+            _read_only = any(w in _ro_blob for w in
+                             ('review', 'assess', 'judge', 'verify',
+                              'audit', 'route ', 'read only',
+                             'do not modify', 'no code changes',
+                             'read and judge', 'status check'))
+            _builds = any(w in _ro_blob for w in
+                          ('then run', 'then commit', 'then push',
+                           'then implement', 'then add', 'then fix',
+                           'then deploy', 'then build'))
+            if _read_only and not _builds:
+                deliverable = 'report'
+                req['deliverable'] = 'report'
         instructions = (f"{sm_name} is the scrum master running backlog refinement for {filed_by}'s "
                         f"({author.get('name') or filed_by} / {author.get('role') or 'worker'}) work request "
                         f"in the {req.get('room')} room. Requested card: '{req.get('title')}'. "
@@ -744,12 +775,28 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
             {'id': 'accept_generous', 'description': f"Create '{req.get('title')}' as a real {card_type} card in {req.get('room')} -- it's a genuine, well-scoped, HIGH-VALUE gap worth a card AND a generous spend budget (a bigger investigation or deliverable than the standard card)."},
             {'id': 'reject', 'description': "Groom this request out -- it's a duplicate, low-value, trivial/filler, over-ambitious/un-scoped, out-of-scope, or the roadmap already covers it."},
         ]
+        # Resolved-issue guard (2026-12-02, the CAIRO-25/26/27 duplicate
+        # class): the linked JIRA issue is already done/closed -- its work
+        # was delivered or the operator closed it. Minting another card
+        # from a resolved issue only re-runs delivered work; a fresh ask
+        # needs a fresh issue (or an operator appeal). Player-authored
+        # requests keep the real judge: the operator directs those, the
+        # same carve-out the triage cascade uses.
+        resolved_issue_status = None
+        if req.get('issueKey') and filed_by != 'player':
+            _linked_issue = (state.get('issues') or {}).get(req.get('issueKey'))
+            if _linked_issue and _linked_issue.get('status') in ('done', 'closed'):
+                resolved_issue_status = _linked_issue.get('status')
         suppression = _card_pattern_suppressed(
             state, {'issueKey': req.get('issueKey'), 'title': req.get('title')}, now_ms)
         if suppression:
             # The same issue/pattern already failed three times in 24h. Do not
             # mint another card from it: the contract is wrong, and a fourth
             # copy only repeats the failure.
+            choice = 'reject'
+        elif resolved_issue_status:
+            # Deterministic, no cosine ambiguity: the issue's own status is
+            # the delivered-work record.
             choice = 'reject'
         else:
             # Cascade triage first (145_triage_cascade): when the tape's own
@@ -917,12 +964,17 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                     extra=('suppressed: this issue/pattern already failed '
                            'three times in 24h; fix the contract before re-filing'
                            if suppression else
-                           'judged duplicate, trivial, out of scope, or '
-                           'already covered by the roadmap'))
+                           (f'the linked issue is already {resolved_issue_status}: '
+                            'its work was delivered or the operator closed it'
+                            if resolved_issue_status else
+                            'judged duplicate, trivial, out of scope, or '
+                            'already covered by the roadmap')))
         details = {'request': req['id'], 'choice': choice, 'filedBy': filed_by,
                    'room': req['room'], 'title': req['title'][:120]}
         if suppression:
             details['patternSuppressed'] = suppression
+        if resolved_issue_status:
+            details['resolvedIssueStatus'] = resolved_issue_status
         if choice == 'reject' and not suppression:
             # Absolute Zero rejection signal: a self-proposed work-request was
             # groomed OUT. Durable, queryable (the health check counts these) --

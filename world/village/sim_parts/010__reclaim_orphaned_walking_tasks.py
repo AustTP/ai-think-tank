@@ -500,13 +500,14 @@ def _sim_loop_pass_inner():
         if _frozen_phase not in (None, 'done'):
             frozen = state['_tickPhase']
             _held_s = round(time.time() - float(frozen.get('at') or time.time()), 1)
-            # Only a GENUINELY stale stamp is a freeze signal. The saved blob
-            # copies _tickPhase at the save_archive_reconcile stamp (the blob
-            # view is built from data at that moment), so every healthy tick
-            # re-reads that one stale stamp from the DB with heldForS ~= one
-            # save interval -- 139 noise rows in 10 minutes on 2026-11-03.
-            # A real wedge is minutes long (the 38-minute 2026-11-02 freeze);
-            # 15s of held time cannot be one tick interval at any cadence.
+            # Only a GENUINELY stale stamp is a freeze signal. The committed
+            # blob carries the save path's last phase stamp (synced into the
+            # blob view at save_blob_serialize, 020_backup), so a healthy
+            # boot pass reads a stamp that is at most one save interval old;
+            # a slow save (DB stall) or a wedged pass surfaces as heldForS
+            # growing past one tick interval. A real wedge is minutes long
+            # (the 38-minute 2026-11-02 freeze); 15s of held time cannot be
+            # one tick interval at any cadence.
             if _held_s >= 15.0:
                 from serve import log_action as _la
                 _la(None, 'tick_froze_at_phase',

@@ -222,6 +222,91 @@ class RefinementResolve(unittest.TestCase):
         self.assertEqual(req['status'], 'rejected')
         self.assertEqual(state['workQueue'], [])
 
+    def test_resolved_issue_is_not_reminted(self):
+        # The CAIRO-25/26/27 duplicate class (2026-12-02): the linked JIRA
+        # issue is already done/closed -- its work was delivered or the
+        # operator closed it. Minting another card from a resolved issue
+        # only re-runs delivered work; the guard rejects deterministically,
+        # before the cascade or the judge is even asked.
+        state, req = self._convened()
+        req['issueKey'] = 'CAIRO-25'
+        state['issues'] = {'CAIRO-25': {'key': 'CAIRO-25', 'status': 'closed'}}
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertEqual(req['status'], 'rejected')
+        self.assertEqual(state['workQueue'], [])
+        mail = state['agents']['ben'].get('mailbox') or []
+        self.assertEqual(len(mail), 1)
+        self.assertEqual(mail[0]['kind'], 'request_declined')
+        self.assertIn('already closed', mail[0]['text'])
+
+    def test_open_issue_still_mints(self):
+        # The guard keys on the issue's own terminal status only; an open or
+        # in-progress issue grooms exactly as before.
+        state, req = self._convened()
+        req['issueKey'] = 'CAIRO-30'
+        state['issues'] = {'CAIRO-30': {'key': 'CAIRO-30', 'status': 'in_progress'}}
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertEqual(req['status'], 'accepted')
+        self.assertEqual(len(state['workQueue']), 1)
+
+    def test_player_filed_resolved_issue_keeps_the_judge(self):
+        # The player directs their own filings; the deterministic guard
+        # applies to agent-filed requests only (the same carve-out the
+        # triage cascade uses for player-authored work).
+        state, req = self._convened()
+        req['issueKey'] = 'CAIRO-25'
+        req['filedBy'] = 'player'
+        state['issues'] = {'CAIRO-25': {'key': 'CAIRO-25', 'status': 'closed'}}
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertEqual(req['status'], 'accepted')
+        self.assertEqual(len(state['workQueue']), 1)
+
+    def test_read_only_agent_bug_mints_report(self):
+        # CAIRO-25's mint class (2026-12-02): an agent-filed bug whose ask
+        # is investigative graded as a CODE card and the completion gate
+        # refused every honest attempt (missing_saved_deliverable). The
+        # mint remaps a read-only ask to a report deliverable -- mirroring
+        # the player-side filing map (serve 220) -- unless the filer named
+        # a deliverable or the ask carries a build step.
+        state, req = self._convened()
+        req['title'] = '[BUG] Ben (Review the failed export tooling and route the gap)'
+        req['reason'] = ('Review the failed export runs and file the routing '
+                         'record; do not modify code.')
+        req['issueType'] = 'bug'
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertEqual(req.get('deliverable'), 'report')
+        item = state['workQueue'][0]
+        self.assertEqual(item['deliverable'], 'report')
+        # An explicit report deliverable needs a lane that writes a report.
+        self.assertEqual(item['taskType'], 'spike')
+
+    def test_bug_with_build_step_stays_code(self):
+        # A read-only-looking ask that carries a build step is real coding
+        # work; the remap must not downgrade it.
+        state, req = self._convened()
+        req['issueType'] = 'bug'
+        req['reason'] = ('Review the export failure, then add a regression '
+                         'test for the empty-row crash.')
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertNotEqual(req.get('deliverable'), 'report')
+        self.assertEqual(state['workQueue'][0]['taskType'], 'bug')
+
+    def test_explicit_deliverable_survives_the_remap(self):
+        # The filer's explicit deliverable always wins (same rule as the
+        # player-side filing map).
+        state, req = self._convened()
+        req['issueType'] = 'bug'
+        req['reason'] = 'Review the failed export runs and file the routing record.'
+        req['deliverable'] = 'code'
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertEqual(req.get('deliverable'), 'code')
+
     # BP-62: the requester hears the triage outcome through quiet mail.
 
     def test_accept_mails_reporter_carded(self):

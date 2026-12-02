@@ -50,3 +50,21 @@ def test_force_sqlite_flag_is_respected_without_pytest_module():
             os.environ.pop(env_flag, None)
         else:
             os.environ[env_flag] = old
+
+
+def test_compat_row_slice_semantics_match_sqlite3_row():
+    """sqlite3.Row supports slices (row[1:] -> tuple of values). CompatRow
+    promised the same semantics but raised KeyError on any slice -- so
+    _rag_index_pass's known-index build (`tuple(r[1:])`) failed on Postgres
+    ONLY, the swallowed failure left known={}, every pass re-ranked all
+    candidates, the walk-order head of the Library monopolized the budget,
+    and deliverables were never indexed (the near-duplicate hint went blind
+    2026-11-16..12-02)."""
+    row = db_backend.CompatRow(['a', 'b', 'c', 'd'], ['x', 'y', 'z', 'w'])
+    assert tuple(row[1:]) == ('b', 'c', 'd')
+    assert tuple(row[:2]) == ('a', 'b')
+    assert tuple(row[::2]) == ('a', 'c')
+    assert row[0] == 'a'
+    assert row['y'] == 'b'
+    assert row[-1] == 'd'
+    assert list(row) == ['a', 'b', 'c', 'd']

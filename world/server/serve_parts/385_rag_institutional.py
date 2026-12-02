@@ -254,7 +254,20 @@ def _rag_index_pass(budget=60):
                 cols = 'doc_id, content_hash, updated_at, village_id'
             known = {r[0]: tuple(r[1:]) for r in conn.execute(
                 f'SELECT {cols} FROM rag_index')}
-    except Exception:
+    except Exception as e:
+        # A failed known-index build must not degrade silently: with known={}
+        # EVERY candidate ranks new, the walk-order head of the Library
+        # monopolizes the budget each pass, and deliverables (the tail of the
+        # candidate list) are never indexed -- the near-duplicate hint went
+        # blind for two weeks behind exactly this swallow (2026-11-16..12-02,
+        # CompatRow slice KeyError). Log it rate-limited; a one-off DB blip
+        # costs one degraded pass, a permanent failure is visible.
+        global _RAG_KNOWN_FAIL_LAST_LOG
+        _now = time.time()
+        if _now - _RAG_KNOWN_FAIL_LAST_LOG > 300:
+            _RAG_KNOWN_FAIL_LAST_LOG = _now
+            print(f'[rag] known-index build failed, indexing blind this '
+                  f'pass: {e}', flush=True)
         known = {}
     pending = []
     for doc_id, source, ref, title, room, village, text in _rag_candidates():
@@ -376,6 +389,7 @@ _RAG_SEARCH_SNAPSHOT = ()         # immutable reader-facing snapshot
 _RAG_SEARCH_STATE = {'count': -1, 'max_ts': 0.0}
 _RAG_SEARCH_LOCK = threading.Lock()
 _RAG_SQL_FAIL_LAST_LOG = 0.0
+_RAG_KNOWN_FAIL_LAST_LOG = 0.0
 
 
 def _rag_release_row_cache():

@@ -79,13 +79,87 @@ def test_liveness_cli_restart_path(tmp_path, monkeypatch, capsys):
     assert sim_liveness.main(['--heartbeat', str(path), '--restart',
                               '--service', 'fake.service',
                               '--pause-file', str(tmp_path / 'absent')]) == 0
-    assert calls[0][0][0] == ['systemctl', 'restart', 'fake.service']
+    # The boot-grace probe (systemctl show) runs first and fails open under
+    # the stub; the restart call still lands.
+    restarts = [c[0] for (c, _k) in calls if 'restart' in c[0]]
+    assert restarts == [['systemctl', 'restart', 'fake.service']]
     assert 'restarted' in capsys.readouterr().out
     monkeypatch.setattr(sim_liveness.subprocess, 'run',
                         lambda *a, **k: (_ for _ in ()).throw(OSError('no systemctl')))
     assert sim_liveness.main(['--heartbeat', str(path), '--restart',
                               '--pause-file', str(tmp_path / 'absent')]) == 1
     assert 'restart failed' in capsys.readouterr().err
+
+
+def test_service_age_s_reads_monotonic_clock(monkeypatch):
+    def fake_run(cmd, **kwargs):
+        assert 'ActiveEnterTimestampMonotonic' in cmd
+        return subprocess.CompletedProcess(cmd, 0, '1500000500000\n', '')
+    monkeypatch.setattr(sim_liveness.subprocess, 'run', fake_run)
+    monkeypatch.setattr(sim_liveness.time, 'clock_gettime',
+                        lambda clk: 1500900.5)
+    assert sim_liveness.service_age_s('fake.service') == 900.0
+
+
+def test_service_age_s_fails_open(monkeypatch):
+    monkeypatch.setattr(sim_liveness.subprocess, 'run',
+                        lambda *a, **k: (_ for _ in ()).throw(OSError('no systemd')))
+    assert sim_liveness.service_age_s('fake.service') is None
+    monkeypatch.setattr(sim_liveness.subprocess, 'run',
+                        lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, '', ''))
+    assert sim_liveness.service_age_s('fake.service') is None
+    monkeypatch.setattr(sim_liveness.subprocess, 'run',
+                        lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '0\n', ''))
+    assert sim_liveness.service_age_s('fake.service') is None
+    monkeypatch.setattr(sim_liveness.subprocess, 'run',
+                        lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, 'garbage\n', ''))
+    assert sim_liveness.service_age_s('fake.service') is None
+
+
+def test_boot_grace_skips_restart_for_a_recent_boot(tmp_path, monkeypatch, capsys):
+    path = tmp_path / 'hb.json'
+    path.write_text(json.dumps({'heartbeat': time.time() - 900, 'tick': 7}),
+                    encoding='utf-8')
+    monkeypatch.setattr(sim_liveness, 'service_age_s', lambda svc: 120.0)
+    restarts = []
+    monkeypatch.setattr(sim_liveness.subprocess, 'run',
+                        lambda cmd, **k: restarts.append(cmd)
+                        or subprocess.CompletedProcess(cmd, 0))
+    assert sim_liveness.main(['--heartbeat', str(path), '--restart',
+                              '--pause-file', str(tmp_path / 'absent')]) == 0
+    assert 'boot grace' in capsys.readouterr().out
+    assert restarts == []
+
+
+def test_boot_grace_disabled_restarts(tmp_path, monkeypatch, capsys):
+    path = tmp_path / 'hb.json'
+    path.write_text(json.dumps({'heartbeat': time.time() - 900, 'tick': 7}),
+                    encoding='utf-8')
+    monkeypatch.setattr(sim_liveness, 'service_age_s', lambda svc: 120.0)
+    restarts = []
+    monkeypatch.setattr(sim_liveness.subprocess, 'run',
+                        lambda cmd, **k: restarts.append(cmd)
+                        or subprocess.CompletedProcess(cmd, 0))
+    assert sim_liveness.main(['--heartbeat', str(path), '--restart',
+                              '--boot-grace-s', '0',
+                              '--pause-file', str(tmp_path / 'absent')]) == 0
+    assert 'restarted' in capsys.readouterr().out
+    assert restarts == [['systemctl', 'restart', 'think-tank.service']]
+
+
+def test_boot_grace_expires_into_a_restart(tmp_path, monkeypatch, capsys):
+    path = tmp_path / 'hb.json'
+    path.write_text(json.dumps({'heartbeat': time.time() - 900, 'tick': 7}),
+                    encoding='utf-8')
+    monkeypatch.setattr(sim_liveness, 'service_age_s', lambda svc: 1000.0)
+    restarts = []
+    monkeypatch.setattr(sim_liveness.subprocess, 'run',
+                        lambda cmd, **k: restarts.append(cmd)
+                        or subprocess.CompletedProcess(cmd, 0))
+    assert sim_liveness.main(['--heartbeat', str(path), '--restart',
+                              '--boot-grace-s', '900',
+                              '--pause-file', str(tmp_path / 'absent')]) == 0
+    assert restarts == [['systemctl', 'restart', 'think-tank.service']]
 
 
 def test_prompt_change_report_cli(monkeypatch, capsys):

@@ -20,6 +20,12 @@ from pathlib import Path
 DEFAULT_HEARTBEAT = '/tmp/think-tank-sim-heartbeat.json'
 DEFAULT_PAUSE_FILE = '/tmp/think-tank-sim-watchdog-pause'
 DEFAULT_MAX_AGE_S = 300
+# Boot grace (2026-12-02): a slow boot -- archive load, first saves over a
+# DB link -- can keep the heartbeat past the staleness limit for minutes.
+# Without grace the watchdog restarted the half-booted service every timer
+# fire (the 2026-12-02 morning kill-loop). 15 minutes covers the slowest
+# observed boot (4 min) with margin; 0 disables.
+DEFAULT_BOOT_GRACE_S = 900
 
 
 def heartbeat_is_fresh(path, max_age_s=DEFAULT_MAX_AGE_S, now=None):
@@ -46,6 +52,31 @@ def heartbeat_is_fresh(path, max_age_s=DEFAULT_MAX_AGE_S, now=None):
                   f'phase {data.get("phase", "?")}')
 
 
+def service_age_s(service):
+    """Seconds since the service last entered the active state, or None when
+    systemd cannot say (unit absent, systemctl missing, inactive unit, no
+    permission). None means 'no grace information': the caller falls back to
+    the plain stale check. systemd's ActiveEnterTimestampMonotonic and
+    Python's CLOCK_MONOTONIC share one clock, so the subtraction is exact."""
+    try:
+        out = subprocess.run(
+            ['systemctl', 'show', service,
+             '-p', 'ActiveEnterTimestampMonotonic', '--value'],
+            capture_output=True, text=True, timeout=10)
+        if out.returncode != 0:
+            return None
+        val = (out.stdout or '').strip()
+        if not val or val == '0':
+            return None
+        entered_us = float(val)
+    except Exception:
+        # The grace probe is best-effort: any failure (no systemd, odd
+        # output, a stubbed subprocess) falls back to the plain stale check.
+        return None
+    now_us = time.clock_gettime(time.CLOCK_MONOTONIC) * 1_000_000
+    return max(0.0, (now_us - entered_us) / 1_000_000)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--heartbeat', default=DEFAULT_HEARTBEAT)
@@ -53,6 +84,9 @@ def main(argv=None):
     parser.add_argument('--pause-file', default=DEFAULT_PAUSE_FILE,
                         help='touch this file to suppress restarts for maintenance')
     parser.add_argument('--service', default='think-tank.service')
+    parser.add_argument('--boot-grace-s', type=int, default=DEFAULT_BOOT_GRACE_S,
+                        help='skip the restart when the service started less '
+                             'than this many seconds ago (0 disables)')
     parser.add_argument('--restart', action='store_true',
                         help='restart the service when the tick is stale')
     args = parser.parse_args(argv)
@@ -67,6 +101,13 @@ def main(argv=None):
     print(f'sim watchdog: {detail}', file=sys.stderr)
     if not args.restart:
         return 2
+    if args.boot_grace_s > 0:
+        age = service_age_s(args.service)
+        if age is not None and age < args.boot_grace_s:
+            print(f'sim watchdog: stale tick, but {args.service} booted '
+                  f'{age:.0f}s ago (< {args.boot_grace_s}s boot grace); '
+                  'not restarting')
+            return 0
     try:
         subprocess.run(['systemctl', 'restart', args.service], check=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
