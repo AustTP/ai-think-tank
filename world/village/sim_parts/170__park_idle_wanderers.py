@@ -1063,6 +1063,10 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         # A breakdown story's size estimate rides onto the task so executors and
         # dashboards can see effort (see queue_work / assign_task).
         'sizeEstimate': pick.get('sizeEstimate'),
+        # Orphan-reclaim counter: must reach the assigned task or the
+        # workItemMaxAttempts cap in the reclaim sweep never trips (same
+        # whitelist-gap class as 'distill' above; 2026-12-03).
+        'attempts': int(pick.get('attempts') or 0),
         'reviewOf': pick.get('reviewOf'),
         'reviewAuthorId': pick.get('reviewAuthorId'),
         'issueKey': pick.get('issueKey'),

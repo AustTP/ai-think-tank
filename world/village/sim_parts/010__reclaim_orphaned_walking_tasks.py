@@ -84,6 +84,31 @@ def _reclaim_orphaned_walking_tasks(state):
         # same WORK_ITEM_MAX_ATTEMPTS cap the assignment loop enforces, so a
         # genuinely un-workable task ages out instead of churning the queue.
         attempts = int(task.get('attempts') or 0) + 1
+        # A pattern-suppressed family must not be re-minted from the orphan
+        # path (2026-12-03, [BUG] Felix: 19 copies of one card, each refused
+        # on a reaped parent, re-issued past every mint-site check around two
+        # restarts). The failure-time suppression stops the CURRENT card but
+        # this sweep is a separate re-issue path -- consult the same ledger
+        # here and abandon instead of re-queueing when the family is frozen.
+        # Fail-open on errors: a ledger hiccup leaves reclaim behavior as it
+        # was; the attempts cap below still bounds the churn.
+        try:
+            _suppressed = _card_pattern_suppressed(state, task, int(time.time() * 1000))
+        except Exception:
+            _suppressed = None
+        if _suppressed:
+            try:
+                log_action(None, 'work_item_abandoned',
+                           {'title': task.get('title'),
+                            'room': task.get('room'),
+                            'attempts': attempts,
+                            'reason': 'pattern_suppressed',
+                            'task': task_id}, authorized=True)
+            except Exception:
+                pass
+            del tasks[task_id]
+            reclaimed += 1
+            continue
         if attempts >= team_policy(state, task.get('teamId') or _task_owner_director(state, task), 'workItemMaxAttempts'):
             from serve import log_action
             try:

@@ -650,6 +650,14 @@ def queue_work(state, items):
             # traces to the original and dedup can see the link. Same class of
             # whitelist gap as 'distill'/'checklist'.
             'reissueOf': item.get('reissueOf') or None,
+            # Orphan-reclaim attempt counter: the reclaim sweep increments
+            # attempts on the OLD task and relies on reading it back off the
+            # re-issued task to trip workItemMaxAttempts. Both whitelists here
+            # and in _assign_due_item/assign_task silently dropped the field,
+            # so every re-issue reset the counter to 0 and a deterministically
+            # unworkable card (the [BUG] Felix terminal-gap family) re-minted
+            # forever (2026-12-03).
+            'attempts': int(item.get('attempts') or 0),
             # Credits-pause park counter (160__stale_work_step's escalating
             # backoff): survives the round trip so the backoff escalates
             # across reissue cycles instead of resetting each park.

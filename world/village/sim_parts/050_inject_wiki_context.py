@@ -444,6 +444,9 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         'dependsOn': _prune_task_dep_cycles(state, task_id, (extra or {}).get('dependsOn')) or None,
         'budgetMs': (extra or {}).get('budgetMs'),
         'sizeEstimate': (extra or {}).get('sizeEstimate'),
+        # Orphan-reclaim counter: the reclaim sweep reads this back off the
+        # re-issued task to bound re-mints (whitelist gap, 2026-12-03).
+        'attempts': int((extra or {}).get('attempts') or 0),
         'reviewOf': (extra or {}).get('reviewOf'),
         'reviewAuthorId': (extra or {}).get('reviewAuthorId'),
         'issueKey': (extra or {}).get('issueKey'),
