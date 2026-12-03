@@ -393,6 +393,18 @@ REPAIR_LOOP_MIN_FAILURES = 2
 # inside 24h freezes the pattern; a new issue with a new key is unaffected.
 CARD_PATTERN_WINDOW_MS = 24 * 60 * 60 * 1000
 CARD_PATTERN_FAILURE_LIMIT = 3
+# Storm tier: a family can ALSO fail on pure infrastructure churn -- the
+# content pipeline auto-closes its cards 'done' (so the orphan sweep stops
+# re-issuing them), which the old failed/blocked/abandoned scan never saw,
+# and the auto-close notes read as transient, which the strict count skips.
+# Live 2026-12-02: 61 [BUG] re-mints auto-closed 'request failed: timed out'
+# in 7h while no suppression tier could see any of them. Ten churned runs
+# for one title-root family inside 6h is a storm regardless of cause; the
+# pause lifts when the churn ages out of the window, so a provider outage
+# does not freeze the family for a full day (the strict tier's 24h scan
+# stays reserved for genuine contract defects).
+CARD_PATTERN_STORM_WINDOW_MS = 6 * 60 * 60 * 1000
+CARD_PATTERN_STORM_FAILURE_LIMIT = 10
 
 
 def _card_pattern_keys(task):
@@ -438,7 +450,8 @@ def _failure_is_transient(task):
     provider timed out -- suppression then blocked the whole program for
     24h on infrastructure noise. Genuine contract failures (missing
     deliverable, refused completion) still count, as toby's card showed."""
-    note = str(task.get('failNote') or '') + ' ' + str(task.get('blockedReason') or '')
+    note = str(task.get('failNote') or '') + ' ' + str(task.get('blockedReason') or '') \
+        + ' ' + str(task.get('note') or '')
     lower = note.lower()
     return any(marker in lower for marker in (
         'model connection failed', 'connection reset', 'connection refused',
@@ -447,23 +460,31 @@ def _failure_is_transient(task):
         'request failed:', 'returned nothing usable'))
 
 
-def _card_pattern_failures(state, keys, now_ms):
+def _card_pattern_failures(state, keys, now_ms, window_ms=None):
     if not keys:
         return []
     if isinstance(keys, str):
         keys = [keys]
     keyset = set(keys)
+    window = int(window_ms or CARD_PATTERN_WINDOW_MS)
     recent = {}
     for t in (state.get('tasks') or {}).values():
-        if t.get('status') not in ('failed', 'blocked', 'abandoned'):
+        # A card auto-closed by the content pipeline is marked 'done' (so the
+        # orphan sweep stops re-issuing it) plus _pipelineFailedAt -- it is a
+        # pipeline rejection, NOT a completion, and it must count here
+        # (2026-12-02: 61 timed-out [BUG] re-mints hid from this scan behind
+        # status 'done' and the family minted forever).
+        if t.get('status') not in ('failed', 'blocked', 'abandoned') \
+                and not t.get('_pipelineFailedAt'):
             continue
         if not keyset.intersection(_card_pattern_keys(t)):
             continue
-        if _failure_is_transient(t):
+        ts = t.get('failedAt') or t.get('blockedAt') or t.get('_pipelineFailedAt') \
+            or t.get('createdAt') or 0
+        if now_ms - int(ts) > window:
             continue
-        ts = t.get('failedAt') or t.get('blockedAt') or t.get('createdAt') or 0
-        if now_ms - int(ts) <= CARD_PATTERN_WINDOW_MS:
-            recent[t.get('id')] = int(ts)
+        recent[t.get('id')] = {'ts': int(ts),
+                               'transient': _failure_is_transient(t)}
     # Same ledger union: archived failures must keep counting (2026-11-05).
     # An entry carries its FULL key list ('keys') when new; legacy entries
     # have only the primary 'key' (2026-12-01: the DEV-205 escape also lived
@@ -475,62 +496,100 @@ def _card_pattern_failures(state, keys, now_ms):
         if not keyset.intersection(k for k in e_keys if k):
             continue
         ts = int(e.get('ts') or 0)
-        if now_ms - ts <= CARD_PATTERN_WINDOW_MS:
-            recent[e.get('taskId') or f"log:{ts}"] = ts
-    return [{'id': k, 'ts': v} for k, v in recent.items()]
+        if now_ms - ts <= window:
+            recent[e.get('taskId') or f"log:{ts}"] = {'ts': ts,
+                                                     'transient': False}
+    return [{'id': k, 'ts': v['ts'], 'transient': v['transient']}
+            for k, v in recent.items()]
 
 
 def _card_pattern_suppressed(state, task, now_ms):
     keys = _card_pattern_keys(task)
     if not keys:
         return None
-    failures = _card_pattern_failures(state, keys, now_ms)
-    if len(failures) < CARD_PATTERN_FAILURE_LIMIT:
-        return None
-    # `key` stays the primary key (issue when present) so notified-stamp and
-    # logging keep their stable identity; the COUNT is the union.
-    return {'key': keys[0] if keys[0].startswith('issue:') else keys[-1],
-            'keys': keys, 'failures': len(failures),
-            'taskIds': [(t.get('id') if isinstance(t, dict) else t.get('id'))
-                        for t in failures][:8]}
+    primary = keys[0] if keys[0].startswith('issue:') else keys[-1]
+    # Strict tier (unchanged): three NON-transient failures in 24h freeze the
+    # pattern -- a repeated contract defect, not infrastructure noise.
+    strict = [f for f in _card_pattern_failures(state, keys, now_ms)
+              if not f.get('transient')]
+    if len(strict) >= CARD_PATTERN_FAILURE_LIMIT:
+        return {'key': primary, 'keys': keys, 'failures': len(strict),
+                'storm': False,
+                'taskIds': [f.get('id') for f in strict][:8]}
+    # Storm tier: enough churned runs (transient or not) for one title-root
+    # family inside the storm window means the lane cannot run right now;
+    # pause minting until the churn ages out.
+    storm = _card_pattern_failures(state, keys, now_ms,
+                                   window_ms=CARD_PATTERN_STORM_WINDOW_MS)
+    if len(storm) >= CARD_PATTERN_STORM_FAILURE_LIMIT:
+        return {'key': primary, 'keys': keys, 'failures': len(storm),
+                'storm': True,
+                'taskIds': [f.get('id') for f in storm][:8]}
+    return None
 
 
 def _stop_card_pattern(state, task, info, author):
     now_ms = int(time.time() * 1000)
+    storm = bool(info.get('storm'))
     task['status'] = 'blocked'
     task['blockedReason'] = 'pattern_suppressed'
     task['blockedAt'] = now_ms
-    task['failNote'] = (f"Pattern suppressed after {info['failures']} failures in "
-                        f"24h ({info['key']}). Fix the card contract before minting "
-                        "another one.")[:300]
-    task['nextAction'] = ('Do not mint another card for this issue/pattern. '
-                          'Compare the lane output with the completion contract.')
+    if storm:
+        # The note must read as transient ('timed out') so the suppressed
+        # card itself keeps counting toward the STORM tier only and never
+        # converts a provider outage into the strict 24h freeze.
+        task['failNote'] = (f"Pattern paused after {info['failures']} churned "
+                            f"runs in 6h ({info['key']}): model providers timed "
+                            "out -- infrastructure churn, not a contract "
+                            "defect. Minting resumes when the churn ages out.")[:300]
+        task['nextAction'] = ('Do not mint a replacement while the providers '
+                              'are timing out; the pattern re-opens within 6h '
+                              'of the last churn.')
+    else:
+        task['failNote'] = (f"Pattern suppressed after {info['failures']} failures in "
+                            f"24h ({info['key']}). Fix the card contract before minting "
+                            "another one.")[:300]
+        task['nextAction'] = ('Do not mint another card for this issue/pattern. '
+                              'Compare the lane output with the completion contract.')
     notified = state.setdefault('_patternSuppressedNotified', {})
     if now_ms - float(notified.get(info['key']) or 0) > CARD_PATTERN_WINDOW_MS:
         notified[info['key']] = now_ms
         director = _repair_loop_director(state, task)
         agent = (state.get('agents') or {}).get(director) if director else None
         if isinstance(agent, dict):
+            if storm:
+                text = (f'Paused minting cards for {info["key"]} for up to 6h: '
+                        f'{info["failures"]} churned runs '
+                        f'({", ".join(info["taskIds"])}). The model providers '
+                        'are timing out; the lane re-opens when they recover.')
+            else:
+                text = (f'Stopped minting cards for {info["key"]} after '
+                        f'{info["failures"]} failures in 24h '
+                        f'({", ".join(info["taskIds"])}). The card contract is '
+                        'wrong; fix it before another card is filed.')
             _append_mailbox(agent, {
                 'kind': 'card_pattern_suppressed', 'ts': now_ms, 'read': False,
                 'taskId': task.get('id'), 'title': task.get('title'),
-                'text': (f'Stopped minting cards for {info["key"]} after '
-                         f'{info["failures"]} failures in 24h '
-                         f'({", ".join(info["taskIds"])}). The card contract is '
-                         'wrong; fix it before another card is filed.')})
+                'text': text})
         _log_governance(state, author, 'card_pattern_suppressed',
                         {'taskId': task.get('id'), 'pattern': info['key'],
-                         'failures': info['failures'], 'taskIds': info['taskIds']})
+                         'failures': info['failures'], 'storm': storm,
+                         'taskIds': info['taskIds']})
         # Digest-only (operator direction 2026-11-09): a suppression is the
         # loop stopper WORKING, not a live failure. The daily 30-min digest
         # picks it up from the log row; an immediate ping only added noise.
         try:
             from serve import log_action
             log_action('system', 'telegram_digest_only', {
-                'preview': '[AI Think Tank] Card pattern suppressed\n\n'
-                           f'Stopped minting cards for {info["key"]} after '
-                           f'{info["failures"]} failures in 24h. '
-                           f'Task: {task.get("title") or task.get("id")}'},
+                'preview': '[AI Think Tank] Card pattern '
+                           + ('paused (storm)' if storm else 'suppressed')
+                           + '\n\n'
+                           + ('Paused' if storm else 'Stopped')
+                           + f' minting cards for {info["key"]} after '
+                           f'{info["failures"]} '
+                           + ('churned runs in 6h.' if storm
+                              else 'failures in 24h. ')
+                           + f'Task: {task.get("title") or task.get("id")}'},
                 authorized=True)
         except Exception:
             pass

@@ -140,6 +140,72 @@ def test_failure_ledger_cannot_be_split_across_namespaces():
     assert info2 is not None and info2['failures'] == 3
 
 
+def _pipeline_failed(tid, now, title, note='blocked: request failed: timed out '
+                                          'Existing workspace preserved.'):
+    # The content pipeline auto-close marks its card 'done' plus
+    # _pipelineFailedAt so the orphan sweep stops re-issuing it -- a
+    # pipeline rejection, never a completion.
+    return {'id': tid, 'status': 'done', '_pipelineFailedAt': now,
+            'title': title, 'note': note}
+
+
+def test_pipeline_failed_storm_suppresses_the_family():
+    # Live 2026-12-02: 61 [BUG] re-mints auto-closed 'request failed: timed
+    # out' in 7h. The old scan saw none of them (status 'done' + transient
+    # note), so the family minted forever. Ten churned runs for one
+    # title-root family inside the storm window must pause minting.
+    now = int(time.time() * 1000)
+    title = ('[BUG] Felix ([DELEGATE] Diagnose blocked audit spike report '
+             'contract): # Blocked audit spike: task-37412 report contract')
+    state = {'tasks': {
+        f'task-{i}': _pipeline_failed(f'task-{i}', now - i * 60_000, title)
+        for i in range(10)
+    }}
+    info = sim._card_pattern_suppressed(state, {'title': title}, now)
+    assert info is not None, 'the storm tier must see pipeline-failed churn'
+    assert info['storm'] is True
+    assert info['failures'] == 10
+
+
+def test_nine_churned_runs_do_not_storm_suppress():
+    now = int(time.time() * 1000)
+    title = '[BUG] dune ([DELEGATE] Weatherstation evidence gaps): # tail'
+    state = {'tasks': {
+        f'task-{i}': _pipeline_failed(f'task-{i}', now - i * 60_000, title)
+        for i in range(9)
+    }}
+    assert sim._card_pattern_suppressed(state, {'title': title}, now) is None
+
+
+def test_storm_churn_ages_out_of_the_window():
+    now = int(time.time() * 1000)
+    title = '[BUG] Gregory ([DELEGATE] Route repeated empty fix closures): # t'
+    state = {'tasks': {
+        # ten churned runs, but all older than the 6h storm window
+        f'task-{i}': _pipeline_failed(
+            f'task-{i}', now - 7 * 60 * 60_000 - i * 60_000, title)
+        for i in range(10)
+    }}
+    assert sim._card_pattern_suppressed(state, {'title': title}, now) is None
+
+
+def test_storm_suppressed_card_stays_transient():
+    # The pause note must not convert a provider outage into the strict 24h
+    # freeze: a storm-suppressed card carries a 'timed out' note and counts
+    # toward the storm tier only.
+    now = int(time.time() * 1000)
+    state = {'tasks': {
+        'task-1': _pipeline_failed('task-1', now, 'storm family title'),
+    }, 'agents': {'ada': {}}}
+    info = {'key': 'title:storm family title', 'failures': 10, 'storm': True,
+            'taskIds': ['task-1']}
+    sim._stop_card_pattern(state, state['tasks']['task-1'], info, 'ada')
+    card = state['tasks']['task-1']
+    assert sim._failure_is_transient(card), \
+        'the storm pause note must read as transient'
+    assert 'churned' in card['failNote']
+
+
 def test_distinct_roots_do_not_cross_count():
     # The union must not over-block unrelated patterns: a card whose title
     # root differs counts separately.
