@@ -1379,13 +1379,21 @@ def _escalate_coaching_loop(state, agent_id, room, grade, now_ms, title):
     _maxr = team_policy(state, _tref, 'coachingMaxRounds')
     routed = False
     if filer:
+        # Mechanically-minted hint (2026-12-03, the task-37479 class): a
+        # coaching-loop escalation's honest output is the scrum master's
+        # RECORDED DECISION (help, re-plan, or reassign), never a code
+        # deliverable. The 2026-12-02 groom remap only rescues requests whose
+        # reason text carries a read-only word; the escalation reason may not
+        # name one. Stamp spike/report at the mint so the card lands in the
+        # report lane every time.
         routed = bool(file_work_request(
             state, filer,
             (f'Help: {agent_id} keeps closing below the delivery floor')[:120],
             room,
             reason=(f'{agent_id} has closed below the {_floor:.0f} floor '
                     f'{_maxr}+ times (latest: {title}, {grade}/10). Coaching is '
-                    f'not working; the scrum master decides whether to help, re-plan, or reassign.')))
+                    f'not working; the scrum master decides whether to help, re-plan, or reassign.'),
+            task_type='spike', deliverable='report'))
     _log_governance(state, 'admin', 'coaching_loop_escalated',
                     {'agent': agent_id, 'title': (title or '')[:120], 'room': room,
                      'grade': grade, 'routed': routed})

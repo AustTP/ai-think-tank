@@ -128,6 +128,28 @@ class AdminCloseStaleCards(unittest.TestCase):
         self.assertEqual([q['id'] for q in self.st['workQueue']], ['q2'])
         self.assertEqual(self.st['workQueue'][0]['title'], 'Real pending work')
 
+    def test_instruction_quoting_bystander_is_never_closed(self):
+        # Live 2026-12-03: a family close for "norman keeps closing below the
+        # delivery floor" killed 8 bystanders that only QUOTE the team lesson
+        # in their instruction text (a standing governance review, other
+        # families). The endpoint's documented contract is TITLE patterns;
+        # a quote in the instructions must never be a close signal.
+        self.st['tasks']['b1'] = {
+            'id': 'b1',
+            'title': "[GOVERN] Standing backlog review: The Writers' Room",
+            'status': 'working',
+            'instructions': ('Team lesson from past rejected code work: '
+                             'norman keeps closing below the delivery '
+                             'floor -- do not re-file reviews.'),
+        }
+        r = client().post('/api/admin/close-stale-cards', headers=AUTH,
+                          json={'patterns': ['norman keeps closing below '
+                                             'the delivery floor'],
+                                'reason': 'family close'})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()['closedTasks'], 0)
+        self.assertEqual(self.st['tasks']['b1']['status'], 'working')
+
     def test_each_close_is_logged(self):
         logged = []
         with unittest.mock.patch.object(serve, 'log_action',

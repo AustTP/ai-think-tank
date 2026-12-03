@@ -206,6 +206,41 @@ def test_storm_suppressed_card_stays_transient():
     assert 'churned' in card['failNote']
 
 
+def test_storm_stop_full_path(monkeypatch):
+    # The storm tier has never fired in production (strict fires first on
+    # non-transient failures), so its full stop path must be pinned by test:
+    # pause failNote + do-not-mint nextAction on the card, digest-only alert
+    # saying "Paused minting ... churned runs in 6h", no direct Telegram ping.
+    import serve
+    calls = []
+    logs = []
+    monkeypatch.setattr(serve, 'send_player_telegram_sync',
+                        lambda subject, body: calls.append((subject, body)) or True)
+    monkeypatch.setattr(sim, '_log_governance', lambda *a, **k: logs.append(('gov',) + a))
+    monkeypatch.setattr(sim, '_append_mailbox', lambda *a, **k: None)
+    monkeypatch.setattr(serve, 'log_action',
+                        lambda *a, **k: logs.append(('log',) + a))
+    now = int(time.time() * 1000)
+    card = _pipeline_failed('task-1', now, 'storm family title')
+    state = {'tasks': {'task-1': card}, 'agents': {'ada': {}}}
+    info = {'key': 'title:storm family title', 'failures': 10, 'storm': True,
+            'taskIds': ['task-1']}
+    sim._stop_card_pattern(state, card, info, 'ada')
+    assert card['status'] == 'blocked'
+    assert card['blockedReason'] == 'pattern_suppressed'
+    assert 'Pattern paused after 10 churned runs in 6h' in card['failNote']
+    assert 'Do not mint a replacement' in card['nextAction']
+    assert calls == [], 'storm suppression must not ping Telegram directly'
+    rows = [c for c in logs if c[0] == 'log' and c[2] == 'telegram_digest_only']
+    assert len(rows) == 1
+    assert 'Paused minting cards' in str(rows[0][3])
+    assert 'churned runs in 6h' in str(rows[0][3])
+    gov = [c for c in logs if c[0] == 'gov'
+           and c[3] == 'card_pattern_suppressed']
+    assert len(gov) == 1
+    assert gov[0][4].get('storm') is True, 'the governance row must mark storm'
+
+
 def test_distinct_roots_do_not_cross_count():
     # The union must not over-block unrelated patterns: a card whose title
     # root differs counts separately.

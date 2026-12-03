@@ -80,8 +80,15 @@ async def admin_close_stale_cards(request: Request):
     for task_id, task in list((state.get('tasks') or {}).items()):
         if not isinstance(task, dict) or task.get('status') in terminal:
             continue
-        matched = _matches(task.get('title')) or _matches(
-            task.get('instructions'))
+        # Title only (live 2026-12-03): instruction matching killed bystanders
+        # -- a family close for "norman keeps closing below the delivery
+        # floor" also hit 8 unrelated cards that merely QUOTE the team lesson
+        # the pattern names in their instruction text (a standing review, the
+        # dune family, the dependencies family). Every card in a re-card
+        # family carries the root in its TITLE (the "Fix:" prefix machine),
+        # so title matching reaches the whole family; instruction quoting
+        # must never be a close signal.
+        matched = _matches(task.get('title'))
         if not matched:
             continue
         # A card that already produced a real artifact is evidence of work
@@ -106,8 +113,7 @@ async def admin_close_stale_cards(request: Request):
     kept_queue = []
     for item in state.get('workQueue') or []:
         if isinstance(item, dict):
-            matched = _matches(item.get('title')) or _matches(
-                item.get('instructions'))
+            matched = _matches(item.get('title'))
             if matched and not (item.get('libraryPath')
                                 or item.get('codePublished')):
                 item['status'] = 'cancelled'

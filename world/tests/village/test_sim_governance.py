@@ -117,6 +117,27 @@ class GovernanceEscalationGap(SimIsolation):
                                         1_000_000, 'low')
         self.assertEqual(len(state.get('backlogRequests') or []), 1)
         self.assertEqual(state['backlogRequests'][0]['filedBy'], 'd1')
+        # Mechanically-minted hint (2026-12-03, the task-37479 class): the
+        # escalation's honest output is the scrum master's recorded decision,
+        # so the request must arrive pre-typed as a spike/report card instead
+        # of depending on the groom's word matching to escape the code lane.
+        self.assertEqual(state['backlogRequests'][0]['taskType'], 'spike')
+        self.assertEqual(state['backlogRequests'][0]['deliverable'], 'report')
+
+    def test_file_work_request_hint_is_optional(self):
+        # The hint is opt-in: callers that name neither field keep the free
+        # grooming judgment, exactly like before the parameter existed.
+        state = {'backlogRequests': []}
+        req = sim.file_work_request(state, 'ada', 'Follow up on the docs',
+                                    'pressoffice')
+        self.assertIsNotNone(req)
+        self.assertNotIn('taskType', req)
+        self.assertNotIn('deliverable', req)
+        req2 = sim.file_work_request(
+            state, 'ada', 'Another ask', 'pressoffice',
+            task_type='research', deliverable='note')
+        self.assertEqual(req2['taskType'], 'research')
+        self.assertEqual(req2['deliverable'], 'note')
 
     # --- _runbook_task -------------------------------------------------------
     def test_runbook_task_missing_product(self):

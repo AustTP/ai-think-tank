@@ -28,12 +28,20 @@ def _pending_work_requests(state):
     return [r for r in (state.get('backlogRequests') or []) if r.get('status') == 'pending']
 
 
-def file_work_request(state, agent_id, title, room, reason=None):
+def file_work_request(state, agent_id, title, room, reason=None,
+                      task_type=None, deliverable=None):
     """An on-duty agent communicates "this work still needs doing" to the scrum
     master by filing a work-request. Pure intake -- never decides, never queues
     a story by itself; a ceremony grooms it. Dedups a near-identical pending
     request so churn can't spam the backlog. Returns the new request dict, or
-    None if a matching pending one already exists / the request is malformed."""
+    None if a matching pending one already exists / the request is malformed.
+
+    `task_type`/`deliverable` are the MINTING site's mechanical hint about the
+    work class (2026-12-03, the task-37479 class): a mechanically-minted
+    request whose honest output is a recorded decision, not code, must not
+    depend on the groom's word-matching to escape the coding lane. The groom
+    honors both fields (120's card_type/deliverable reads them directly); a
+    mint that names neither keeps the free grooming judgment."""
     room = (room or '').strip()
     title = (title or '').strip()
     if not room or not title or room not in VALUED_QUEUE_ROOMS:
@@ -48,6 +56,10 @@ def file_work_request(state, agent_id, title, room, reason=None):
         'reason': (reason or 'Pending follow-up in a thinning room').strip(),
         'filedAt': int(time.time() * 1000), 'status': 'pending',
     }
+    if task_type:
+        req['taskType'] = str(task_type).strip()
+    if deliverable:
+        req['deliverable'] = str(deliverable).strip()
     state.setdefault('backlogRequests', []).append(req)
     return req
 
