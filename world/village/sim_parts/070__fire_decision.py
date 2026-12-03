@@ -372,13 +372,13 @@ def _open_fix_exists(state, title):
     for q in state.get('workQueue') or []:
         if _fix_title_root(q.get('title')) != root:
             continue
-        if q.get('status') in ('completed', 'failed', 'cancelled'):
+        if q.get('status') in ('completed', 'failed', 'cancelled', 'done'):
             continue
         return True
     for t in (state.get('tasks') or {}).values():
         if _fix_title_root(t.get('title')) != root:
             continue
-        if t.get('status') in ('completed', 'failed', 'cancelled'):
+        if t.get('status') in ('completed', 'failed', 'cancelled', 'done'):
             continue
         return True
     return False

@@ -64,6 +64,12 @@ def test_fix_titles_and_open_fix():
         {'title': 'Other', 'status': 'queued'}]}, 'Fix') is False
     assert sim._open_fix_exists({'workQueue': [
         {'title': 'Fix', 'status': 'completed'}]}, 'Fix') is False
+    assert sim._open_fix_exists({'workQueue': [
+        {'title': 'Fix', 'status': 'done'}]}, 'Fix') is False
+    assert sim._open_fix_exists({'tasks': {
+        't': {'title': 'Fix', 'status': 'done'}}}, 'Fix') is False
+    assert sim._open_fix_exists({'tasks': {
+        't': {'title': 'Fix', 'status': 'working'}}}, 'Fix') is True
     assert sim._open_fix_exists({'tasks': {'t': {'title': 'Other'}}},
                                 'Fix') is False
 
