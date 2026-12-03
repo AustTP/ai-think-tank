@@ -244,6 +244,63 @@ class SuspectGradesStayOutOfAverages(unittest.TestCase):
         self.assertEqual(sim._room_trailing_grade(s, 'pressoffice'), 7.0)
 
 
+class EmptyResearchPatrol(unittest.TestCase):
+    """A scheduled-research run that checked its sources and honestly found
+    nothing new has NO committed deliverable (same auxiliary doctrine as
+    spikes/meetings). Same task class, same judge, graded 2.0 / 6.0 / 4.0
+    across three deploys at <=0.25 confidence -- every sub-floor grade then
+    coached the observatory agents on cadence (2026-12-03). The skip is
+    keyed on the executor's code-generated note plus a positive page count,
+    so a run whose crawl visited nothing still grades."""
+
+    _EMPTY_NOTE = ('Ran scheduled research for "X" -- nothing new since '
+                   'last time (checked 50 page(s) across 3 passes).')
+
+    def _grade(self, **task_over):
+        s = _state()
+        with unittest.mock.patch.object(sim, '_grading_decider',
+                                        return_value=4.0):
+            sim._grade_completed_task(s, 'w1', _task(
+                taskType='code', room='observatory',
+                research={'topicId': 'topic-16'},
+                **task_over), int(time.time() * 1000))
+            sim._grade_pending_sync(s)
+        return s
+
+    def test_honest_patrol_is_never_graded_or_coached(self):
+        s = self._grade(note=self._EMPTY_NOTE,
+                        passLog=[{'key': 'announcements', 'pages_checked': 50,
+                                  'candidates_found': 0}])
+        self.assertEqual(s.get('completedDeliverables') or [], [])
+        self.assertNotIn('w1', s.get('growthPlans') or {})
+
+    def test_crawl_that_checked_nothing_still_grades(self):
+        s = self._grade(note=self._EMPTY_NOTE.replace('50 page', '0 page'),
+                        passLog=[{'key': 'announcements', 'pages_checked': 0,
+                                  'candidates_found': 0}])
+        self.assertEqual(len(s.get('completedDeliverables') or []), 1)
+
+    def test_legacy_patrol_note_without_pass_log_skips(self):
+        s = self._grade(note=self._EMPTY_NOTE)
+        self.assertEqual(s.get('completedDeliverables') or [], [])
+
+    def test_zero_page_legacy_note_grades(self):
+        s = self._grade(note=self._EMPTY_NOTE.replace('50 page', '0 page'))
+        self.assertEqual(len(s.get('completedDeliverables') or []), 1)
+
+    def test_a_run_that_found_content_grades_normally(self):
+        s = self._grade(note='Ran scheduled research for "X" -- collected '
+                             '2 new page(s) and wrote an updated skill file.',
+                        passLog=[{'key': 'announcements', 'pages_checked': 50,
+                                  'candidates_found': 2}])
+        self.assertEqual(len(s.get('completedDeliverables') or []), 1)
+
+    def test_non_research_low_note_still_grades(self):
+        s = self._grade(note='nothing new since last time I looked at the '
+                             'budget sheet, decided to stop early.')
+        self.assertEqual(len(s.get('completedDeliverables') or []), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
 
@@ -313,15 +370,16 @@ class GradePromptEvidence(unittest.TestCase):
         self.assertNotIn('no deliverable content', captured.get('prompt', ''))
 
     def test_recurring_research_prompt_carries_rubric_note(self):
-        # The 2026-12-03 observatory cascade: an honest empty scheduled-
-        # research run was graded 0-2 against the findings-demanding work
-        # order, and the non-suspect grades coached the agents every cadence.
-        # The judge must know "nothing new" is a valid outcome for a
-        # recurring crawl.
+        # The 2026-12-03 observatory cascade: a scheduled-research run was
+        # graded 0-2 against the findings-demanding work order, and the
+        # non-suspect grades coached the agents every cadence. An honest
+        # empty patrol is now SKIPPED entirely (EmptyResearchPatrol); the
+        # rubric note still matters for a run that found content and wrote
+        # the skill file -- the judge must weigh the recurring-crawl context.
         prompt = self._captured_prompt({
             'research': {'topicId': 'topic-9', 'since': 0},
-            'note': 'Ran scheduled research for "X" -- nothing new since '
-                    'last time (checked 1 page(s) across 3 passes).'})
+            'note': 'Ran scheduled research for "X" -- collected 2 new '
+                    'page(s) and wrote an updated skill file (pending review).'})
         self.assertIn('Rubric note', prompt)
         self.assertIn('valid successful outcome', prompt)
         self.assertIn('honestly reported', prompt)

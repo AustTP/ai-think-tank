@@ -1177,6 +1177,25 @@ def _merge_completed_grades(state, now_ms=None):
     return merged
 
 
+def _research_run_empty(task):
+    """True for a scheduled-research run whose executor note is the code-
+    generated "nothing new" wording and whose crawl actually checked pages:
+    an honest no-change patrol produced no committed deliverable to judge.
+    The note text is written by _run_research_content, not by a model, so
+    the pattern cannot be faked through a deliverable. A run that checked
+    ZERO pages is not a patrol -- the crawl failed entirely, and that low
+    grade is a legitimate signal."""
+    note = str((task or {}).get('note') or '')
+    if 'nothing new since last time' not in note:
+        return False
+    passes = task.get('passLog') or []
+    if passes:
+        return sum(int(p.get('pages_checked') or 0) for p in passes
+                   if isinstance(p, dict)) > 0
+    m = re.search(r'checked (\d+) page\(s\)', note)
+    return bool(m and int(m.group(1)) > 0)
+
+
 def _grade_completed_task(state, agent_id, task, now_ms):
     """Record a landed deliverable and QUEUE its Jev judgment. Never blocks
     completion, and (2026-11-01 scale fix) never blocks the tick: the entry
@@ -1199,6 +1218,15 @@ def _grade_completed_task(state, agent_id, task, now_ms):
         # reviews, avatars, and supervisor sweeps were being graded against the
         # code/report roadmap, recording real 0.0 scores and coaching
         # escalations for work that never had a deliverable to grade.
+        return
+    if task.get('research') and _research_run_empty(task):
+        # An honest no-change scheduled-research patrol has no committed
+        # deliverable either (same auxiliary doctrine). The judge could not
+        # grade this class reliably even with clean evidence -- same task,
+        # same judge, 2.0 / 6.0 / 4.0 across three deploys at <=0.25
+        # confidence -- and every sub-floor grade coached the observatory
+        # agents on cadence. The run's process stays visible in its note and
+        # pass log; a run that checked nothing still grades.
         return
     room = task.get('room')
     if not room or room not in VALUED_QUEUE_ROOMS:
