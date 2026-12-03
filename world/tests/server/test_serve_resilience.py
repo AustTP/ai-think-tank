@@ -669,8 +669,13 @@ class PeerReviewPassTest(unittest.TestCase):
 
             def execute(_sql, params):
                 cur = mock.Mock()
-                n = 5 if params[0] == 'w2' else 0
-                cur.fetchall.return_value = [('task_completed', None, 1)] * n
+                # One batched query: params are (cutoff, *worker_ids), and
+                # rows now project (agent_id, action, ts) instead of the
+                # old per-worker (action, details, ts).
+                cutoff, *ids = params
+                aid = 'w2' if 'w2' in ids else 'w1'
+                n = 5 if aid == 'w2' else 0
+                cur.fetchall.return_value = [(aid, 'task_completed', 1)] * n
                 return cur
             cm.__enter__.return_value.execute.side_effect = execute
             return cm

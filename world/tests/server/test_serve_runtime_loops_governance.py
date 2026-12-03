@@ -370,4 +370,42 @@ class PeerReviewPass(unittest.TestCase):
                  'agents': {'a': {}}, 'reports': []}
         self.assertEqual(serve._peer_review_pass(state, time.time()), 0)
 
+    def test_one_batched_query_for_all_workers(self):
+        # 2026-12-02: the phase used one DB connection + SELECT per worker
+        # inside the tick (30+ round trips on a 60ms link). One query with
+        # all worker ids must replace the serial fan-out.
+        state = {
+            'agentRoster': [
+                {'id': 'a', 'name': 'A', 'role': 'W', 'director': 'd'},
+                {'id': 'b', 'name': 'B', 'role': 'W', 'director': 'd'},
+                {'id': 'c', 'name': 'C', 'role': 'W', 'director': 'd'},
+            ],
+            'agents': {'a': {}, 'b': {}, 'c': {}, 'd': {}},
+            'reports': [],
+        }
+        executed = []
+
+        class Recorder:
+            def __enter__(self):
+                class Conn:
+                    def execute(self, sql, params=None):
+                        executed.append((sql, params))
+
+                        class Result:
+                            def fetchall(inner):
+                                return []
+                        return Result()
+                return Conn()
+
+            def __exit__(self, *args):
+                return False
+
+        with unittest.mock.patch.object(serve, '_db', side_effect=Recorder):
+            self.assertEqual(serve._peer_review_pass(state, time.time()), 0)
+        self.assertEqual(len(executed), 1, executed)
+        sql, params = executed[0]
+        self.assertIn('agent_id IN', sql)
+        for aid in ('a', 'b', 'c'):
+            self.assertIn(aid, params)
+
 

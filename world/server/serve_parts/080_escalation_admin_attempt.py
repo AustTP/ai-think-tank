@@ -758,22 +758,44 @@ def _peer_review_pass(state, now):
     fresh_cutoff_ms = (now - PEER_REVIEW_SIGNAL_STALE_S) * 1000
     existing_signals = {s.get('aboutId') for s in state.get('helpSignals', [])
                         if s.get('ts', 0) >= fresh_cutoff_ms}
-    candidates = []
+    # One query for ALL workers, not one connection/query per worker. The
+    # old loop paid a full _db() checkout + SAVEPOINT + SELECT + RELEASE for
+    # every non-director worker (30+ round trips on a 60ms link, against a
+    # 7k-row/hour action_log) INSIDE the tick, which is why the peer_review
+    # phase looked wedged while it was only doing serial I/O (2026-12-02).
+    # `details` was never read; projecting agent_id/action/ts keeps the
+    # result small. Grouping in arrival order preserves the old per-worker
+    # rows[0] = most recent action timestamp.
+    worker_ids = []
     for d in roster:
         aid = d.get('id')
         if not aid:
             continue
-        # Only workers -- skip admin and directors (peers watch workers,
-        # exactly like the firing review does).
         if d.get('isAdmin') or d.get('isDirector') or _direct_reports(state, aid):
             continue
         if aid not in live:
             continue
-        with _db() as conn:
-            rows = conn.execute(
-                'SELECT action, details, ts FROM action_log WHERE agent_id = ? AND ts >= ? ORDER BY ts DESC',
-                (aid, cutoff),
-            ).fetchall()
+        worker_ids.append(aid)
+    if not worker_ids:
+        return 0
+    by_agent = {aid: [] for aid in worker_ids}
+    placeholders = ','.join('?' for _ in worker_ids)
+    with _db() as conn:
+        all_rows = conn.execute(
+            f'SELECT agent_id, action, ts FROM action_log '
+            f'WHERE ts >= ? AND agent_id IN ({placeholders}) ORDER BY ts DESC',
+            (cutoff, *worker_ids),
+        ).fetchall()
+    for agent_id, action, ts in all_rows:
+        bucket = by_agent.get(agent_id)
+        if bucket is not None:
+            bucket.append((action, None, ts))
+    candidates = []
+    for d in roster:
+        aid = d.get('id')
+        if aid not in by_agent:
+            continue
+        rows = by_agent[aid]
         total = len(rows)
         real = 0
         for action, _details, _ts in rows:

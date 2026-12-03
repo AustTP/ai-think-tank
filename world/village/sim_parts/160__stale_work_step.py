@@ -1302,6 +1302,14 @@ def _task_cycle(state, now=None, grid=None, doors=None, task_id_holder=None):
     if task_id_holder is None:
         task_id_holder = _TASK_ID_HOLDER
 
+    # Progress breadcrumbs inside the long phase: the watchdog and the
+    # operator used to see one 'task_cycle' heartbeat for the whole pass,
+    # so a slow assignment loop looked like a wedge even while it was
+    # churning through DB round trips (2026-12-02). Each stamp rewrites
+    # the same tiny heartbeat file; a genuinely stuck step still goes
+    # stale, but a busy pass now proves it is moving.
+    _tick_phase_stamp(state, 'task_cycle:completion')
+
     # Completion first (a task that finishes frees a worker the assignment loop
     # below can then use). Arrival is guaranteed because movement set
     # status='working' + workUntil; a 'walking' task just keeps walking.
@@ -1594,6 +1602,8 @@ def _task_cycle(state, now=None, grid=None, doors=None, task_id_holder=None):
     # cards this same pass.
     _sprint_staffing_step(state, now_ms)
 
+    _tick_phase_stamp(state, 'task_cycle:assignment')
+
     # Assignment loop (bounded by roster size, like the JS runTaskCycleBody).
     # Price-aware throttle: compute per-band tier value ratios once per cycle
     # so the pick loop can hold non-urgent work in bands having a bad-value
@@ -1678,6 +1688,10 @@ def _task_cycle(state, now=None, grid=None, doors=None, task_id_holder=None):
         assigned = _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_id_holder)
         if isinstance(assigned, dict):
             assigned_this_pass += 1
+            # One stamp per landed card: an assignment is the slowest step
+            # here (walk/wake/commit per card), so this keeps the heartbeat
+            # fresh throughout a mass re-queue instead of only at the end.
+            _tick_phase_stamp(state, f'task_cycle:assigned:{assigned_this_pass}')
         if assigned is _ASSIGN_WAIT:
             # A card that must wait for its named agent is not a failed
             # assignment: put it back without incrementing attempts, or the
