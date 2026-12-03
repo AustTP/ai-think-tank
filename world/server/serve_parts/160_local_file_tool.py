@@ -608,7 +608,14 @@ def _record_decision_keys(model, state, questions):
             for key in (qkey, rkey):
                 conn.execute(
                     'INSERT INTO decision_key_stats (key, count, first_ts, last_ts) VALUES (?, 1, ?, ?) '
-                    'ON CONFLICT(key) DO UPDATE SET count = count + 1, last_ts = excluded.last_ts',
+                    # `count` must be table-qualified: on Postgres the
+                    # unqualified reference in DO UPDATE SET is ambiguous
+                    # against the count() aggregate, so every insert failed
+                    # silently and decision-key repeat telemetry read zero
+                    # (live 2026-12-03 after the Postgres cutover). SQLite
+                    # accepts the qualified form too.
+                    'ON CONFLICT(key) DO UPDATE SET count = decision_key_stats.count + 1, '
+                    'last_ts = excluded.last_ts',
                     (key, now, now))
     except Exception:
         pass

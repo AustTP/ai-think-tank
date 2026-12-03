@@ -158,6 +158,14 @@ _SPIKE_REPORT_DELIVERABLE_SIGNALS = (
     'missing deliverable', 'missing report', 'report is missing',
     'write the file', 'save the file', 'save a file', 'write a report',
     'saved report', 'deliverable is missing', 'artifact is missing',
+    # A diagnosis request's remedy is a saved diagnosis document, not a code
+    # change. A "Diagnose X" finding filed as bug/code demanded the coding
+    # lane's evidence from a diagnosis task whose workers could only write a
+    # note -- 83 copies of one family refused at the completion gate in 24h
+    # (live 2026-12-03, MAYA-43: "Diagnose blocked audit spike report
+    # contract"). The diagnostic WORK still runs; if it uncovers a real code
+    # defect, the diagnosis's own finding triage files that as a fresh bug.
+    'diagnos', 'root cause',
 )
 
 _SPIKE_ISSUE_PROBLEM_SIGNALS = (
