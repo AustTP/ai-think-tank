@@ -301,24 +301,24 @@ def _coding_tier_slug():
     # from runCodingTask's pickModelTierForAction, which deliberately routes
     # ANY real coding through the coding tier regardless of how small the
     # task sounds (code correctness doesn't scale down with apparent size).
-    # OPERATOR DIRECTIVE (2026-11-14): the coding band's PRIMARY leg is the
-    # Numes free pool when ready -- z-ai/glm-5.3 is full-strength GLM and
-    # out-codes the paid flash pick at $0 -- with this DB pick as the paid
-    # leg underneath on quota exhaustion or call failure, exactly the
-    # conjunction _low_tier_slug serves. Deliberate exception to the
-    # budget-band rule (2026-11-10: paid mid when credits exist): the pool
-    # engagement here rides _freepool_declared_route, which only ever
-    # returns endpoints that explicitly declare the coding band, so the
-    # generic gemini/groq endpoints can never degrade real coding work.
-    # The aligned route extends the primary leg (same directive, 2026-11-14):
-    # an endpoint whose pinned model is a variation of the paid pick's own
-    # model (glm-5.3-flash-uncensored-fp8 aligns with glm-5.3-flash) serves
-    # anytime too -- same weights, so no quality tradeoff.
-    free = _freepool_declared_route('coding') \
-        or _freepool_aligned_route('coding')
-    if free:
-        return free
-    return _model_tier_slug('coding') or _mid_tier_slug()
+    # OPERATOR DIRECTIVE (2026-12-03, supersedes 2026-11-14): the coding
+    # band is PAID-FIRST. The free-first run cost 1,884 free_pool_fallbacks
+    # + 552 circuit breaks over 7 days to deliver 579 free calls, and the
+    # churn fed the [BUG] re-mint storms. The DB paid pick is the primary
+    # leg; the declared Numes free routes serve only when the paid pick is
+    # unavailable (refresh outage), exactly the budget-band conjunction
+    # mid/high already serve. A paid pick that FAILS at the transport layer
+    # degrades through the normal tier ladder (mid, low) -- the same shape
+    # every other budget band uses. The aligned route is intentionally NOT
+    # in this chain: its credential is family-equality with the paid pick,
+    # so it can only engage while the paid pick resolves -- and then the
+    # paid leg wins. Both Numes coding endpoints declare bands=['coding'],
+    # so the declared route already covers them. Generic gemini/groq
+    # endpoints can never degrade real coding work: they only reach this
+    # band through _mid_tier_slug's own ladder, never the pool.
+    return _model_tier_slug('coding') \
+        or _freepool_declared_route('coding') \
+        or _mid_tier_slug()
 
 
 def _vision_tier_slug():

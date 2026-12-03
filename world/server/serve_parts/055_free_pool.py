@@ -879,14 +879,20 @@ def _freepool_declared_route(band):
     """Free-first route restricted to endpoints that EXPLICITLY declare
     this band via their 'bands' key, ignoring the budget-band and mode
     gates. Operator directive (2026-11-14): the capable Numes free models
-    are the coding and bounty bands' PRIMARY leg when ready -- full
-    glm-5.3 at $0 out-codes the paid flash pick -- not an emergency-only
-    leg, which is what plain budget-band semantics would make them. This
-    is a deliberate, recorded exception to the 2026-11-10 mid rule ('paid
-    mid when credits exist'): that rule keeps generic endpoints (gemini,
-    groq) off the strong bands' primary leg, while declared capable
-    endpoints opt INTO it. Quota exhaustion and call failures still fall
-    through to the paid pick via the callers' conjunction."""
+    serve the BOUNTY band as its primary leg -- full deepseek-v4.1-flash's
+    1M context fits bounty-scale research at $0 -- not an emergency-only
+    leg, which is what plain budget-band semantics would make them. The
+    CODING band rode this as its primary leg too until 2026-12-03, when
+    the operator flipped coding to paid-first (the free-first run cost
+    1,884 fallbacks + 552 circuit breaks over 7 days to deliver 579 free
+    calls, and the churn fed the [BUG] re-mint storms); the declared route
+    remains coding's fallback leg on a missing paid pick, per
+    _coding_tier_slug. This stays a deliberate exception to the 2026-11-10
+    mid rule ('paid mid when credits exist'): that rule keeps generic
+    endpoints (gemini, groq) off the strong bands' primary leg, while
+    declared capable endpoints opt INTO it. Quota exhaustion and call
+    failures still fall through to the paid pick via the callers'
+    conjunction."""
     try:
         cfg = _free_pool_cfg()
         if not cfg or band not in cfg['bands']:

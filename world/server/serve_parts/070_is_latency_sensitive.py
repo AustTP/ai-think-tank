@@ -18,7 +18,8 @@ def _slug_for_band(band):
         # OPERATOR DIRECTIVE (2026-11-14): the Numes free models serve the
         # bounty band directly -- deepseek-v4.1-flash's 1M context fits
         # bounty-scale research -- with the existing bounty->coding ladder
-        # underneath (which itself rides the Numes coding leg first).
+        # underneath (coding paid-first since 2026-12-03; its declared Numes
+        # routes are now the paid-missing fallback leg).
         # The aligned route lets a same-model free variation (e.g.
         # deepseek-flash-uncensored) serve the band anytime as well.
         return _freepool_declared_route('bounty') \

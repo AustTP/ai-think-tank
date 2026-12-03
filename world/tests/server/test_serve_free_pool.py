@@ -1531,41 +1531,14 @@ class NumesEndpointTests(unittest.TestCase):
             env_patcher.stop()
             patcher.stop()
 
-    def test_aligned_flash_uncensored_serves_coding_anytime(self):
-        """OPERATOR DIRECTIVE (2026-11-14): glm-5.3-flash-uncensored-fp8
-        aligns with the paid coding pick z-ai/glm-5.3-flash (same model,
-        publisher relay + quantization/censorship suffixes are noise), so
-        the aligned route serves coding regardless of the budget gate --
-        and needs NO band declaration: the family match is the credential.
-        The Numes endpoint still carries bands=['coding'] in production to
-        stay out of low/sublow; this test drops the key to prove alignment
-        alone is sufficient."""
-        cfg = {
-            'enabled': True, 'bands': ['coding'], 'mode': 'free-first',
-            'budget_bands': ['coding'],
-            'endpoints': [self._numes_endpoint(
-                model='dealignai/glm-5.3-flash-uncensored-fp8',
-                name='numes-flash-u')],
-        }
-        env_patcher, patcher = self._install(cfg)
-        tier_patcher = unittest.mock.patch.object(
-            serve, '_model_tier_slug',
-            lambda band, *a, **k: 'z-ai/glm-5.3-flash'
-            if band == 'coding' else None)
-        tier_patcher.start()
-        try:
-            self.assertIsNone(serve._freepool_route_for_band('coding'))
-            self.assertIsNone(serve._freepool_declared_route('coding'))
-            self.assertEqual(serve._freepool_aligned_route('coding'),
-                             '@freepool:coding:numes-flash-u')
-            self.assertEqual(serve._coding_tier_slug(),
-                             '@freepool:coding:numes-flash-u')
-        finally:
-            tier_patcher.stop()
-            env_patcher.stop()
-            patcher.stop()
-
-    def test_declared_beats_aligned_and_paid_is_last_leg(self):
+    def test_coding_paid_first_free_legs_are_fallback(self):
+        """OPERATOR DIRECTIVE (2026-12-03, supersedes 2026-11-14): coding is
+        PAID-FIRST. The DB paid pick serves whenever it resolves; the
+        declared Numes free routes serve only when the paid pick is missing
+        (refresh outage). The aligned route is not a coding leg anymore:
+        its credential is family-equality with the paid pick, so with no
+        paid pick there is nothing to align against -- the declared route
+        covers both Numes endpoints through their bands=['coding'] key."""
         cfg = {
             'enabled': True, 'bands': ['coding'], 'mode': 'free-first',
             'budget_bands': ['coding'],
@@ -1586,18 +1559,29 @@ class NumesEndpointTests(unittest.TestCase):
             if band == 'coding' else None)
         tier_patcher.start()
         try:
+            # Paid first: the DB pick wins while it resolves.
             self.assertEqual(serve._coding_tier_slug(),
+                             'z-ai/glm-5.3-flash')
+            # The free routes are suppressed while the paid pick stands.
+            self.assertIsNone(serve._freepool_route_for_band('coding'))
+            self.assertEqual(serve._freepool_declared_route('coding'),
                              '@freepool:coding:numes-glm')
+            # Paid pick missing -> declared free route serves.
             with unittest.mock.patch.object(
-                    serve, '_freepool_declared_route', return_value=None):
+                    serve, '_model_tier_slug', return_value=None):
                 self.assertEqual(serve._coding_tier_slug(),
-                                 '@freepool:coding:numes-flash-u')
-            with unittest.mock.patch.object(
-                    serve, '_freepool_declared_route', return_value=None), \
-                unittest.mock.patch.object(serve, '_freepool_aligned_route',
-                                           return_value=None):
-                self.assertEqual(serve._coding_tier_slug(),
-                                 'z-ai/glm-5.3-flash')
+                                 '@freepool:coding:numes-glm')
+                # Without a paid pick the aligned route has no family to
+                # align against, so it stays None even with a ready
+                # same-family endpoint.
+                self.assertIsNone(serve._freepool_aligned_route('coding'))
+                # Declared route gone -> mid is the last leg.
+                with unittest.mock.patch.object(
+                        serve, '_freepool_declared_route', return_value=None), \
+                    unittest.mock.patch.object(serve, '_mid_tier_slug',
+                                               return_value='paid/mid-model'):
+                    self.assertEqual(serve._coding_tier_slug(),
+                                     'paid/mid-model')
         finally:
             tier_patcher.stop()
             env_patcher.stop()

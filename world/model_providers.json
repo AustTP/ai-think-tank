@@ -107,24 +107,25 @@
      }
     }
    },
-   {
-    "name": "numes-glm-5.3",
-    "service": "numes",
-    "base_url": "https://api.numes.ai/api/v1/chat/completions",
-    "model": "z-ai/glm-5.3",
-    "bands": ["coding"],
-    "api_key_env": "NUMES_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "numes",
-    "rpm": 10,
-    "rpd": 300,
-    "tpm": 0,
-    "extra": {
-     "provider": {
-      "data_collection": "deny"
+    {
+     "name": "numes-glm-5.3",
+     "service": "numes",
+     "base_url": "https://api.numes.ai/api/v1/chat/completions",
+     "model": "z-ai/glm-5.3",
+     "bands": ["coding"],
+     "api_key_env": "NUMES_API_KEY",
+     "price_per_m": 0,
+     "pool_key": "numes",
+     "rpm": 10,
+     "rpd": 300,
+     "tpm": 0,
+     "comment": "Coding band's free fallback leg since 2026-12-03 (operator paid-first directive): full-strength GLM at $0, served via the declared route only when the coding paid pick is unavailable (refresh outage). Was the coding band's primary leg 2026-11-14 to 2026-12-03.",
+     "extra": {
+      "provider": {
+       "data_collection": "deny"
+      }
      }
-    }
-   },
+    },
    {
     "name": "numes-glm-5.3-flash-uncensored",
     "service": "numes",
@@ -137,7 +138,7 @@
     "rpm": 10,
     "rpd": 300,
     "tpm": 0,
-    "comment": "Aligned free variation of the coding band's paid pick (z-ai/glm-5.3-flash): _freepool_aligned_route matches the normalized family (uncensored/fp8 are noise tokens), so this relay serves coding ANYTIME regardless of spend/budget. fp8 quantization costs a little fidelity vs the paid bf16 pick; operator accepted that trade explicitly (2026-11-14).",
+    "comment": "Aligned free variation of the coding band's paid pick (z-ai/glm-5.3-flash): _freepool_aligned_route matches the normalized family (uncensored/fp8 are noise tokens). Coding flipped PAID-FIRST 2026-12-03 (operator; free-first cost 1,884 fallbacks + 552 circuit breaks over 7 days for 579 free calls), so this relay serves only via the declared bands=['coding'] route when the paid pick is unavailable; the aligned family match no longer outranks the paid leg. fp8 quantization costs a little fidelity vs the paid bf16 pick; operator accepted that trade explicitly (2026-11-14).",
     "extra": {
      "provider": {
       "data_collection": "deny"
