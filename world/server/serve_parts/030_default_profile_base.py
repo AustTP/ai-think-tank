@@ -569,6 +569,72 @@ def _maybe_notify_failure(agent_id, action, details):
                      args=(subject, body), daemon=True).start()
 
 
+# Tick-scoped action-log batching (2026-12-03). A single log_action used to
+# pay a connection checkout + SAVEPOINT + INSERT + RELEASE + close, PLUS
+# _action_log_parity_maybe's own connection and two SELECTs -- roughly ten
+# remote round trips per row on the 60ms link, thousands of rows an hour.
+# Inside the sim pass rows are queued on THIS thread and flushed with one
+# psycopg2 execute_batch (one round trip per page) at the end of the pass,
+# with parity checked once for the whole batch. Other threads (HTTP, content
+# workers, tests) stay synchronous: their callers rely on read-your-writes
+# and they are not the hot loop.
+_ACTION_LOG_INSERT = (
+    'INSERT INTO action_log (agent_id, action, details, authorized, ts, trace_id) '
+    'VALUES (?, ?, ?, ?, ?, ?)'
+)
+_LOG_BATCH_LOCAL = threading.local()
+
+
+def _insert_action_log_rows(rows):
+    if not rows:
+        return
+    with _db() as conn:
+        if hasattr(conn, 'execute_batch'):
+            # Postgres: psycopg2.execute_batch pipelines the whole page in
+            # ONE round trip instead of the old per-row SAVEPOINT dance.
+            conn.execute_batch(_ACTION_LOG_INSERT, rows)
+        else:
+            # SQLite test/dev connections have no execute_batch helper;
+            # executemany is still one call and the sqlite3 driver handles
+            # the ? placeholders natively.
+            cur = conn.cursor()
+            try:
+                cur.executemany(_ACTION_LOG_INSERT, rows)
+            finally:
+                cur.close()
+
+
+def _log_batch_begin():
+    if getattr(_LOG_BATCH_LOCAL, 'rows', None) is None:
+        _LOG_BATCH_LOCAL.rows = []
+    _LOG_BATCH_LOCAL.depth = getattr(_LOG_BATCH_LOCAL, 'depth', 0) + 1
+
+
+@contextlib.contextmanager
+def _log_batch_context():
+    """Batch log_action writes from this thread until the context exits.
+
+    Wrapped around the sim pass only. A process crash can lose one pass's
+    log rows, just as it loses that pass's state save; nothing else batches.
+    Nested contexts share the batch and only the outermost flushes.
+    """
+    _log_batch_begin()
+    try:
+        yield
+    finally:
+        depth = getattr(_LOG_BATCH_LOCAL, 'depth', 1) - 1
+        _LOG_BATCH_LOCAL.depth = max(0, depth)
+        if depth <= 0:
+            rows = getattr(_LOG_BATCH_LOCAL, 'rows', None)
+            _LOG_BATCH_LOCAL.rows = None
+            _LOG_BATCH_LOCAL.depth = 0
+            try:
+                _insert_action_log_rows(rows)
+                _action_log_parity_maybe()
+            except Exception:
+                pass  # logging must never break the tick
+
+
 def log_action(agent_id, action, details=None, authorized=None, trace_id=None):
     # The single, comprehensive activity log that records all
     # actions, not just the ones a specific feature happened to write to
@@ -587,15 +653,22 @@ def log_action(agent_id, action, details=None, authorized=None, trace_id=None):
         details = redact_deep(details)
     except Exception:
         details = {'redactionError': True} if details is not None else None
-    with _db() as conn:
-        conn.execute(
-            'INSERT INTO action_log (agent_id, action, details, authorized, ts, trace_id) VALUES (?, ?, ?, ?, ?, ?)',
-            (agent_id, action, json.dumps(details) if details is not None else None, authorized, time.time(), trace_id),
-        )
-    try:
-        _action_log_parity_maybe()
-    except Exception:
-        pass
+    row = (agent_id, action,
+           json.dumps(details) if details is not None else None,
+           authorized, time.time(), trace_id)
+    queued = getattr(_LOG_BATCH_LOCAL, 'rows', None)
+    if queued is not None:
+        queued.append(row)
+    else:
+        with _db() as conn:
+            conn.execute(_ACTION_LOG_INSERT, row)
+        try:
+            _action_log_parity_maybe()
+        except Exception:
+            pass
+    # Notifications and webhooks stay immediate at enqueue time: their
+    # cooldown/dedup decisions and payloads are unchanged by the batched
+    # INSERT, and deferring them to the tick end would move operator alerts.
     try:
         _maybe_notify_failure(agent_id, action, details)
     except Exception:

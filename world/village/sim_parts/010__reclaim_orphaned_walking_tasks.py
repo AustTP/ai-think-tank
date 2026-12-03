@@ -488,7 +488,12 @@ def _sim_loop_pass():
     _PASS_HELD_SINCE = time.time()
     _PASS_SKIP_LOGGED = False
     try:
-        return _sim_loop_pass_inner()
+        # One commit for the pass's whole action_log tail instead of a
+        # connection + parity query per row (the 60ms link made the log
+        # itself a large share of tick time). Only this thread batches;
+        # HTTP/content/test callers of log_action stay synchronous.
+        with serve._log_batch_context():
+            return _sim_loop_pass_inner()
     finally:
         try:
             _PASS_LOCK.release()

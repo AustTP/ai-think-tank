@@ -4,6 +4,7 @@ shared helper -- the live think_tank.db is never touched."""
 import json
 import os
 import unittest
+from unittest import mock
 
 import os
 import sys
@@ -64,6 +65,40 @@ class ActionLogParityTests(unittest.TestCase):
         ok, problems = serve._verify_action_log_parity()
         self.assertFalse(ok)
         self.assertTrue(problems)
+
+
+class ActionLogBatchTests(unittest.TestCase):
+    def test_batched_logs_flush_once(self):
+        # The sim pass queues log rows on its thread and pays one batched
+        # INSERT + one parity check for the whole tail, not one of each
+        # per row (2026-12-03: ~10 remote round trips per log_action).
+        with mock.patch.object(serve, '_insert_action_log_rows') as insert, \
+                mock.patch.object(serve, '_action_log_parity_maybe') as parity:
+            with serve._log_batch_context():
+                for i in range(10):
+                    serve.log_action('ada', 'batch_probe', {'i': i})
+            insert.assert_called_once()
+            parity.assert_called_once()
+            self.assertEqual(len(insert.call_args.args[0]), 10)
+
+    def test_unbatched_logs_stay_synchronous(self):
+        cm = mock.MagicMock()
+        with mock.patch.object(serve, '_db', return_value=cm), \
+                mock.patch.object(serve, '_action_log_parity_maybe') as parity:
+            for i in range(3):
+                serve.log_action('ada', 'sync_probe', {'i': i})
+        self.assertEqual(cm.__enter__.return_value.execute.call_count, 3)
+        self.assertEqual(parity.call_count, 3)
+
+    def test_batched_rows_land_in_db(self):
+        with serve._log_batch_context():
+            for i in range(4):
+                serve.log_action('ada', 'batch_visible_probe', {'i': i})
+        with serve._db() as conn:
+            n = conn.execute(
+                "SELECT COUNT(*) FROM action_log "
+                "WHERE action = 'batch_visible_probe'").fetchone()[0]
+        self.assertEqual(n, 4)
 
 
 class EscalationChecksumTests(unittest.TestCase):
