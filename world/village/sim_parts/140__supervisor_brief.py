@@ -559,6 +559,40 @@ _GRADE_WORK_ORDER_CAP = 2000
 _GRADE_BODY_CAP = 4000
 _GRADE_NOTE_CAP = 1500
 
+# Runtime attachments the tank wraps around a task's original ask BEFORE
+# assignment (see _augment_task_instructions and the queue dispatch). They
+# guide the DOING; a judge that reads them as acceptance criteria grades the
+# attachments instead of the work -- task-38300's grade prompt carried a
+# coaching failure notice ("no file was added or modified") inside its
+# "Work order" section and graded an honest empty research run 2/10 at 0.1
+# confidence (2026-12-03).
+_GRADE_ATTACHMENT_PREFIXES = ('Tank charter: ', 'Current direction: ',
+                              'Focus next work on ')
+_GRADE_ATTACHMENT_SUFFIX_MARKERS = (
+    '\nTeam lesson from past rejected ',
+    '\nFrom your own completed work, what you learned before:',
+    '\nPrior incident in this product was: ',
+    '\nRefocus before continuing: ',
+)
+
+
+def _grade_work_order(task):
+    """The work order a judge should read: the task's original ask, stripped
+    of the runtime attachments around it. A frozen reviewContract (when the
+    task went through review) is already the clean contract; otherwise the
+    known coaching/failure/peer markers are cut first (review_quality's
+    canonical cleaning), then the sim-side attachment lines."""
+    import agents.review_quality as review_quality
+    contract = review_quality.contract_for(task)
+    if isinstance(task.get('reviewContract'), dict):
+        return str(contract.get('instructions') or '').strip()
+    order = str(contract.get('instructions') or '')
+    for marker in _GRADE_ATTACHMENT_SUFFIX_MARKERS:
+        order = order.split(marker, 1)[0]
+    kept = [ln for ln in order.split('\n')
+            if not ln.startswith(_GRADE_ATTACHMENT_PREFIXES)]
+    return '\n'.join(kept).strip()
+
 
 def _deliverable_evidence_lines(task):
     """The actual deliverable evidence a grader needs, one section per signal
@@ -572,7 +606,7 @@ def _deliverable_evidence_lines(task):
     note, written files, and where the artifact landed. Returns a list of
     section strings (possibly empty) -- the caller decides what absence means."""
     lines = []
-    order = (task.get('instructions') or '').strip()
+    order = _grade_work_order(task)
     if order:
         lines.append('Work order (what this task asked for):\n' + order[:_GRADE_WORK_ORDER_CAP])
     body = (task.get('deliverableText') or '').strip()

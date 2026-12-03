@@ -123,6 +123,56 @@ class ArtifactEvidence(unittest.TestCase):
         self.assertNotIn('Crawl pass log', '\n'.join(lines))
 
 
+class CleanWorkOrder(unittest.TestCase):
+    """The tank appends runtime guidance around a task's original ask before
+    assignment (charter/relay lines, coaching notes, LTM learnings, runbook,
+    refocus, team lessons). Those guide the DOING. A judge that reads them as
+    acceptance criteria grades the attachments instead of the work:
+    task-38300's grade prompt carried a coaching failure notice ('no file was
+    added or modified') inside its 'Work order' section and graded an honest
+    empty research run 2/10 at 0.1 confidence (2026-12-03)."""
+
+    _AUGMENTED = (
+        'Focus next work on weatherstation (no recent delivery).\n'
+        'Crawl starting from https://a.com and update the "X" skill file.\n'
+        'Your deliverable \'Help: lydia keeps closing below the delivery floor\' '
+        'failed the quality pipeline. What failed: No deliverable was published: '
+        'the candidate change is empty: no file was added or modified. Existing '
+        'workspace preserved.. Address this on your next pass.\n'
+        'From your own completed work, what you learned before:\n'
+        '- [fact] The scheduled research agent can detect and report when there '
+        'are no new pages since the last check.\n'
+        'Team lesson from past rejected code work: Rule. Do not re-file a '
+        'review on a code card that already has an open review.\n'
+    )
+
+    def test_attachments_are_stripped_from_work_order(self):
+        order = sim._grade_work_order(_task(instructions=self._AUGMENTED))
+        self.assertIn('Crawl starting from https://a.com', order)
+        self.assertNotIn('failed the quality pipeline', order)
+        self.assertNotIn('Focus next work on', order)
+        self.assertNotIn('Team lesson from past rejected', order)
+        self.assertNotIn('what you learned before', order)
+
+    def test_charter_and_relay_lead_lines_are_stripped(self):
+        order = sim._grade_work_order(_task(
+            instructions='Current direction: ship the atlas. '
+                         'Focus next work on observatory (no recent delivery).\n'
+                         'Crawl the atlas source.'))
+        self.assertEqual(order, 'Crawl the atlas source.')
+
+    def test_frozen_review_contract_is_used_verbatim(self):
+        contract = {'instructions': 'Write the wiki page.\n'
+                                    'Your deliverable \'x\' failed the quality pipeline. '
+                                    'Address this on your next pass.',
+                    'acceptanceCriteria': '', 'version': 1}
+        order = sim._grade_work_order(_task(instructions=self._AUGMENTED,
+                                            reviewContract=contract))
+        self.assertIn('Write the wiki page.', order)
+        self.assertNotIn('failed the quality pipeline', order)
+        self.assertNotIn('Focus next work on', order)
+
+
 class CalibrationAudit(unittest.TestCase):
     def _grade(self, grade_value, **task_over):
         s = _state()
@@ -279,3 +329,22 @@ class GradePromptEvidence(unittest.TestCase):
     def test_non_research_prompt_has_no_research_rubric(self):
         prompt = self._captured_prompt({'note': 'Wrote the page.'})
         self.assertNotIn('Rubric note', prompt)
+
+    def test_prompt_work_order_is_clean_of_runtime_attachments(self):
+        # End-to-end: the augmented instructions (relay + ask + coaching
+        # failure + LTM + team lesson) must reach the judge with the
+        # attachments stripped, not as the "work order".
+        augmented = (
+            'Focus next work on weatherstation (no recent delivery).\n'
+            'Write the wiki page for the observatory.\n'
+            "Your deliverable 'Help: lydia keeps closing below the delivery floor' "
+            'failed the quality pipeline. What failed: No deliverable was published. '
+            'Address this on your next pass.\n'
+            'Team lesson from past rejected code work: Rule. Stop after one review.')
+        prompt = self._captured_prompt({'note': 'Wrote the page.',
+                                        'instructions': augmented})
+        self.assertIn('Work order (what this task asked for):', prompt)
+        self.assertIn('Write the wiki page for the observatory.', prompt)
+        self.assertNotIn('failed the quality pipeline', prompt)
+        self.assertNotIn('Focus next work on', prompt)
+        self.assertNotIn('Team lesson from past rejected', prompt)
