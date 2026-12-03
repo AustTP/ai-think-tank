@@ -897,10 +897,14 @@ def _apply_content_result(state, task, result, now_ms=None):
         except Exception:
             pass
     # Review diagnostics and workspace handoff survive the result channel.
+    # passLog (research crawl) rides too: the deliverable grader reads it as
+    # process evidence -- before this, the executor computed it and the
+    # merge dropped it, so an empty research run was judged from its
+    # 200-char note alone (2026-12-03 observatory grading cascade).
     for field in ('reviewDiagnostics', 'reviewFailureKind', 'reviewContract',
                   'stagedWorkspace', 'previousWorkspace', 'resumedFromWorkspace',
                   'sourceUrls', 'noop', 'codePublished', 'libraryError',
-                  'wikiPage', 'deliverableText', 'wordCount'):
+                  'wikiPage', 'deliverableText', 'wordCount', 'passLog'):
         if result.get(field) is not None:
             task[field] = result[field]
     if result.get('reviewContract') and task.get('reviewOf'):

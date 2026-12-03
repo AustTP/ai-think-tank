@@ -344,8 +344,18 @@ def _run_research_content(snapshot, agent_id, task, base_ctx=None):
                                            source_url=k['url'], resolved_url=k['resolved_url'],
                                            topic_id=topic.get('id'))
     else:
+        # The empty-run note carries the pass log inline: a grader that only
+        # ever saw "checked 1 page(s)" judged the run against the work order's
+        # three-pass/observations/ops demands and graded it 0-2 -- which then
+        # coached the observatory agents every cadence (2026-12-03). The per-pass
+        # counts are the process evidence the run actually produced.
+        pass_summary = ', '.join(
+            f"{p['key']} checked {p['pages_checked']} page(s), "
+            f"{p['candidates_found']} candidate(s) kept"
+            for p in pass_log)
         note = (f'Ran scheduled research for "{topic.get("topic")}" -- nothing new since '
-                f'last time (checked {len(visited)} page(s)).')
+                f'last time (checked {len(visited)} page(s) across {len(pass_log)} passes: '
+                f'{pass_summary}).')
 
     # Record every URL we actually fetched this run so a future run dedups
     # against it (mirrors runResearchTask pushing crawl.pages into seenUrls;

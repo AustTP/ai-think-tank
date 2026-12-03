@@ -102,6 +102,26 @@ class ArtifactEvidence(unittest.TestCase):
                 _task(reportPath='archive/gone.md'))
         self.assertIn('Report artifact: archive/gone.md', '\n'.join(lines))
 
+    def test_grade_evidence_includes_crawl_pass_log(self):
+        # The research executor's per-pass counts are the process evidence
+        # for an empty scheduled-research run; the merge used to drop them
+        # so the judge saw only the note (2026-12-03 observatory cascade).
+        lines = sim._deliverable_evidence_lines(_task(
+            note='Ran scheduled research for "X" -- nothing new.',
+            passLog=[{'key': 'announcements', 'pages_checked': 1,
+                      'candidates_found': 0},
+                     {'key': 'limitations', 'pages_checked': 2,
+                      'candidates_found': 0}]))
+        joined = '\n'.join(lines)
+        self.assertIn('Crawl pass log (process evidence):', joined)
+        self.assertIn('announcements: checked 1 page(s), 0 candidate(s) kept',
+                      joined)
+        self.assertIn('limitations: checked 2 page(s)', joined)
+
+    def test_grade_evidence_without_pass_log_has_no_log_section(self):
+        lines = sim._deliverable_evidence_lines(_task())
+        self.assertNotIn('Crawl pass log', '\n'.join(lines))
+
 
 class CalibrationAudit(unittest.TestCase):
     def _grade(self, grade_value, **task_over):
@@ -241,3 +261,21 @@ class GradePromptEvidence(unittest.TestCase):
                 sim._grade_pending_sync(s)
         self.assertIn('Wrote the page.', captured.get('prompt', ''))
         self.assertNotIn('no deliverable content', captured.get('prompt', ''))
+
+    def test_recurring_research_prompt_carries_rubric_note(self):
+        # The 2026-12-03 observatory cascade: an honest empty scheduled-
+        # research run was graded 0-2 against the findings-demanding work
+        # order, and the non-suspect grades coached the agents every cadence.
+        # The judge must know "nothing new" is a valid outcome for a
+        # recurring crawl.
+        prompt = self._captured_prompt({
+            'research': {'topicId': 'topic-9', 'since': 0},
+            'note': 'Ran scheduled research for "X" -- nothing new since '
+                    'last time (checked 1 page(s) across 3 passes).'})
+        self.assertIn('Rubric note', prompt)
+        self.assertIn('valid successful outcome', prompt)
+        self.assertIn('honestly reported', prompt)
+
+    def test_non_research_prompt_has_no_research_rubric(self):
+        prompt = self._captured_prompt({'note': 'Wrote the page.'})
+        self.assertNotIn('Rubric note', prompt)

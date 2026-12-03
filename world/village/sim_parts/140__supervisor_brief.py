@@ -609,6 +609,17 @@ def _deliverable_evidence_lines(task):
     urls = task.get('sourceUrls') or []
     if urls:
         lines.append('Sources cited: ' + ', '.join(str(u)[:80] for u in urls[:8]))
+    # Research-crawl process evidence: the executor's per-pass counts (see
+    # _run_research_content's passLog). An empty scheduled-research run has
+    # no artifact body -- without this section the judge saw a big crawl
+    # work order and a 200-char note, and graded the honesty of "nothing
+    # new" as a 0-2 failure (2026-12-03 observatory grading cascade).
+    passes = task.get('passLog') or []
+    if passes:
+        lines.append('Crawl pass log (process evidence):\n' + '\n'.join(
+            f"- {p.get('key')}: checked {p.get('pages_checked')} page(s), "
+            f"{p.get('candidates_found')} candidate(s) kept"
+            for p in passes[:6]))
     return lines
 
 
@@ -1175,6 +1186,21 @@ def _grade_completed_task(state, agent_id, task, now_ms):
         instructions += ('\n\nThe task record carries no deliverable content beyond '
                          'the title itself: no deliverable text, no completion note, '
                          'no written files, no artifact path. Grade what is actually here.')
+    # Recurring-crawl rubric (2026-12-03 observatory grading cascade): a
+    # scheduled research run for a standing topic that checks its sources and
+    # honestly reports nothing new is a VALID outcome -- the work order itself
+    # says "do not manufacture a finding when there is none". Without this
+    # line the judge read the findings-demanding work order as acceptance
+    # criteria and graded every empty run 0-2, coaching the observatory
+    # agents on every cadence.
+    if task.get('research'):
+        instructions += (
+            '\n\nRubric note: this is a recurring scheduled-research crawl for a '
+            'standing topic. A run that checked its sources and honestly reported '
+            'no genuinely new findings is a valid successful outcome (the work order '
+            'itself forbids manufacturing findings). Judge the run\'s process -- '
+            'passes run, pages checked, dedup/coverage handling, honest reporting -- '
+            'not the absence of new findings.')
     # Room anchors (serve's institutional-memory retrieval): what comparable
     # deliverables in this room were graded, and whether they held up. A
     # judge with real anchors grades against the room's demonstrated bar

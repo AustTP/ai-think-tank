@@ -138,6 +138,35 @@ class ResearchDeskWiring(_ExecutorTestCase):
         self.assertEqual(calls['save'], 0)
         self.assertIn('nothing new since', seen['d2']['note'])
 
+    def test_empty_run_note_carries_pass_detail(self):
+        # The empty-run note must carry the per-pass process evidence: the
+        # deliverable grader judges an honest no-new-findings run, and a bare
+        # "checked 1 page(s)" note read as under-delivery (2026-12-03
+        # observatory grading cascade).
+        topic = {'id': 'td2', 'topic': 'D2', 'startUrl': 'https://a.com',
+                 'seenUrls': [], 'pageKeyword': ''}
+        pages = {'https://a.com': {'url': 'https://landing.example/x', 'text': 'A',
+                                   'lastModified': 999, 'allowed': True, 'links': []}}
+        snapshot = _snapshot(researchTopics=[topic])
+        seen = _store()
+        _base_mocks()
+
+        def side_effect(method, base, path, body=None, header=None, timeout=30):
+            if path == '/api/browse':
+                return pages[body['url']]
+            if path == '/api/evidence':
+                return {'recorded': False, 'reason': 'covered', 'identity': 'x'}
+            return {'ok': True}
+
+        mock.patch.object(serve, '_http_json', side_effect=side_effect).start()
+        content._run_research_content(snapshot, 'cora',
+                                      {'id': 'd2b', 'research': {'topicId': topic['id'], 'since': 100}})
+        note = seen['d2b']['note']
+        self.assertIn('across 3 passes', note)
+        self.assertIn('announcements checked 1 page(s)', note)
+        self.assertIn('0 candidate(s) kept', note)
+        self.assertEqual(len(seen['d2b']['passLog']), 3)
+
     def test_synthesis_prompt_contains_desk_passes(self):
         topic = {'id': 'tf', 'topic': 'F', 'startUrl': 'https://a.com',
                  'seenUrls': [], 'pageKeyword': ''}

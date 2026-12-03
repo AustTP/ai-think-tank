@@ -744,6 +744,20 @@ class ContentResult(SimIsolation):
         self.assertEqual(task['libraryPath'], '/tmp/x.md')
         self.assertEqual(len(state['agents']['ada']['profile']['notes']), 5)
 
+    def test_apply_content_result_pass_log_lands_on_task(self):
+        # The research executor's passLog must survive the merge onto the
+        # task record: the deliverable grader reads it as process evidence.
+        # Before this, the executor computed it and the merge dropped it
+        # (2026-12-03 observatory grading cascade).
+        state = {'agents': {}, 'researchTopics': []}
+        task = {'id': 'task-1', 'assignedTo': 'ada'}
+        result = {'note': 'n',
+                  'passLog': [{'key': 'announcements', 'question': 'q',
+                               'window_since_ms': 0, 'pages_checked': 1,
+                               'candidates_found': 0}]}
+        sim._apply_content_result(state, task, result, now_ms=1)
+        self.assertEqual(task['passLog'], result['passLog'])
+
     def test_apply_content_result_queue_fix(self):
         state = {'agents': {}, 'researchTopics': []}
         task = {'id': 'task-1', 'assignedTo': 'ada'}
