@@ -24,6 +24,24 @@ class TierThrottled(unittest.TestCase):
             {'taskType': 'code', 'priority': sim.WORK_PRIORITY['normal']},
             {'coding': 1.2}))
 
+    def test_bad_value_hold_is_bounded(self):
+        # 2026-12-03: a fully contracted price day held five due cards for
+        # 40+ minutes with zero assignments. A value hold is temporary;
+        # after 30 min the card must be admitted rather than idling forever.
+        item = {'taskType': 'code', 'priority': sim.WORK_PRIORITY['normal']}
+        now = 1_800_000_000_000
+        self.assertTrue(sim._tier_throttled(item, {'coding': 0.5}, now))
+        self.assertEqual(item['_tierHeldAt'], now)
+        self.assertTrue(sim._tier_throttled(
+            item, {'coding': 0.5}, now + sim.TIER_THROTTLE_MAX_HOLD_MS - 1))
+        self.assertFalse(sim._tier_throttled(
+            item, {'coding': 0.5}, now + sim.TIER_THROTTLE_MAX_HOLD_MS))
+
+    def test_value_hold_clears_when_band_recovers(self):
+        item = {'taskType': 'code', 'priority': sim.WORK_PRIORITY['normal'],
+                '_tierHeldAt': 1000}
+        self.assertFalse(sim._tier_throttled(item, {'coding': 1.2}, 2000))
+
     def test_high_priority_bypasses(self):
         for prio in ('high', 'urgent'):
             self.assertFalse(sim._tier_throttled(

@@ -798,6 +798,12 @@ WORK_ITEM_STALL_CEILING = 600  # ~60 min at TASK_CYCLE_S = 6
 # priority, incidents, peer reviews, sprints, scheduled one-offs
 # (notBefore), and player cards. Neutral (1.0) when history is thin.
 TIER_THROTTLE_RATIO = 0.7
+# A bad-value day defers work, it does not kill the tank: after 30 minutes
+# a throttled card is admitted anyway (stamped on the item at first deferral).
+# Live 2026-12-03: every actionable band (mid 0.23, coding 0.59) was below
+# the floor, so five due cards waited 40+ minutes with zero assignments
+# while the tick kept cycling and reported "work available".
+TIER_THROTTLE_MAX_HOLD_MS = 30 * 60 * 1000
 # The mirror of the throttle: when a band's score-per-dollar TODAY is well
 # ABOVE its trailing 7-day median -- a cheap-value window for that band -- its
 # non-urgent backlog is pulled AHEAD of same-priority siblings so the tank

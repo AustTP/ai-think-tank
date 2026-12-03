@@ -1284,12 +1284,21 @@ def _tier_value_boost(item, tier_ratios):
     return 1 if ratio >= GOOD_VALUE_RATIO else 0
 
 
-def _tier_throttled(item, tier_ratios):
+def _tier_throttled(item, tier_ratios, now_ms=None):
     """True when the item's likely band is in a contracted state (today's
     score-per-dollar is well below the band's trailing median) and the
     item is not exempt. Exemptions always admit regardless of tier
     economics: high/urgent priority, incidents, peer-review subtasks,
-    sprint cards, scheduled one-offs (notBefore), and player cards."""
+    sprint cards, scheduled one-offs (notBefore), and player cards.
+
+    2026-12-03 dead-tank fix: a bad-value day is a reason to HOLD work for a
+    while, not forever. When every actionable band is contracted, the
+    throttle held the whole queue (five due cards) for 40+ minutes while
+    the tick kept cycling and `think_tank_has_work` still reported work --
+    an invisible idle tank. A card deferred on value grounds is admitted
+    once it has waited THROTTLE_MAX_HOLD_MS, stamped on the queue item the
+    first time it is held. Callers without now_ms keep the old unbounded
+    behavior (tests/one-off checks)."""
     if not tier_ratios:
         return False
     if (item.get('priority') or WORK_PRIORITY['normal']) >= WORK_PRIORITY['high']:
@@ -1305,7 +1314,16 @@ def _tier_throttled(item, tier_ratios):
     if item.get('issueKey') or item.get('directedTo'):
         return False
     ratio = tier_ratios.get(_band_for_work_item(item), 1.0)
-    return ratio < TIER_THROTTLE_RATIO
+    if ratio >= TIER_THROTTLE_RATIO:
+        return False
+    if now_ms is None:
+        return True
+    # Bounded hold: stamp the first deferral, admit after the ceiling.
+    first = item.get('_tierHeldAt')
+    if not first:
+        item['_tierHeldAt'] = now_ms
+        return True
+    return now_ms - int(first) < TIER_THROTTLE_MAX_HOLD_MS
 
 
 # --- stigmergic trail field (2026-12-01) ------------------------------------
@@ -1480,7 +1498,7 @@ def pick_next_due_index(work_queue, now_ms, exclude_items, state=None, tier_rati
             continue
         if state is not None and _reading_lane_busy(state, item):
             continue
-        if tier_ratios and _tier_throttled(item, tier_ratios):
+        if tier_ratios and _tier_throttled(item, tier_ratios, now_ms):
             continue
         priority = item.get('priority', WORK_PRIORITY['normal'])
         lane_weight = LANE_WEIGHT.get(item.get('lane') or '', 0)
