@@ -159,6 +159,26 @@ class StandingTaskSweep(SimIsolation):
         self.assertEqual(state['workQueue'], [])
         self.assertEqual(self.governance, [])
 
+    def test_a_declared_recipe_rides_onto_the_card(self):
+        recipe = ('Deliverable: library/series/pilot/shots.json '
+                  '(read library/skills/series-shot-list-lane.md first)')
+        state = self._state([self._declaration(instructions=recipe)])
+        self._sweep(state, datetime.datetime(2025, 6, 16, 9, 0))
+        card = state['workQueue'][0]
+        self.assertIn('crew', card['instructions'])
+        self.assertIn(recipe, card['instructions'])
+        # The recipe rides AFTER the generic due-line, not instead of it.
+        self.assertLess(
+            card['instructions'].index('crew'),
+            card['instructions'].index(recipe))
+
+    def test_an_undeclared_recipe_keeps_the_generic_card(self):
+        state = self._state([self._declaration()])
+        self._sweep(state, datetime.datetime(2025, 6, 16, 9, 0))
+        card = state['workQueue'][0]
+        self.assertIn('crew', card['instructions'])
+        self.assertNotIn('\n\n', card['instructions'])
+
     def test_check_schedules_ticks_standing_tasks(self):
         # The sweep must run from the same _check_schedules pass as
         # every other cadence (research topics, skill review,

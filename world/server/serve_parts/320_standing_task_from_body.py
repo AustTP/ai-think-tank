@@ -164,6 +164,14 @@ async def standing_tasks_create(request: Request):
         # The scheduler reads the room off the declaration
         # when it queues the task's work cards.
         declaration['room'] = room
+    instructions = (body.get('instructions') or '').strip()
+    if instructions:
+        # An operator-declared recipe rides with the task: the
+        # sweep threads it onto the card it queues when the
+        # schedule fires, after the generic due-line (see
+        # sim._standing_task_sweep). A schedule with no recipe
+        # left executors guessing at the deliverable.
+        declaration['instructions'] = instructions
     fields, error = cron_scripts.declaration_fields(body)
     if error:
         return JSONResponse({'error': error}, status_code=400)

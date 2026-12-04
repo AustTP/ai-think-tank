@@ -370,14 +370,21 @@ def _standing_task_sweep(state, now, now_ms):
                 continue
             crew = (result.agent_count
                     if result.agent_count is not None else 0)
+            custom = str(declaration.get('instructions') or '').strip()
+            instructions = (
+                f'Standing task "{task.name}" is due -- its schedule '
+                f'just opened ({result.reason}). Work it with a crew '
+                f'of {crew}; the lead role for a crew that size is '
+                f'{result.lead_role}.')
+            if custom:
+                # A declared recipe rides onto the card after the
+                # generic due-line (2026-12-04): the bare due-line
+                # left executors guessing at the deliverable.
+                instructions = f'{instructions}\n\n{custom}'
             queue_work(state, [{
                 'title': f"Standing task: {task.name}",
                 'room': declaration.get('room') or 'observatory',
-                'instructions': (
-                    f'Standing task "{task.name}" is due -- its schedule '
-                    f'just opened ({result.reason}). Work it with a crew '
-                    f'of {crew}; the lead role for a crew that size is '
-                    f'{result.lead_role}.'),
+                'instructions': instructions,
                 'standingTaskId': task.task_id,
                 'teamId': task.team or None,
                 'kbClass': 'changes_how_we_work',

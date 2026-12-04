@@ -128,6 +128,25 @@ class StandingTaskCreate(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['task']['mode'], 'always')
 
+    def test_create_persists_a_declared_recipe(self):
+        _seed({})
+        recipe = 'Deliverable: library/series/pilot/dialogue.json'
+        response = self._create({
+            'taskId': 't1', 'name': 'Pilot dialogue table',
+            'instructions': recipe,
+        })
+        self.assertEqual(response.status_code, 200)
+        declaration = response.json()['task']
+        self.assertEqual(declaration['instructions'], recipe)
+        state = serve.get_state_from_db()
+        self.assertEqual(state['standingTasks'][0]['instructions'], recipe)
+
+    def test_create_leaves_instructions_off_when_not_declared(self):
+        _seed({})
+        response = self._create({'taskId': 't1', 'name': 'T'})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('instructions', response.json()['task'])
+
     def test_create_rejects_a_duplicate_task_id(self):
         _seed({'standingTasks': [
             {'taskId': 't1', 'name': 'T', 'mode': 'always'}]})
