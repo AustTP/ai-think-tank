@@ -73,3 +73,18 @@ HeyGen's stock avatars are photoreal humans; they will not match the
 blockout style. Select candidates for the comparison test using the
 blockout sheet (age/build/wardrobe match) - the blockout note is the
 casting sheet for that lane.
+
+## Verification packet requirements (2026-12-04 review loop)
+The 12:57 reviews sent Pass 1 back on verification, not on the mesh.
+Every blockout packet must let a reviewer verify WITHOUT a browser:
+
+- Write the three turnaround views as static text artifacts in the
+  packet (SVG files or a plain-text projection table), generated from
+  the OBJ by a committed script. A `review-views.html` that loads the
+  data with `file://` fetches is NOT verifiable - reviewers' probes
+  refuse file-scheme links.
+- Include `verify_blockout.py` in the packet: it reads the OBJ, prints
+  vertex/face counts, and regenerates the three views deterministically.
+  Reviewers run it; matching output is the verification.
+- Keep `index.html` listing every artifact with byte counts + SHA-256,
+  but never make it the only path to the data.
