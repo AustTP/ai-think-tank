@@ -62,7 +62,13 @@ COPY browser_cf.py /opt/browser_cf.py
 # x11vnc on localhost, and websockify serving /usr/share/novnc on the one
 # loopback-published port. Without these the image can still run one-shot
 # browser_act ops; only the live takeover view fails.
-RUN apt-get update && apt-get install -y ca-certificates curl gnupg \
+# git/ffmpeg/espeak-ng (2026-12-04, operator): the series-pipeline cards
+# could not run at all - agents hit `git: command not found` inside the
+# sandbox (image shipped no git, so no card could commit work), and the
+# series audio lane needs ffmpeg (loudnorm/assembly) and espeak-ng
+# (scratch audio + the phonemes_to_visemes.py tool). Same offline-bake
+# principle as everything above: installed HERE, not at agent runtime.
+RUN apt-get update && apt-get install -y ca-certificates curl gnupg git ffmpeg espeak-ng \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y nodejs xauth x11vnc novnc websockify \
     && rm -rf /var/lib/apt/lists/*
