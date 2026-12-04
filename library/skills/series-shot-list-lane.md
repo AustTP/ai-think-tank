@@ -40,9 +40,16 @@ Rules:
    is part of the work.
 3. `git add library/series/pilot/shots.json && git commit`. A card that
    publishes no staged change is refused as an empty change.
-4. Do not deliver a `.md` decision record, status note, or prose file as
+4. Publish the same file into the shared Library with the library_write
+   tool at path `library/series/pilot/shots.json`. The workspace commit
+   alone strands the file in the sandbox clone: reviewers and the
+   completion gate read the Library copy (2026-12-04 review loop). If
+   the file already exists in the Library and is unchanged, cite the
+   Library path in the card note instead of re-running the lane; an
+   empty second pass is a failure, not a pass.
+5. Do not deliver a `.md` decision record, status note, or prose file as
    the deliverable — the JSON is the deliverable.
-5. Library note at `library/series/pilot/status-shot-list.md` (path +
+6. Library note at `library/series/pilot/status-shot-list.md` (path +
    shot count + any script ambiguities you resolved). Cite it as the
    card's report.
 

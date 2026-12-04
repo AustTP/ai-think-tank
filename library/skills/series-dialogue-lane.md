@@ -40,9 +40,16 @@ Rules:
    `python3 -c "import json;json.load(open('library/series/pilot/dialogue.json'))"`.
 3. `git add library/series/pilot/dialogue.json && git commit`. A card
    that publishes no staged change is refused as an empty change.
-4. The JSON is the deliverable — not a `.md` summary, status file, or
+4. Publish the same file into the shared Library with the library_write
+   tool at path `library/series/pilot/dialogue.json`. The workspace
+   commit alone strands the file in the sandbox clone: reviewers and
+   the completion gate read the Library copy (2026-12-04 review loop,
+   tasks 38470/38471). If the file already exists in the Library and is
+   unchanged, cite the Library path in the card note instead of
+   re-running the lane; an empty second pass is a failure, not a pass.
+5. The JSON is the deliverable — not a `.md` summary, status file, or
    decision record.
-5. Library note at `library/series/pilot/status-dialogue-table.md`
+6. Library note at `library/series/pilot/status-dialogue-table.md`
    (path + line count + any script ambiguities resolved). Cite it as
    the card's report.
 
