@@ -607,12 +607,53 @@ class RunReviewContentEnsemble(unittest.TestCase):
         qp_mock.assert_called_once()
         self.assertEqual(qp_mock.call_args.kwargs.get('scope_files'), ['stealthx_brief.py'])
 
+    def test_gate_review_without_written_files_skips_whole_tree_pipeline(self):
+        # A gate review of a coding-class parent that persisted NO authored
+        # code files (writtenPy and writtenJs both empty -- e.g. a
+        # decision-finding story whose only output is a status note) must skip
+        # the whole-tree pipeline: every such run reds on PRE-EXISTING
+        # findings in unrelated base-tree files (evals/, scripts/), forces the
+        # vote actionable, and mints fix cards that send the author into
+        # unrelated repo debt (live: task-38354/38357/38361, 2026-12-03). The
+        # skip note stands in as the evidence receipt so _review_evidence_ok
+        # can still count a genuine clean vote for the coding-class parent.
+        snapshot = {'tasks': {'task-38354': {'id': 'task-38354', 'room': 'pressoffice',
+                                             'title': 'Weatherstation direction check'}}}
+        task = {'id': 'task-rev-no-code', 'title': 'Review direction check',
+                'room': 'pressoffice', 'taskType': 'review',
+                'projectLabel': 'weatherstation', 'reviewOf': 'task-38354',
+                'checklist': []}
+        with mock.patch.object(content, '_agent_name', return_value='Ada'), \
+             mock.patch.object(content, '_gather_unified_context', return_value='context'), \
+             mock.patch.object(content, '_run_quality_pipeline') as qp_mock, \
+             mock.patch.object(content, '_review_screenshot',
+                               return_value={'ok': True, 'review': 'visual pass'}), \
+             mock.patch.object(content._serve, 'SELF_BASE_URL', 'http://x'), \
+             mock.patch.object(content._serve, '_coding_tier_slug', return_value='gpt-4o-mini'), \
+             mock.patch.object(content._serve, '_http_json',
+                               side_effect=lambda method, base, path, body, key: {'reply': 'the review text'}), \
+             mock.patch.object(content._serve, '_call_openrouter_decision_sync',
+                               return_value=_answer('clean', 0.95)), \
+             mock.patch.object(content._serve, '_jev_choice', return_value=_HOLISTIC_CLEAN), \
+             mock.patch.object(content._serve, 'create_escalation', return_value='esc-1'), \
+             mock.patch.object(sim, '_store_content_result', return_value=None) as store:
+            content._run_review_content(snapshot, 'ada', task)
+        qp_mock.assert_not_called()
+        result = store.call_args[0][1]
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['pipelineOk'])
+        self.assertIn('skipped', result['pipelineSummary'])
+        self.assertIn('no authored code files', result['evidence'])
+
     def test_gate_review_without_parent_written_py_falls_back_to_whole_tree(self):
-        # No persisted writtenPy on the parent (legacy story / non-code author
-        # pass): the review falls back to the whole-tree pipeline signals the
-        # workroom itself uses -- scope_files stays None.
+        # No persisted writtenPy on the parent, but the parent DID record
+        # written JS files: there is authored code to check, so the review
+        # falls back to the whole-tree pipeline signals the workroom itself
+        # uses -- scope_files stays None. Only a parent with NO file channel
+        # at all skips (see test above).
         snapshot = {'tasks': {'task-legacy': {'id': 'task-legacy', 'room': 'pressoffice',
-                                              'title': 'Old story'}}}
+                                              'title': 'Old story',
+                                              'writtenJs': ['engine.js']}}}
         task = {'id': 'task-rev-legacy', 'title': 'Review old story',
                 'room': 'pressoffice', 'taskType': 'review',
                 'projectLabel': 'stealthx', 'reviewOf': 'task-legacy', 'checklist': []}

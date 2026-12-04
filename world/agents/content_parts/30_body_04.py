@@ -236,7 +236,25 @@ def _run_review_content(snapshot, agent_id, task, base_ctx=None):
         pipeline_is_code_class = bool(project_label or task.get('productId')
                                       or task.get('room') == 'pressoffice')
         review_scope = None
-    if pipeline_is_code_class and not is_prose_review:
+    # 2026-12-03 (task-38354 / task-38357 / task-38361): a coding-class parent
+    # that persisted NO authored code files -- writtenPy and writtenJs both
+    # empty, e.g. a decision-finding story whose only output is a status note
+    # -- must not whole-tree lint the staged base tree. Every such run reds on
+    # PRE-EXISTING findings in unrelated files (evals/, scripts/), forces the
+    # vote actionable, and mints 'Fix issues found in review testing' cards
+    # that send the author into unrelated repo debt the card never touched.
+    # This mirrors the author lane's own skip (20_body_03: a code card that
+    # wrote no Python or JS skips the pipeline instead of whole-tree linting).
+    # An authored-but-unattributed .py cannot hide in this state: the publish
+    # gate refuses it before the card ever reaches review.
+    review_no_code_files = (bool(task.get('reviewOf')) and pipeline_is_code_class
+                            and not is_prose_review
+                            and not (review_parent.get('writtenPy')
+                                     or review_parent.get('writtenJs')))
+    if review_no_code_files:
+        qp = _skipped_pipeline_result(
+            'no authored code files on this card -- quality pipeline skipped')
+    elif pipeline_is_code_class and not is_prose_review:
         qp = _run_quality_pipeline(base, key, agent_id, sandbox_id,
                                    f'Quality gate for {("QA" if is_qa else "review")} of: {backlog_item}',
                                    scope_files=review_scope)
@@ -574,8 +592,13 @@ def _run_review_content(snapshot, agent_id, task, base_ctx=None):
               # Item 7: the objective quality-pipeline output rides the result so
               # the evidence-based done gate can verify the code was ACTUALLY
               # exercised by the standard gate -- never just "a reviewer said it
-              # looked ok". Empty when the pipeline couldn't run.
-              'evidence': _quality_pipeline_evidence(qp)}
+              # looked ok". Empty when the pipeline couldn't run. Exception: a
+              # skip that happened because the card has no authored code files
+              # (_review_evidence_ok demands non-empty evidence for a
+              # coding-class parent, and no per-step output can exist here) --
+              # the skip note is the honest receipt instead.
+              'evidence': (_quality_pipeline_evidence(qp)
+                           or (qp['note'] if review_no_code_files else ''))}
     if review_document and not pipeline_is_code_class:
         artifact = review_quality.artifact_checks(
             review_document, review_contract, _serve._safe_library_path)
