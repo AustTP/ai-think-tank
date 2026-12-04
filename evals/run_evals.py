@@ -37,24 +37,6 @@ def load_cases(path: Path) -> list[dict]:
     return cases
 
 
-def ask(base_url: str, agent_key: str, body: dict) -> str:
-    request = urllib.request.Request(
-        base_url.rstrip('/') + '/api/chat',
-        data=json.dumps(body).encode('utf-8'),
-        headers={'Content-Type': 'application/json', 'X-Agent-Key': agent_key},
-        method='POST',
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            payload = json.loads(response.read().decode('utf-8'))
-    except urllib.error.HTTPError as error:
-        raise RuntimeError(f'HTTP {error.code}: {error.read().decode("utf-8", "replace")}') from error
-    reply = payload.get('reply')
-    if not isinstance(reply, str):
-        raise RuntimeError(f'response has no reply: {payload!r}')
-    return reply
-
-
 def ask(base_url: str, agent_key: str, body: dict) -> tuple[str, dict]:
     """Return (reply, usage) where usage carries the server-reported cost
     and token breakdown (cached_tokens is how provider-side prefix caching
