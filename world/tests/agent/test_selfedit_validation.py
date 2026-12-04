@@ -669,9 +669,14 @@ def test_push_window_ignores_noise_and_reads_renames(fake_repo, monkeypatch):
                   '?? world/notes.py\n'
                   ' R  world/gear-old.py -> world/gear.py\n')
     _push_git_plan(monkeypatch, {'status': (0, status_out, '')})
+    monkeypatch.setattr(selfedit, '_gh_pr_open',
+                        lambda branch, title, body: (
+                            True, {'number': 42,
+                                   'url': 'https://github.com/x/y/pull/42'}))
     ok, payload = selfedit._push_window(window_id, 'successful', '')
     assert ok is True and payload['status'] == 'successful'
     assert payload['sha'] == 'abcdef123456'
+    assert payload['pr'] == 'https://github.com/x/y/pull/42'
 
 
 def test_validate_window_unknown_and_not_holding(fake_repo, monkeypatch):
@@ -723,6 +728,10 @@ def test_validate_window_requires_note_for_unlanded_edits(
     assert 'did not apply' in payload['error']
     status_out = ' M world/gear.py\n'
     _push_git_plan(monkeypatch, {'status': (0, status_out, '')})
+    monkeypatch.setattr(selfedit, '_gh_pr_open',
+                        lambda branch, title, body: (
+                            True, {'number': 42,
+                                   'url': 'https://github.com/x/y/pull/42'}))
     ok, payload = selfedit.validate_window('reviewer', window_id, True,
                                            'tuning needs review', issues=True)
     assert ok is True and payload['status'] == 'successful_with_issues', \

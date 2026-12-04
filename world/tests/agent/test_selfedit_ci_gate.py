@@ -53,6 +53,10 @@ def _pushed_window(monkeypatch, fake_repo, implementer='worker',
     monkeypatch.setattr(selfedit, '_git_run',
                         lambda args: (0, 'abcdef123456\n', '')
                         if args[0] == 'rev-parse' else (0, '', ''))
+    monkeypatch.setattr(selfedit, '_gh_pr_open',
+                        lambda branch, title, body: (
+                            True, {'number': 42,
+                                   'url': 'https://github.com/x/y/pull/42'}))
     applied = selfedit.apply_pass()
     assert applied == 1
     selfedit.validate_window(validator, window_id, True, 'looks right')
@@ -62,18 +66,81 @@ def _pushed_window(monkeypatch, fake_repo, implementer='worker',
 def test_pushed_window_awaits_ci(fake_repo, monkeypatch):
     wid = _pushed_window(monkeypatch, fake_repo)
     assert selfedit._window_field(wid, 'push_status') == 'awaiting_ci'
+    assert selfedit._window_field(wid, 'pr_number') == 42
 
 
-def test_green_ci_completes_the_change_request(fake_repo, monkeypatch):
+def test_green_gate_merges_the_pull_request(fake_repo, monkeypatch):
     wid = _pushed_window(monkeypatch, fake_repo)
+    monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: {
+        'state': 'OPEN',
+        'statusCheckRollup': [{'name': 'gate', 'status': 'COMPLETED',
+                               'conclusion': 'SUCCESS'}]})
+    monkeypatch.setattr(selfedit, '_gh_pr_merge_squash',
+                        lambda n, subject, body: True)
+    selfedit._ci_sweep_pushed_windows()
+    assert selfedit._window_field(wid, 'push_status') == 'pushed'
+    assert 'merged' in (selfedit._window_field(wid, 'push_note') or '')
+
+
+def test_red_gate_closes_the_pr_and_rolls_back(fake_repo, monkeypatch):
+    wid = _pushed_window(monkeypatch, fake_repo)
+    closes = []
+    monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: {
+        'state': 'OPEN',
+        'statusCheckRollup': [{'name': 'gate', 'status': 'COMPLETED',
+                               'conclusion': 'FAILURE'}]})
+    monkeypatch.setattr(
+        selfedit, '_gh_pr_close',
+        lambda n, comment: closes.append((n, comment)) or True)
+    selfedit._ci_sweep_pushed_windows()
+    assert selfedit._window_field(wid, 'push_status') == 'failed'
+    assert selfedit._window_field(wid, 'push_category') == 'unsuccessful'
+    assert 'gate FAILED' in (selfedit._window_field(wid, 'push_note') or '')
+    assert closes and closes[0][0] == 42
+
+
+def test_unverifiable_pr_fails_closed_after_the_wait_window(
+        fake_repo, monkeypatch):
+    wid = _pushed_window(monkeypatch, fake_repo)
+    closes = []
+    monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: None)
+    monkeypatch.setattr(
+        selfedit, '_gh_pr_close',
+        lambda n, comment: closes.append((n, comment)) or True)
+    selfedit._update_window(
+        wid, pushed_at=selfedit.time.time() - selfedit._PR_WAIT_TIMEOUT_S - 1)
+    selfedit._ci_sweep_pushed_windows()
+    assert selfedit._window_field(wid, 'push_status') == 'failed'
+    assert selfedit._window_field(wid, 'push_category') == 'unsuccessful'
+    assert 'unverified' in (selfedit._window_field(wid, 'push_note') or '')
+    assert closes and closes[0][0] == 42
+
+
+def test_pending_gate_keeps_waiting(fake_repo, monkeypatch):
+    wid = _pushed_window(monkeypatch, fake_repo)
+    monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: {
+        'state': 'OPEN',
+        'statusCheckRollup': [{'name': 'gate', 'status': 'IN_PROGRESS',
+                               'conclusion': None}]})
+    selfedit._ci_sweep_pushed_windows()
+    assert selfedit._window_field(wid, 'push_status') == 'awaiting_ci'
+
+
+def test_legacy_sha_push_still_sweeps_green(fake_repo, monkeypatch):
+    """A window pushed before the PR contract (in flight at the switch)
+    resolves against the pushed sha with the old contract."""
+    wid = _pushed_window(monkeypatch, fake_repo)
+    selfedit._update_window(wid, pr_number=None, pr_url=None)
     monkeypatch.setattr(selfedit, '_gh_run_json', lambda sha: [
         {'databaseId': 1, 'status': 'completed', 'conclusion': 'success'}])
     selfedit._ci_sweep_pushed_windows()
     assert selfedit._window_field(wid, 'push_status') == 'pushed'
+    assert 'CI green' in (selfedit._window_field(wid, 'push_note') or '')
 
 
-def test_red_ci_reverts_the_push(fake_repo, monkeypatch):
+def test_legacy_sha_red_ci_reverts_the_push(fake_repo, monkeypatch):
     wid = _pushed_window(monkeypatch, fake_repo)
+    selfedit._update_window(wid, pr_number=None, pr_url=None)
     calls = []
     monkeypatch.setattr(selfedit, '_gh_run_json', lambda sha: [
         {'databaseId': 1, 'status': 'completed', 'conclusion': 'failure'}])
@@ -89,21 +156,3 @@ def test_red_ci_reverts_the_push(fake_repo, monkeypatch):
     assert 'CI failed' in (selfedit._window_field(wid, 'push_note') or '')
     assert calls[0][:2] == ['revert', '--no-edit'], calls
     assert calls[-1][:2] == ['push', 'origin'], calls
-
-
-def test_unverifiable_ci_times_out_to_a_recorded_note(fake_repo, monkeypatch):
-    wid = _pushed_window(monkeypatch, fake_repo)
-    monkeypatch.setattr(selfedit, '_gh_run_json', lambda sha: None)
-    selfedit._update_window(
-        wid, pushed_at=selfedit.time.time() - selfedit._CI_WAIT_TIMEOUT_S - 1)
-    selfedit._ci_sweep_pushed_windows()
-    assert selfedit._window_field(wid, 'push_status') == 'pushed'
-    assert 'CI unverified' in (selfedit._window_field(wid, 'push_note') or '')
-
-
-def test_pending_ci_keeps_waiting(fake_repo, monkeypatch):
-    wid = _pushed_window(monkeypatch, fake_repo)
-    monkeypatch.setattr(selfedit, '_gh_run_json', lambda sha: [
-        {'databaseId': 1, 'status': 'in_progress', 'conclusion': None}])
-    selfedit._ci_sweep_pushed_windows()
-    assert selfedit._window_field(wid, 'push_status') == 'awaiting_ci'

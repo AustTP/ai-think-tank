@@ -88,6 +88,10 @@ def test_window_remediation_fix_recheck_recover(monkeypatch, fake_repo):
         return 0, '', ''
 
     monkeypatch.setattr(selfedit, '_git_run', fake_git)
+    monkeypatch.setattr(selfedit, '_gh_pr_open',
+                        lambda branch, title, body: (
+                            True, {'number': 42,
+                                   'url': 'https://github.com/x/y/pull/42'}))
     telegrams = []
     monkeypatch.setattr(selfedit, '_notify_player_telegram',
                         lambda subject, body: telegrams.append((subject, body)))
@@ -101,11 +105,16 @@ def test_window_remediation_fix_recheck_recover(monkeypatch, fake_repo):
     assert selfedit._window_field(window_id, 'push_sha') == 'abcdef123456'
     commit = next(c for c in git_calls if c and c[0] == 'commit')
     assert 'Implemented by worker; validated by reviewer.' in commit[2]
-    assert any('SUCCESSFUL WITH ISSUES' in body for _s, body in telegrams)
-    # 2026-11-07 CI gate: resolve the awaiting_ci push with a green sweep
-    # before the window closes.
-    monkeypatch.setattr(selfedit, '_gh_run_json', lambda sha: [
-        {'databaseId': 1, 'status': 'completed', 'conclusion': 'success'}])
+    assert any('opened: successful_with_issues' in subject
+               for subject, body in telegrams)
+    # 2026-12-04 PR contract: resolve the awaiting_ci push with a green gate
+    # sweep (squash-merge the PR) before the window closes.
+    monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: {
+        'state': 'OPEN',
+        'statusCheckRollup': [{'name': 'gate', 'status': 'COMPLETED',
+                               'conclusion': 'SUCCESS'}]})
+    monkeypatch.setattr(selfedit, '_gh_pr_merge_squash',
+                        lambda n, subject, body: True)
     selfedit._ci_sweep_pushed_windows()
     assert selfedit._window_field(window_id, 'push_status') == 'pushed'
     # a healthy ending: no rollback file trash, window closes as done

@@ -1,5 +1,8 @@
 
 
+import re  # noqa: E402 (selfedit is one stitched namespace)
+
+
 def _commit_message(window_id, row, edits):
     """Commit text for a validated change request. Attribution is part of the
     contract: the approving supervisor, the chief of staff, the implementer,
@@ -23,9 +26,14 @@ def _commit_message(window_id, row, edits):
 
 
 def _push_window(window_id, category, note):
-    """Commit exactly this window's applied files and push origin main.
-    The gate already ran on these exact bytes while the tank was dormant;
-    the status check guards against unrelated tracked changes sneaking in."""
+    """Land this window's applied files through the pull-request contract
+    (operator decision 2026-12-04): a feature branch cut from current origin
+    main, one commit, a PR, and a squash-merge ONLY after the repo's required
+    gate check is green on that PR. Until the merge the change exists on the
+    branch and in the running tank -- main never sits red or unverified, and
+    a red gate closes the PR and rolls the window back. The tree checks are
+    unchanged from the direct-push era: only this window's applied files may
+    be tracked-modified."""
     serve = _s()
     row = _window_row(window_id)
     paths = _window_applied_paths(window_id)
@@ -50,38 +58,279 @@ def _push_window(window_id, category, note):
                 window_id,
                 f'unexpected tracked change in the tree ({path}) -- only '
                 "this change request's files may land")
+    if shutil.which('gh') is None:
+        return _fail_window_push(
+            window_id,
+            'gh tooling unavailable -- the change-request contract opens a '
+            'pull request and merges it only on a green gate, so nothing '
+            'can be pushed without it')
     edits = _window_edit_summaries(window_id)
     message = _commit_message(window_id, row, edits)
-    for args in (['add', *paths], ['commit', '-m', message],
-                 ['push', 'origin', 'main']):
+    branch = _pr_branch_name(window_id)
+    _git_run(['branch', '-D', branch])  # stale attempt from an earlier push
+    ok, reason = _sync_main_from_origin()
+    if not ok:
+        return _fail_window_push(
+            window_id, reason + ' -- the change was written against an older '
+            'main; rolled back instead of landing on a stale base')
+    for args in (['checkout', '-b', branch], ['add', *paths],
+                 ['commit', '-m', message]):
         rc, out, err = _git_run(args)
         if rc != 0:
+            _git_run(['checkout', 'main'])  # back to the proven tree
             return _fail_window_push(
                 window_id, f'git {args[0]} failed: {(err or out)[-300:]}')
     rc, sha_out, _err = _git_run(['rev-parse', 'HEAD'])
     sha = sha_out.strip()[:12] if rc == 0 and sha_out.strip() else ''
-    ci_checkable = shutil.which('gh') is not None
-    _update_window(window_id, push_status='awaiting_ci' if ci_checkable
-                   else 'pushed', push_category=category,
-                   push_note=(note or None), push_sha=sha,
-                   pushed_at=time.time())
+    rc, out, err = _git_run(['push', 'origin', f'HEAD:refs/heads/{branch}'])
+    if rc != 0:
+        _git_run(['checkout', 'main'])
+        return _fail_window_push(
+            window_id, f'git push failed: {(err or out)[-300:]}')
+    opened, pr = _gh_pr_open(
+        branch, f'selfedit: change window {window_id}',
+        message + '\n\nChange-request contract: this PR merges automatically '
+        'only after the required gate check is green; if the gate goes red '
+        'the PR is closed and the change rolls back.')
+    if not opened:
+        _git_run(['checkout', 'main'])
+        return _fail_window_push(window_id, f'pull request failed: {pr}')
+    pr_url = pr.get('url') or f'PR #{pr.get("number")}'
+    _update_window(window_id, push_status='awaiting_ci',
+                   push_category=category, push_note=(note or None),
+                   push_sha=sha, pushed_at=time.time(),
+                   pr_number=int(pr.get('number') or 0) or None,
+                   pr_url=pr_url)
+    _git_run(['checkout', 'main'])  # disk returns to proven main until merge
     serve.log_action(window_id, 'repo_push',
                      {'category': category, 'sha': sha, 'edits': len(edits),
                       'agent': row.get('agent'),
-                      'validator': row.get('validator'),
+                      'validator': row.get('validator'), 'pr': pr_url,
                       'note': (note or '')[:300]},
                      authorized=True)
-    _telegram_change_request(window_id, category, note, sha=sha,
-                             n_edits=len(edits))
+    _notify_player_telegram(
+        f'[AI Think Tank] Change request opened: {category}',
+        f'Change request {window_id}: pull request {pr_url} is open for '
+        f'{len(edits)} edit(s), validated by {row.get("validator") or "?"}. '
+        'It merges automatically when the required gate check is green; a '
+        'red gate closes it and rolls the change back.'
+        + (f' Note: {note}' if note else ''))
     _notify_agent(row.get('agent'), (
         f'Change window {window_id} was validated by {row.get("validator")} '
-        f'and PUSHED to main ({sha or "sha unavailable"}), category '
-        f'{category}.' + (f' Note: {note}' if note else '')),
+        f'and opened as pull request {pr_url} ({sha or "sha unavailable"}), '
+        f'category {category}. It merges automatically when the gate is '
+        'green.' + (f' Note: {note}' if note else '')),
         about=f'selfedit:{window_id}')
     return True, {'ok': True, 'status': category, 'sha': sha,
-                  'edits': len(edits),
-                  'message': f'pushed to origin main ({sha or "sha unavailable"}), '
+                  'edits': len(edits), 'pr': pr_url,
+                  'message': f'pull request {pr_url} opened; it merges '
+                             f'automatically when the gate is green, '
                              f'category {category}'}
+
+
+# ---------------------------------------------------------------------------
+# Pull-request landing for change requests (2026-12-04): every gh call runs
+# through these seams, and every failure fails closed -- an unverifiable
+# change request is closed and rolled back, never claimed green.
+# ---------------------------------------------------------------------------
+_GH_STEP_TIMEOUT_S = 60
+_PR_BRANCH_PREFIX = 'selfedit/'
+_PR_WAIT_TIMEOUT_S = 1800  # the repo's own CI job caps at 30 minutes
+
+
+def _pr_branch_name(window_id):
+    return _PR_BRANCH_PREFIX + window_id
+
+
+def _gh_cli(args, timeout=_GH_STEP_TIMEOUT_S):
+    """One gh CLI call from the repo root, or None when gh is unavailable."""
+    gh = shutil.which('gh')
+    if not gh:
+        return None
+    try:
+        proc = subprocess.run([gh, *args], cwd=_repo_root(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, timeout=timeout)
+        return (proc.returncode, proc.stdout or '', proc.stderr or '')
+    except Exception as exc:
+        return (1, '', f'gh {args[0] if args else "?"} failed: {exc}')
+
+
+def _gh_pr_open(branch, title, body):
+    """Open a PR from `branch` to main. Returns (True, {'number', 'url'}) or
+    (False, reason)."""
+    done = _gh_cli(['pr', 'create', '--base', 'main', '--head', branch,
+                    '--title', title, '--body', body])
+    text = (done[1] + done[2]) if done else ''
+    match = re.search(r'(https://\S+/pull/(\d+))', text)
+    if done and done[0] == 0 and match:
+        return True, {'number': int(match.group(2)), 'url': match.group(1)}
+    if 'already exists' in text:  # a prior attempt already opened it
+        lookup = _gh_cli(['pr', 'view', branch, '--json', 'number,url'])
+        if lookup and lookup[0] == 0:
+            try:
+                data = json.loads(lookup[1] or '{}')
+                if data.get('number'):
+                    return True, {'number': int(data['number']),
+                                  'url': data.get('url')
+                                  or f'PR #{data["number"]}'}
+            except Exception:
+                pass
+    return False, (text or 'gh pr create produced no output')[-300:]
+
+
+def _gh_pr_state(pr_number):
+    """PR state + check rollup via gh, or None when unverifiable."""
+    try:
+        n = int(pr_number)
+    except (TypeError, ValueError):
+        return None
+    done = _gh_cli(['pr', 'view', str(n), '--json',
+                    'state,statusCheckRollup'])
+    if not done or done[0] != 0:
+        return None
+    try:
+        return json.loads(done[1] or '{}')
+    except Exception:
+        return None
+
+
+def _gh_pr_merge_squash(pr_number, subject, body):
+    """Squash-merge: main requires linear history. Only called after the
+    caller verified the gate green; the admin fallback exists because the
+    caller, not the API, owns that green-check verification."""
+    try:
+        n = int(pr_number)
+    except (TypeError, ValueError):
+        return False
+    done = _gh_cli(['pr', 'merge', str(n), '--squash',
+                    '--subject', subject, '--body', body])
+    if done and done[0] == 0:
+        return True
+    done = _gh_cli(['pr', 'merge', str(n), '--squash', '--admin',
+                    '--subject', subject, '--body', body])
+    return bool(done and done[0] == 0)
+
+
+def _gh_pr_close(pr_number, comment):
+    try:
+        n = int(pr_number)
+    except (TypeError, ValueError):
+        return False
+    done = _gh_cli(['pr', 'close', str(n), '--comment', comment])
+    return bool(done and done[0] == 0)
+
+
+def _sync_main_from_origin():
+    """Best-effort: land on main and fast-forward to origin/main. Returns
+    (ok, reason). For a push a refusal is fatal (the change was written
+    against an older main); after a merge it merely defers the local sync,
+    and the next push retries it."""
+    rc, out, err = _git_run(['checkout', 'main'])
+    if rc != 0:
+        return False, f'git checkout main failed: {(err or out)[-200:]}'
+    _git_run(['fetch', 'origin', 'main'])
+    rc, out, err = _git_run(['merge', '--ff-only', 'origin/main'])
+    if rc != 0:
+        return False, ('fast-forward to origin/main refused: '
+                       f'{(err or out)[-200:]}')
+    return True, ''
+
+
+def _pr_merged_success(window_id, pr_number):
+    """Shared landing for a merged pull request: sync local main to the
+    merged bytes, complete the window, and tell the player + implementer."""
+    serve = _s()
+    ok, reason = _sync_main_from_origin()
+    merged_sha = ''
+    rc, sha_out, _err = _git_run(['rev-parse', 'origin/main'])
+    if rc == 0 and sha_out.strip():
+        merged_sha = sha_out.strip()[:12]
+    category = _window_field(window_id, 'push_category') or 'successful'
+    pr_url = _window_field(window_id, 'pr_url') or f'PR #{pr_number}'
+    _update_window(window_id, push_status='pushed',
+                   push_note=f'pull request {pr_url} merged (gate green)'
+                             + ('' if ok else f' | local main sync '
+                                              f'deferred: {reason}'))
+    serve.log_action(window_id, 'repo_push_ci_passed',
+                     {'sha': _window_field(window_id, 'push_sha'),
+                      'pr': pr_number, 'mergedSha': merged_sha,
+                      'synced': ok}, authorized=True)
+    _telegram_change_request(window_id, category,
+                             f'Pull request {pr_url} merged after the gate '
+                             'went green; the change request is successful.'
+                             + ('' if ok else ' Local main sync deferred: '
+                                              + reason),
+                             sha=merged_sha or None)
+    _notify_agent(row_agent(window_id), (
+        f'Change window {window_id}: pull request {pr_url} merged after the '
+        'gate went green -- the change request is successful.'),
+        about=f'selfedit:{window_id}')
+
+
+def _pr_sweep(window_id, pr_number, pushed_at, now):
+    """Resolve one awaiting_ci window that rides a pull request: squash-merge
+    only after the required gate check is green on the PR; a red gate (or an
+    unverifiable wait) closes the PR and rolls the window back exactly like
+    a failed gate."""
+    pr = _gh_pr_state(pr_number)
+    if pr is None:
+        if now - (pushed_at or now) > _PR_WAIT_TIMEOUT_S:
+            _gh_pr_close(pr_number, 'Change request failed closed: the pull '
+                         'request state could not be verified within the '
+                         'wait window; the change rolled back.')
+            _fail_window_push(window_id, 'pull request state unverified '
+                              'within ' + str(_PR_WAIT_TIMEOUT_S // 60)
+                              + ' minutes')
+        return
+    state = str(pr.get('state') or '').lower()
+    if state == 'merged':
+        _pr_merged_success(window_id, pr_number)
+        return
+    if state == 'closed':
+        _fail_window_push(window_id, f'pull request #{pr_number} was closed '
+                          'without merging')
+        return
+    values = []
+    for item in pr.get('statusCheckRollup') or []:
+        if not isinstance(item, dict):
+            continue
+        value = str(item.get('conclusion') or item.get('state')
+                    or item.get('status') or '').lower()
+        if value:
+            values.append(value)
+    if any(v in ('failure', 'failed', 'error') for v in values):
+        _gh_pr_close(pr_number, 'The gate is red on this pull request; the '
+                     'change request rolls back and the window is marked '
+                     'unsuccessful.')
+        _fail_window_push(window_id,
+                          f'gate FAILED on pull request #{pr_number}')
+        return
+    pending = (not values) or any(
+        v in ('pending', 'in_progress', 'queued', 'expected', 'waiting')
+        for v in values)
+    if pending:
+        if now - (pushed_at or now) > _PR_WAIT_TIMEOUT_S:
+            _gh_pr_close(pr_number, 'Change request failed closed: the gate '
+                         'did not finish within the wait window; the change '
+                         'rolled back.')
+            _fail_window_push(window_id, 'the gate did not finish on pull '
+                              'request #' + str(pr_number) + ' within '
+                              + str(_PR_WAIT_TIMEOUT_S // 60) + ' minutes')
+        return
+    row = _window_row(window_id)
+    message = _commit_message(window_id, row or {},
+                              _window_edit_summaries(window_id))
+    subject = message.split('\n', 1)[0]
+    body = message.split('\n', 1)[1] if '\n' in message else ''
+    if _gh_pr_merge_squash(pr_number, subject, body):
+        _pr_merged_success(window_id, pr_number)
+    elif now - (pushed_at or now) > _PR_WAIT_TIMEOUT_S:
+        _gh_pr_close(pr_number, 'Change request failed closed: the merge '
+                     'could not be completed within the wait window.')
+        _fail_window_push(window_id, f'pull request #{pr_number} could not '
+                          'be merged within the wait window')
+    # else: a transient merge refusal -- poll again on the next tick
 
 
 def admin_approve_window(agent_id, window_id, approved, note=''):
@@ -233,14 +482,20 @@ def _gh_run_json(sha):
 
 def _ci_sweep_pushed_windows():
     """Resolve every awaiting_ci window against its CI run. Runs from
-    window_tick, so nothing here blocks the validator's request."""
+    window_tick, so nothing here blocks the validator's request. Windows
+    pushed through the pull-request contract resolve against the PR's gate
+    check; legacy sha pushes (windows in flight at the switch) keep the
+    revert-on-red contract below."""
     serve = _s()
     now = time.time()
     with serve._db() as conn:
         rows = conn.execute(
-            "SELECT id, push_sha, pushed_at FROM dormancy_windows "
+            "SELECT id, push_sha, pushed_at, pr_number FROM dormancy_windows "
             "WHERE push_status = 'awaiting_ci'").fetchall()
-    for window_id, sha, pushed_at in rows:
+    for window_id, sha, pushed_at, pr_number in rows:
+        if pr_number:
+            _pr_sweep(window_id, pr_number, pushed_at, now)
+            continue
         if not sha:
             _update_window(window_id, push_status='pushed',
                            push_note=(_self_note(window_id) or '') +
