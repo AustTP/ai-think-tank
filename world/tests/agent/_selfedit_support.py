@@ -109,6 +109,20 @@ def _notify_log(monkeypatch):
     return notes
 
 
+def _patch_gh_pr(monkeypatch, state=None, merge=True):
+    """Pull-request contract seams: every gh CLI call is faked, no network.
+    `state` (when given) is returned by _gh_pr_state for sweep tests."""
+    monkeypatch.setattr(
+        selfedit, '_gh_pr_open',
+        lambda branch, title, body: (
+            True, {'number': 42, 'url': 'https://github.com/x/y/pull/42'}))
+    if state is not None:
+        monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: state)
+    monkeypatch.setattr(selfedit, '_gh_pr_merge_squash',
+                        lambda n, subject, body: merge)
+    monkeypatch.setattr(selfedit, '_gh_pr_close', lambda n, comment: True)
+
+
 def _fire_window(start_ts, duration_min=15):
     selfedit._window_record('win-live', selfedit.time.time(), 'worker',
                             _window_slot(), '03:10', start_ts,

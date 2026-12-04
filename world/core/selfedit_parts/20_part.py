@@ -417,7 +417,12 @@ _DORMANCY_WINDOW_COLUMNS = (
     ('vetoed_by', 'TEXT'),
     ('vetoed_at', 'REAL'),
     ('veto_reason', 'TEXT'),
-    ('veto_token', 'TEXT'))
+    ('veto_token', 'TEXT'),
+    # Pull-request contract (operator decision, 2026-12-04): pushes land
+    # through a PR that squash-merges only after the required gate check is
+    # green; the PR identity rides the window for the CI sweep.
+    ('pr_url', 'TEXT'),
+    ('pr_number', 'INTEGER'))
 
 
 def _ensure_windows_table(conn):

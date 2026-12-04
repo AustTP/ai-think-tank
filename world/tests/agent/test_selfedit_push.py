@@ -30,7 +30,7 @@ import sqlite3  # noqa: E402
 from _selfedit_support import (  # noqa: E402,F401
     fake_repo, _approve, _patch_player_approval, _patch_roster, _arm_edit,
     _notify_log, _fake_test_gate, _MARK, _window_slot,
-    _window_slot_time)
+    _window_slot_time, _patch_gh_pr)
 
 
 def _fire_requested_window(window_id):
@@ -54,7 +54,6 @@ def _fake_git(monkeypatch, plan=None):
         if step == 'rev-parse':
             return 0, 'abcdef123456\n', ''
         return plan.get(step, (0, '', ''))
-
     monkeypatch.setattr(selfedit, '_git_run', fake)
     return calls
 
@@ -150,7 +149,7 @@ def test_only_the_validator_may_decide(fake_repo, monkeypatch):
     assert selfedit.status_snapshot()[0]['status'] == 'applied'
 
 
-def test_clean_approval_pushes_to_main(fake_repo, monkeypatch):
+def test_clean_approval_opens_a_pull_request(fake_repo, monkeypatch):
     _, world = fake_repo
     window_id, edit_id, _other = _book_window(monkeypatch, fake_repo)
     monkeypatch.setattr(serve, '_set_dormant', lambda v: None)
@@ -159,30 +158,45 @@ def test_clean_approval_pushes_to_main(fake_repo, monkeypatch):
     _notify_log(monkeypatch)
     selfedit.apply_pass()
     calls = _fake_git(monkeypatch)
+    _patch_gh_pr(monkeypatch)
     telegrams = _watch_push_outcome(monkeypatch)
     ok, payload = selfedit.validate_window('reviewer', window_id, True,
                                            '', False)
     assert ok is True and payload['status'] == 'successful', payload
     assert payload['sha'] == 'abcdef123456'
+    assert payload['pr'] == 'https://github.com/x/y/pull/42'
     assert calls[0] == ['status', '--porcelain']
     added = next(c for c in calls if c and c[0] == 'add')
     assert 'world/gear.py' in added[1:]
     commit = next(c for c in calls if c and c[0] == 'commit')
     assert f'selfedit: change window {window_id}' in commit[2]
     assert 'Implemented by worker; validated by reviewer.' in commit[2]
-    assert ['push', 'origin', 'main'] in calls
-    # 2026-11-07 CI gate: the push lands awaiting_ci; a green CI sweep
-    # completes the change request as successful.
+    push = next(c for c in calls if c and c[0] == 'push')
+    assert push[:2] == ['push', 'origin']
+    assert 'refs/heads/selfedit/' in push[2]
+    # 2026-12-04 PR contract: the push lands awaiting_ci with the PR identity
+    # recorded; the tank merges only when the repo's gate check is green.
     assert selfedit._window_field(window_id, 'push_status') == 'awaiting_ci'
     assert selfedit._window_field(window_id, 'push_category') == 'successful'
     assert selfedit._window_field(window_id, 'push_sha') == 'abcdef123456'
-    assert any('SUCCESSFUL' in body and 'UNSUCCESSFUL' not in body
+    assert selfedit._window_field(window_id, 'pr_number') == 42
+    assert selfedit._window_field(window_id, 'pr_url') \
+        == 'https://github.com/x/y/pull/42'
+    assert any('pull request' in body and 'automatically when' in body
                for _s, body in telegrams)
-    monkeypatch.setattr(selfedit, '_gh_run_json', lambda sha: [
-        {'databaseId': 1, 'status': 'completed', 'conclusion': 'success'}])
+    # The tree returns to proven main while the PR waits for the gate.
+    checkouts = [c for c in calls if c and c[0] == 'checkout']
+    assert ['checkout', 'main'] in checkouts
+    # Green gate: the sweep squash-merges the PR and completes the request.
+    monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: {
+        'state': 'OPEN',
+        'statusCheckRollup': [{'name': 'gate', 'status': 'COMPLETED',
+                               'conclusion': 'SUCCESS'}]})
     selfedit._ci_sweep_pushed_windows()
     assert selfedit._window_field(window_id, 'push_status') == 'pushed'
-    assert 'CI green' in (selfedit._window_field(window_id, 'push_note') or '')
+    assert 'merged' in (selfedit._window_field(window_id, 'push_note') or '')
+    assert any('SUCCESSFUL' in body and 'UNSUCCESSFUL' not in body
+               for _s, body in telegrams)
     with sqlite3.connect(serve.DB_PATH) as conn:
         events = [r[0] for r in conn.execute(
             'SELECT details FROM action_log WHERE agent_id = ? '
@@ -201,6 +215,7 @@ def test_issues_require_note_then_push(fake_repo, monkeypatch):
     # the window needed in-window remediation before the gate passed
     selfedit._update_window(window_id, remediation_used=1)
     calls = _fake_git(monkeypatch)
+    _patch_gh_pr(monkeypatch)
     _watch_push_outcome(monkeypatch)
     ok, payload = selfedit.validate_window('reviewer', window_id, True, '',
                                            False)
@@ -226,6 +241,7 @@ def test_validator_flagged_issues_also_require_note(fake_repo, monkeypatch):
     _notify_log(monkeypatch)
     selfedit.apply_pass()
     calls = _fake_git(monkeypatch)
+    _patch_gh_pr(monkeypatch)
     telegrams = _watch_push_outcome(monkeypatch)
     ok, payload = selfedit.validate_window('reviewer', window_id, True, '',
                                            True)
@@ -235,8 +251,9 @@ def test_validator_flagged_issues_also_require_note(fake_repo, monkeypatch):
         'reviewer', window_id, True,
         'naming is off but the behavior is right', True)
     assert ok is True and payload['status'] == 'successful_with_issues'
-    assert any('SUCCESSFUL WITH ISSUES' in body
-               for _s, body in telegrams)
+    assert any('opened: successful_with_issues' in subject
+               or 'SUCCESSFUL WITH ISSUES' in body
+               for subject, body in telegrams)
 
 
 def test_validator_denial_rolls_back(fake_repo, monkeypatch):
@@ -282,7 +299,9 @@ def test_push_failure_rolls_back(fake_repo, monkeypatch):
     ok, payload = selfedit.validate_window('reviewer', window_id, True, '',
                                            False)
     assert ok is True and payload['status'] == 'unsuccessful', payload
-    assert ['push', 'origin', 'main'] in calls
+    push = next(c for c in calls if c and c[0] == 'push')
+    assert push[:2] == ['push', 'origin']
+    assert 'refs/heads/selfedit/' in push[2]
     assert selfedit._window_field(window_id, 'push_category') \
         == 'unsuccessful'
     assert selfedit.status_snapshot()[0]['status'] == 'rolled_back'
@@ -434,6 +453,7 @@ def test_validator_turn_pushes_while_dormant(fake_repo, monkeypatch):
     _notify_log(monkeypatch)
     selfedit.apply_pass()
     calls = _fake_git(monkeypatch)
+    _patch_gh_pr(monkeypatch)
     telegrams = _watch_push_outcome(monkeypatch)
     seen = {}
 
@@ -449,11 +469,14 @@ def test_validator_turn_pushes_while_dormant(fake_repo, monkeypatch):
     assert '-SPEED = 2' in seen['brief']['diff']
     assert '+SPEED = 3' in seen['brief']['diff']
     assert 'ALL GREEN' in seen['brief']['tail']
-    assert ['push', 'origin', 'main'] in calls
+    push = next(c for c in calls if c and c[0] == 'push')
+    assert push[:2] == ['push', 'origin']
+    assert 'refs/heads/selfedit/' in push[2]
     assert selfedit._window_field(window_id, 'validator_status') == 'approved'
     assert selfedit._window_field(window_id, 'push_category') == 'successful'
     assert selfedit._window_field(window_id, 'gate_tail') == 'ALL GREEN'
-    assert any('SUCCESSFUL' in body for _s, body in telegrams)
+    assert any('pull request' in body and 'automatically when' in body
+               for _s, body in telegrams)
     ok, payload = selfedit.run_validator_review(
         window_id, decider=lambda w, v, b: {'approved': True})
     assert ok is False and 'not awaiting validation' in payload['error']
@@ -468,6 +491,7 @@ def test_validator_turn_transport_failure_retries(fake_repo, monkeypatch):
     _notify_log(monkeypatch)
     selfedit.apply_pass()
     _fake_git(monkeypatch)
+    _patch_gh_pr(monkeypatch)
     _watch_push_outcome(monkeypatch)
 
     def broken(win, validator, brief):
@@ -499,6 +523,7 @@ def test_validator_turn_requires_note_for_issues(fake_repo, monkeypatch):
     _notify_log(monkeypatch)
     selfedit.apply_pass()
     calls = _fake_git(monkeypatch)
+    _patch_gh_pr(monkeypatch)
     _watch_push_outcome(monkeypatch)
 
     first = lambda w, v, b: {'approved': True, 'note': '',
@@ -743,6 +768,7 @@ def test_admin_mode_still_needs_both_approvals(fake_repo, monkeypatch):
     window_id = _book_admin_window(monkeypatch, fake_repo)
     _ready_for_validation(monkeypatch)
     calls = _fake_git(monkeypatch)
+    _patch_gh_pr(monkeypatch)
     _watch_push_outcome(monkeypatch)
     ok, payload = selfedit.validate_window('reviewer', window_id, True,
                                            '', False)
@@ -752,9 +778,12 @@ def test_admin_mode_still_needs_both_approvals(fake_repo, monkeypatch):
     # The admin's approval then completes the same window.
     ok, payload = selfedit.admin_approve_window('chief', window_id, True, 'ok')
     assert ok is True and payload['status'] == 'successful', payload
-    # 2026-11-07 CI gate: the push lands awaiting_ci; a green sweep closes it.
+    # 2026-12-04 PR contract: the push lands awaiting_ci; a green gate sweep
+    # squash-merges the PR and completes the change request.
     assert selfedit._window_field(window_id, 'push_status') == 'awaiting_ci'
-    monkeypatch.setattr(selfedit, '_gh_run_json', lambda sha: [
-        {'databaseId': 1, 'status': 'completed', 'conclusion': 'success'}])
+    monkeypatch.setattr(selfedit, '_gh_pr_state', lambda n: {
+        'state': 'OPEN',
+        'statusCheckRollup': [{'name': 'gate', 'status': 'COMPLETED',
+                               'conclusion': 'SUCCESS'}]})
     selfedit._ci_sweep_pushed_windows()
     assert selfedit._window_field(window_id, 'push_status') == 'pushed'
