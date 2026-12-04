@@ -1,0 +1,95 @@
+> Research pass 2026-12-04 (operator), sources: ElevenLabs docs, HeyGen
+> developer docs, Rhubarb 1.14 README (local). Fold these into practice;
+> do not re-research before a pipeline decision.
+
+---
+name: series-lessons-learned
+description: External lessons for the series pipeline - ElevenLabs delivery/pronunciation rules, HeyGen v3 lipsync endpoint (v1/v2 sunset), Rhubarb accuracy tips, animatic-to-production discipline. Read alongside the four series-*.md lane docs.
+license: MIT
+metadata:
+  author: operator
+  version: "1.0.0"
+---
+
+# Series Pipeline Lessons Learned
+
+## ElevenLabs (elevenlabs.io/docs, fetched 2026-12-04)
+- **Pronunciation of names is the top failure mode.** Multilingual v2 does
+  NOT support phoneme tags. For character names (Dara, Okafor, Priya,
+  Raman, Milo, Vance) build a per-cast pronunciation list in `cast.json`
+  and either upload a PLS pronunciation dictionary (alias or phoneme
+  lexemes) or respell stubborn names phonetically. Test each name with
+  the chosen voice before batch synthesis.
+- **Pause control differs by model.** Multilingual v2 supports
+  `<break time="x.xs"/>` (up to ~3s; too many tags cause instability -
+  artifacts, speed-ups). Eleven v3/v4 do NOT support break tags: use
+  ellipses, punctuation and text structure instead.
+- **eleven_v4 is the current best model** for delivery control: audio
+  tags (`[whispers]`, `[sighs]`, `[laughs]`, `[sarcastic]`), emphasis via
+  capitalization, multi-speaker dialogue. It can follow tags even when
+  the voice was not trained on that delivery, though results are better
+  when the delivery exists in the voice's data. BEFORE switching the
+  cast to v4: one sample call, compare credits-per-character against
+  multilingual v2 (v4 may cost more credits), and compare character.
+  If v4 is adopted, the dialogue table's `delivery` cue can be rendered
+  as an audio tag prefix - on v2 it cannot, so leave delivery out of
+  the synthesized text.
+- **Voice settings are part of the cast.** stability, similarity_boost
+  and style live per-voice in `cast.json`; speed 0.7-1.2 (extremes
+  degrade quality). Do not re-tune mid-scene.
+- **Text normalization:** numbers, dates, phone numbers and URLs are
+  read oddly by smaller models; multilingual v2 generalizes well but
+  verify lines containing badge codes or timestamps, and spell out
+  tokens that read wrong (respell, never paraphrase).
+- **Distinct library voices per character** is the endorsed multi-speaker
+  pattern - matches the cast.json design already in place.
+- Professional Voice Clones underperform on v3; use v4 if a PVC is ever
+  needed.
+
+## HeyGen (developers.heygen.com, fetched 2026-12-04)
+- **v1/v2 endpoints passed their sunset 2026-10-31** and are being
+  removed. All tank HeyGen calls must be v3.
+- **The lip-sync problem has a direct endpoint:** `POST /v3/lipsyncs`
+  with `{video: {type: asset_id|url}, audio: {type: asset_id|url},
+  mode: "speed"|"precision"}` - bring your own video and audio, the
+  engine redraws the mouth. Poll `GET /v3/lipsyncs/{id}`
+  (pending -> running -> completed|failed); `video_url` is presigned on
+  completion. This is the exact "video file + voiceover" use case.
+- **Upload, don't host:** the set repo is PRIVATE, so renders cannot be
+  fetched from a public URL. Upload via `POST /v3/assets` and pass
+  `asset_id`. (Public raw URLs from a private repo will 400
+  `download_failed`.)
+- Useful options: partial lipsync via `start_time`/`end_time`,
+  `keep_the_same_format`, `fps_mode: "cfr"`, `callback_url` webhooks,
+  batches for many shots. `enable_dynamic_duration` defaults true -
+  output length follows the audio.
+- Speed mode = drafts; **Precision mode = final quality**. Iterate in
+  speed, render the comparison shot in precision.
+- Respect `Retry-After` on 429; back off, never retry-spam.
+- HeyGen Avatar 6 (`POST /v3/models/avatars`): photo + audio -> talking
+  video. HeyGen Video 1 (`POST /v3/models/videos`): prompt/image ->
+  video WITH sound, including cartoon/mascot characters - the stylized
+  path if we ever want generated inserts.
+
+## Rhubarb 1.14 (local README, upstream)
+- **Always pass `--dialog <script file>`** with the verbatim line text.
+  Recognition prefers words/phrases from the dialog file, which
+  produces far more reliable cues even when the audio deviates slightly.
+  Our lane already has the text - pass it.
+- `extendedShapes` defaults to `GHX`. G = closed variant of talking
+  mouths, H = long "L" (needs a visible tongue - pointless if the head
+  angle never shows it), X = relaxed idle. Decide per character whether
+  the art style can express G/X distinctly; if not, restrict
+  extendedShapes rather than modeling duplicates.
+- `--machineReadable` emits JSON status on stderr (start/progress/
+  success/failure) - use it for batch scripts instead of parsing prose.
+- The last TSV cue is always a closed mouth at the recording's end.
+- Preston Blair shape names exist only as an export mapping for
+  OpenToonz - stick to the alphabetical A-X names everywhere else.
+
+## Animatic-to-production discipline
+- The animatic locks TIMING, STAGING and SEQUENCE ORDER; the rough-cut
+  review locks CAMERA LANGUAGE. Polish before approval is wasted work -
+  the lane docs encode this as gates for exactly this reason.
+- Keep 24 fps target; 12 fps with frame doubling is acceptable for
+  blockout animatics if CPU-bound (document the drop).

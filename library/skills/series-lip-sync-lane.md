@@ -29,6 +29,12 @@ metadata:
 - Reference binary: `/home/ubuntu/tools/Rhubarb-Lip-Sync-1.14.0-Linux/`
   ships an **x86-64** binary; this VM is **aarch64**, so it cannot run
   here. Use the espeak-ng lane below until an ARM build exists.
+- Rhubarb accuracy lessons (from the upstream README): when Rhubarb
+  becomes runnable, ALWAYS pass `--dialog <file>` containing the
+  verbatim line - script-biased recognition is the single biggest
+  accuracy lever. Default `extendedShapes GHX`; restrict it per
+  character if the art style cannot express G (closed) / X (idle)
+  distinctly. `--machineReadable` gives JSON progress for batch runs.
 - `espeak-ng -x "<line text>"` prints IPA phonemes. Map phonemes to the
   A-X shapes with the script at `world/scripts/phonemes_to_visemes.py`
   (create it if missing): a table IPA-to-shape plus word-boundary rests,
@@ -56,13 +62,18 @@ metadata:
 4. Wide/medium shots and every ensemble shot come from this lane.
 
 ## HeyGen lane (close-up comparison test only)
-- Key: `HEYGEN_API_KEY` in `.env` (valid; ~1,249 stock avatars listed).
-- Use it for ONE close-up pilot shot: upload the shot's video + the
-  character's voiceover, receive a lip-synced video, and file it in the
-  set repo under `heygen-test/` for comparison against the viseme lane.
-- Read HeyGen's current API docs before the first call (endpoints move);
-  the contract is video+audio in, video out. If the account's plan
-  rejects API video generation, report that and stop - do not retry-spam.
+- Key: `HEYGEN_API_KEY` in `.env` (valid). **v1/v2 endpoints sunset
+  2026-10-31 - use v3 only.**
+- The direct call for our use case (own video + own audio):
+  `POST /v3/lipsyncs` `{video: {type: asset_id, asset_id: ...},
+  audio: {type: asset_id, asset_id: ...}, mode: "speed"}`, then poll
+  `GET /v3/lipsyncs/{id}` until completed; download the presigned
+  `video_url`. Render the comparison shot with `mode: "precision"`.
+- Upload both files via `POST /v3/assets` first - the set repo is
+  PRIVATE, so public raw URLs fail with `download_failed`.
+- Iterate in speed mode, never retry-spam a 429 (respect `Retry-After`).
+  File the result under `heygen-test/` in the set repo. Full details:
+  `series-lessons-learned.md`.
 
 ## What "done" looks like for the pilot
 - One scene: dialogue.json + cast.json + per-line WAVs + per-line

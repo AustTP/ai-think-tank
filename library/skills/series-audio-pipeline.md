@@ -45,6 +45,25 @@ in after synthesis. The table is the single source the lip-sync lane reads.
 - Casting: `GET /v1/voices` returns the available library voices - pick
   one voice id per character, record it in `cast.json`, verify each
   candidate with one short test call before committing the cast.
+  `cast.json` also carries per-voice settings (stability,
+  similarity_boost, style) - settings are part of the cast; never
+  re-tune mid-scene.
+
+## Delivery and pronunciation (do not skip)
+- Character names (Dara, Okafor, Priya, Raman, Milo, Vance) WILL be
+  mispronounced by the model. Test each name with the chosen voice;
+  fix stubborn ones by phonetic respelling or an alias pronunciation
+  dictionary (PLS). Keep a per-cast pronunciation list in `cast.json`.
+- Multilingual v2 supports `<break time="x.xs"/>` for pauses (max ~3s;
+  too many tags cause instability). It does NOT support phoneme tags.
+- BEFORE locking the model for the cast: one sample call on
+  `eleven_v4` and compare (a) credits per character vs multilingual v2
+  and (b) character quality. v4 supports audio tags such as
+  `[whispers]`/`[sighs]`/`[sarcastic]` - on v4 the dialogue table's
+  `delivery` cue may be rendered as a tag prefix; on v2 it cannot, so
+  leave the cue out of the synthesized text.
+- Verify lines containing numbers, times or codes: spell out tokens
+  that read wrong (respell only, never paraphrase).
 - When active: `POST /v1/text-to-speech/{voice_id}?output_format=mp3_44100_128`
   with `{"text": ..., "model_id": "eleven_multilingual_v2"}`. One call per
   line. Cast each character to one stock voice id recorded in
