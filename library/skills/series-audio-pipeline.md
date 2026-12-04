@@ -35,18 +35,23 @@ in after synthesis. The table is the single source the lip-sync lane reads.
 - Key: `ELEVENLABS_API_KEY` in the repo `.env` and `/etc/think-tank.env`.
   It is TTS-scoped (no `user_read`; voice listing and subscription endpoints
   return permission errors - that is expected, do not retry them).
-- As of 2026-12-04 the account is on the free tier: synthesis on library
-  voices returns HTTP 402 `paid_plan_required`. **Do not burn attempts
-  retrying it.** The lane activates when the operator upgrades to a paid
-  plan; until then skip to Lane 2 for anything audible.
+- As of 2026-12-04 the account is on the **Starter** tier (subscription
+  active; ~40,000 credits/month, verified by `GET /v1/user/subscription`).
+  The key has full scopes: voices listing and subscription both work.
+  Credit budget: the pilot scene must stay under 6,000 credits total;
+  check `character_count`/`character_limit` from the subscription endpoint
+  before large batches and stop with a clear report when the budget
+  would be exceeded.
+- Casting: `GET /v1/voices` returns the available library voices - pick
+  one voice id per character, record it in `cast.json`, verify each
+  candidate with one short test call before committing the cast.
 - When active: `POST /v1/text-to-speech/{voice_id}?output_format=mp3_44100_128`
   with `{"text": ..., "model_id": "eleven_multilingual_v2"}`. One call per
   line. Cast each character to one stock voice id recorded in
   `library/series/pilot/cast.json` (`{"moss": {"voice_id": "...", "notes": ...}}`)
   and reuse it - never re-cast mid-scene.
-- Credit budget: the pilot scene must stay under 6,000 credits total
-  (key currently holds 10,000). Count characters of `text` before each call
-  and stop with a clear report when the budget would be exceeded.
+- Credit budget: see Lane 1 above (Starter tier active; pilot scene
+  stays under 6,000 credits).
 
 ## Lane 2: espeak-ng scratch audio (works now, ARM VM)
 - `espeak-ng -v <voice> -s <wpm> -w out.wav "<line>"` synthesizes WAV to file
