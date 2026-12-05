@@ -68,11 +68,46 @@ def _safe_render_name(name):
     return (base or 'render')[:64]
 
 
-def _build_wrapper(user_script, out_path, samples, res_x, res_y):
+def _build_wrapper(user_script, out_path, samples, res_x, res_y,
+                   animation=None):
     """The executed wrapper: run the agent's scene code first, THEN force
     the guardrails and render exactly once. Forcing after user code means a
     scene that sets wild values still lands within caps, and the render
-    target is ours no matter what the script assigned."""
+    target is ours no matter what the script assigned.
+    animation=(start, end, fps) adds the viseme-lane video mode (2026-12-05):
+    the wrapper itself renders the frame range to FFMPEG MP4 -- agents can
+    still not call bpy.ops.render.render, they just shape the scene; the
+    still render is skipped because a tank-managed animation replaces it."""
+    if animation:
+        start, end, fps = animation
+        out_video = out_path[:-4] + '.mp4'
+        return (
+            "import bpy, sys\n"
+            "scene = bpy.context.scene\n"
+            "# --- agent scene code ---\n"
+            + user_script + "\n"
+            "# --- guardrails (forced after agent code) ---\n"
+            # Re-ref the scene: open_mainfile inside agent code invalidates
+            # the wrapper's original handle (stella live hit: 'StructRNA of
+            # type Scene has been removed').
+            "scene = bpy.context.scene\n"
+            "scene.render.engine = 'CYCLES'\n"
+            "scene.cycles.device = 'CPU'\n"
+            "scene.cycles.use_denoising = False\n"  # no OIDN in Ubuntu build
+            f"scene.cycles.samples = max(1, min(int(scene.cycles.samples or 1), {samples}))\n"
+            f"scene.render.resolution_x = min(int(scene.render.resolution_x or {res_x}), {res_x})\n"
+            f"scene.render.resolution_y = min(int(scene.render.resolution_y or {res_y}), {res_y})\n"
+            f"scene.render.fps = min(max(1, int({fps})), 30)\n"
+            f"scene.frame_start = {start}\n"
+            f"scene.frame_end = {end}\n"
+            "scene.render.image_settings.file_format = 'FFMPEG'\n"
+            "scene.render.ffmpeg.format = 'MPEG4'\n"
+            "scene.render.ffmpeg.codec = 'H264'\n"
+            "scene.render.ffmpeg.constant_rate_factor = 'MEDIUM'\n"
+            f"scene.render.filepath = {out_video!r}\n"
+            "bpy.ops.render.render(animation=True)\n"
+            "print('BLENDER_TANK_RENDER_DONE')\n"
+        )
     return (
         "import bpy, sys\n"
         "scene = bpy.context.scene\n"
@@ -117,13 +152,32 @@ def _blender_render(agent_id, args):
     except (TypeError, ValueError):
         return False, {'error': 'malformed numeric arg'}
 
+    # Viseme-lane video mode (2026-12-05, live hit task-38758): the still
+    # wrapper cannot emit animation -- the blender animation render belongs
+    # to the guardrail layer, not to agent scripts. animation=true switches
+    # the wrapper to one FFMPEG MP4 over [frameStart..frameEnd] at fps.
+    animation = None
+    if args.get('animation'):
+        try:
+            fstart = int(args.get('frameStart') or 1)
+            fend = int(args.get('frameEnd') or 1)
+            fps = int(args.get('fps') or 24)
+        except (TypeError, ValueError):
+            return False, {'error': 'malformed animation arg'}
+        if fend < fstart or fend - fstart > 480:
+            return False, {'error': ('frameEnd-frameStart must be positive '
+                                     f'and at most 480 (got {fstart}..{fend})')}
+        animation = (fstart, fend, fps)
+
     out_dir = os.path.join(LIBRARY_DIR, _BLENDER_RENDERS_SUBDIR, agent_id)
     os.makedirs(out_dir, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     name = _safe_render_name(args.get('output'))
-    out_path = os.path.join(out_dir, f'{stamp}-{name}.png')
+    ext = '.mp4' if animation else '.png'
+    out_path = os.path.join(out_dir, f'{stamp}-{name}{ext}')
 
-    wrapper = _build_wrapper(script, out_path, samples, res_x, res_y)
+    wrapper = _build_wrapper(script, out_path, samples, res_x, res_y,
+                             animation=animation)
     tmpdir = tempfile.mkdtemp(prefix='blender-tank-')
     wrapper_path = os.path.join(tmpdir, 'scene_wrapper.py')
     try:
@@ -182,20 +236,29 @@ _BLENDER_TOOL = {
     'type': 'function',
     'function': {
         'name': 'blender_render',
-        'description': 'Render an image with headless Blender (Cycles, '
-                       'CPU). Pass `script`: your bpy scene code (add '
-                       'objects, lights, camera -- do NOT call '
-                       'bpy.ops.render.render yourself; the wrapper renders '
-                       'once after your code with guardrails: samples and '
-                       'resolution are capped, denoising is off, output is '
-                       'a PNG under library/renders/<your-id>/ which you '
-                       'can read back via local_file). Runs are logged and '
-                       'time-capped.',
+        'description': 'Render an image OR a video with headless Blender '
+                       '(Cycles, CPU). Pass `script`: your bpy scene code '
+                       '(add objects, lights, camera, shape-key keyframes -- '
+                       'do NOT call bpy.ops.render.render yourself; the '
+                       'wrapper renders after your code with guardrails: '
+                       'samples and resolution are capped, denoising is '
+                       'off, output is confined to '
+                       'library/renders/<your-id>/ which you can read back '
+                       'via local_file. Runs are logged and '
+                       'time-capped. Default output is ONE PNG still. To '
+                       'render an ANIMATION (e.g. a viseme lip-sync shot), '
+                       'pass animation=true plus frameStart, frameEnd, fps '
+                       'and you get one H264 MP4 over that frame range '
+                       '(max 480 frames per call; split longer shots).',
         'parameters': {
             'type': 'object',
             'properties': {
                 'script': {'type': 'string',
-                           'description': 'bpy scene code, no render call.'},
+                           'description': 'bpy scene code, no render call. '
+                                          'Open saved .blend files rather '
+                                          'than importing GLB (the headless '
+                                          'glTF importer needs numpy, which '
+                                          'the bundled Python lacks).'},
                 'output': {'type': 'string',
                            'description': 'Output file base name '
                                           '(default "render").'},
@@ -209,6 +272,20 @@ _BLENDER_TOOL = {
                 'timeoutS': {'type': 'integer',
                              'description': 'Hard kill after N seconds '
                                             '(default 300, cap 900).'},
+                'animation': {'type': 'boolean',
+                              'description': 'Render a video instead of a '
+                                             'still (FFMPEG H264 MP4).'},
+                'frameStart': {'type': 'integer',
+                               'description': 'First frame when '
+                                              'animation=true (default 1).'},
+                'frameEnd': {'type': 'integer',
+                             'description': 'Last frame when animation=true '
+                                            '(inclusive; frameEnd-'
+                                            'frameStart max 480).'},
+                'fps': {'type': 'integer',
+                        'description': 'Frames per second when '
+                                       'animation=true (default 24, '
+                                       'cap 30).'},
             },
             'required': ['script'],
         },

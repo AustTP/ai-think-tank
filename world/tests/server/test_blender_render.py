@@ -188,6 +188,135 @@ class RenderRun(unittest.TestCase):
         self.assertEqual(la.call_args[0][1], 'blender_render')
 
 
+class AnimationMode(unittest.TestCase):
+    """The viseme-lane video mode (2026-12-05, live hit task-38758): the
+    still wrapper cannot emit animation, so animation=true switches the
+    TANK wrapper to one FFMPEG H264 MP4 over [frameStart..frameEnd]. Agent
+    code still never calls bpy.ops.render.render."""
+
+    def test_animation_wrapper_replaces_still_render(self):
+        import serve as bl
+        got = bl._build_wrapper('FEATURE_CODE', '/out/shot.png', 64, 800, 600,
+                                animation=(1, 172, 24))
+        self.assertIn('FEATURE_CODE', got)
+        self.assertIn('bpy.ops.render.render(animation=True)', got)
+        self.assertNotIn('write_still', got)
+        self.assertIn("file_format = 'FFMPEG'", got)
+        self.assertIn("ffmpeg.format = 'MPEG4'", got)
+        self.assertIn("ffmpeg.codec = 'H264'", got)
+        self.assertIn("scene.frame_start = 1", got)
+        self.assertIn("scene.frame_end = 172", got)
+        self.assertIn("scene.render.fps = min(max(1, int(24)), 30)", got)
+        self.assertIn("'/out/shot.mp4'", got, 'extension flips to .mp4')
+        # open_mainfile inside agent code invalidates the wrapper's original
+        # scene handle (live render failure), so the guardrails re-ref it.
+        self.assertEqual(got.count('scene = bpy.context.scene'), 2)
+
+    def test_animation_wrapper_still_forces_cyclic_cpu_caps(self):
+        import serve as bl
+        got = bl._build_wrapper('pass', '/out/shot.png', 64, 800, 600,
+                                animation=(1, 2, 60))
+        for marker in ("engine = 'CYCLES'", "device = 'CPU'",
+                       'use_denoising = False', 'render(animation=True)'):
+            user_at = got.index('pass')
+            self.assertGreater(got.index(marker), user_at,
+                               f'{marker} must be forced after user code')
+        # fps cap: a 60 fps request clamps to 30
+        self.assertIn('min(max(1, int(60)), 30)', got)
+
+    def test_still_wrapper_has_no_animation(self):
+        import serve as bl
+        got = bl._build_wrapper('pass', '/out/shot.png', 64, 800, 600)
+        self.assertIn('write_still=True', got)
+        self.assertNotIn('animation=True', got)
+        self.assertNotIn('FFMPEG', got)
+
+    def test_animation_frame_range_validated(self):
+        import serve as bl
+        gate = {'script': 'pass', 'animation': True}
+        with mock.patch.object(bl, '_blender_gate',
+                               return_value=('/usr/bin/blender', None)):
+            ok, out = bl._blender_render('ada', dict(gate, frameStart=5,
+                                                     frameEnd=4))
+            self.assertFalse(ok)
+            self.assertIn('must be positive', out['error'])
+
+            ok, out = bl._blender_render(
+                'ada', dict(gate, frameStart=1, frameEnd=500))
+            self.assertFalse(ok)
+            self.assertIn('at most 480', out['error'])
+
+            ok, out = bl._blender_render('ada', dict(gate, frameEnd='nine'))
+            self.assertFalse(ok)
+            self.assertIn('malformed animation arg', out['error'])
+
+    def test_animation_defaults_and_bounds(self):
+        import serve as bl
+        proc = mock.Mock(returncode=0, stdout='BLENDER_TANK_RENDER_DONE',
+                         stderr='')
+        captured = {}
+        real_exists = os.path.exists
+
+        def fake_run(cmd, **kwargs):
+            with open(cmd[3], encoding='utf-8') as fh:
+                captured['wrapper'] = fh.read()
+            return proc
+
+        def fake_exists(path):
+            return path.endswith('.mp4') or real_exists(path)
+
+        with mock.patch.object(bl, '_blender_gate',
+                               return_value=('/usr/bin/blender', None)), \
+             mock.patch.object(bl.subprocess, 'run',
+                               side_effect=fake_run), \
+             mock.patch.object(bl.os.path, 'exists', fake_exists), \
+             mock.patch.object(bl.os.path, 'getsize', return_value=4242), \
+             mock.patch.object(bl, 'LIBRARY_DIR', '/tmp/fake-library'):
+            ok, out = bl._blender_render('ada', {'script': 'pass',
+                                                 'output': 's1n01',
+                                                 'animation': True})
+        self.assertTrue(ok, out)
+        # animation=true with no frame args defaults to a single frame at 24
+        self.assertTrue(out['file'].endswith('.mp4'))
+        self.assertIn("scene.frame_start = 1", captured['wrapper'])
+        self.assertIn("scene.frame_end = 1", captured['wrapper'])
+        self.assertIn("scene.render.fps = min(max(1, int(24)), 30)",
+                      captured['wrapper'])
+
+    def test_animation_happy_path_writes_mp4(self):
+        import serve as bl
+        proc = mock.Mock(returncode=0, stdout='BLENDER_TANK_RENDER_DONE',
+                         stderr='')
+        captured = {}
+        real_exists = os.path.exists
+
+        def fake_run(cmd, **kwargs):
+            with open(cmd[3], encoding='utf-8') as fh:
+                captured['wrapper'] = fh.read()
+            return proc
+
+        def fake_exists(path):
+            return path.endswith('.mp4') or real_exists(path)
+
+        with mock.patch.object(bl, '_blender_gate',
+                               return_value=('/usr/bin/blender', None)), \
+             mock.patch.object(bl.subprocess, 'run',
+                               side_effect=fake_run), \
+             mock.patch.object(bl.os.path, 'exists', fake_exists), \
+             mock.patch.object(bl.os.path, 'getsize', return_value=4242), \
+             mock.patch.object(bl, 'LIBRARY_DIR', '/tmp/fake-library'):
+            ok, out = bl._blender_render(
+                'ada', {'script': 'pass', 'output': 's1n01',
+                        'animation': True,
+                        'frameStart': 1, 'frameEnd': 172, 'fps': 24})
+        self.assertTrue(ok, out)
+        self.assertTrue(out['file'].endswith('.mp4'))
+        self.assertIn("render(animation=True)", captured['wrapper'])
+        self.assertIn("'/tmp/fake-library/renders/ada/", captured['wrapper'])
+        self.assertIn('.mp4\'', captured['wrapper'])
+        self.assertIn("file_format = 'FFMPEG'", captured['wrapper'])
+
+
 class Wiring(unittest.TestCase):
     def test_dispatch_and_tools_list(self):
         src250 = open(_parts_path('250_ask_core.py'), encoding='utf-8').read()
