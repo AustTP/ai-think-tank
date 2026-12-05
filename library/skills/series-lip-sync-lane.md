@@ -60,6 +60,15 @@ metadata:
    after any open_mainfile: the opening replaced the wrapper's scene
    handle and the stale one raises
    `StructRNA of type Scene has been removed`).
+   - AXIS CHECK (2026-12-05 lesson, cost a full debug session): the GLB
+     and the prop'd `.blend` may disagree on the object matrix. The Dara
+     blend shipped with a 90-degree axis swap baked into
+     `matrix_world` (local z -> world -y, local y -> world z), so every
+     camera recipe written in the rig's local frame (face plane y=-0.12,
+     mouth band z 1.35-1.6) aimed the camera ~1.5 units above the head
+     and rendered an EMPTY WORLD (3-unique-value images). Confirm
+     `obj.matrix_world` first; the rig of record is saved upright
+     (matrix_world = identity) so local coords are world coords.
 2. Drive shape keys from the visemes file keyed to the shot's voice
    track offset (line audio placed at its `shot` start time).
 3. Agents never call `bpy.ops.render.render` themselves. The
@@ -73,7 +82,15 @@ metadata:
      a 172-frame 24fps shot CANNOT fit the 900s timeout. Practical
      recipe (live): 12 fps over the same duration (86 frames),
      640x480, 16 samples, `timeoutS=900`; multiples cleanly into
-     24 fps on the ffmpeg stitch.
+     24 fps on the ffmpeg stitch. Of-record recipe (live, fits 900s
+     tightly): 1280x960, 16 samples, ~9.7s/frame, 86 frames ~ 14 min.
+     The wrapper must force CRF HIGH, not MEDIUM: MEDIUM's bitrate
+     crushed the 10-vert mouth motion to identical frames.
+     Dara close-up camera of record (rig upright): target
+     (0, -0.09, 1.45), camera (0, -1.30, 1.47), lens 85mm, one sun
+     energy 3 at (50, 0, 30) degrees, samples 16, denoising off
+     (no OIDN on the Ubuntu build). Key one keyframe per frame over
+     the cue table (t = (frame-1)/fps).
 4. QA shots: <=256 samples; beauty shots may want denoise, which needs
    an OIDN build that the Ubuntu Blender lacks -- keep beauty renders
    on a machine with the full Blender build.
@@ -106,8 +123,12 @@ metadata:
   video + a comparison note in `reports/`.
 - Status 2026-12-05: casting done (cast.json), 65/65 lines of dialogue
   audio done (dialogue-audio.json, 305.8s speech, ElevenLabs 2.7k/40k
-  credits), visemes done (visemes-batch.json), Dara A-X rig done,
-  first viseme shot rendering via the new animation mode (s1-n01,
-  card series-pilot-viseme-shot-v2). Remaining: the shot MP4 + audio
-  pairing, then the HeyGen close-up comparison per this lane's v3
-  recipe.
+  credits), visemes done (visemes-batch.json), Dara A-X rig done
+  (saved upright: matrix_world identity; deltas A/B/E/G 0.1, C 0.102,
+  D 0.146, F 0.110, H 0.215, X idle), s1-n01 viseme shot of record
+  published: `library/series/pilot/animatic/viseme-shot-s1n01-v3.mp4`
+  (86f @12fps, 1280x960, CRF HIGH, real mouth motion verified f30 vs
+  f80 mad 10.06). v1/v2 of the same shot are known-bad empty-framed
+  renders from the axis-swap bug and were removed. Remaining: audio
+  pairing at assembly (12->24fps rescale + line audio), then the
+  HeyGen close-up comparison per this lane's v3 recipe.
