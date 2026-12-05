@@ -388,6 +388,13 @@ def _standing_task_sweep(state, now, now_ms):
                 'standingTaskId': task.task_id,
                 'teamId': task.team or None,
                 'kbClass': 'changes_how_we_work',
+                # Explicit taskType rides through (2026-12-05): an operator
+                # declaration that names its lane gets that lane. Without it
+                # queue_work's default stamped every standing card taskType
+                # 'code', routing tool-deliverable cards into the coding
+                # sandbox that cannot reach the curated tools (casting v1-v7
+                # all died there -- live task-38650).
+                'taskType': declaration.get('taskType') or None,
             }])
             _log_governance(state, (state.get('sim') or {}).get('owner')
                             or 'server', 'standing_task_tick', {

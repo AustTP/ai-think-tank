@@ -172,6 +172,13 @@ async def standing_tasks_create(request: Request):
         # sim._standing_task_sweep). A schedule with no recipe
         # left executors guessing at the deliverable.
         declaration['instructions'] = instructions
+    task_type = (body.get('taskType') or '').strip()
+    if task_type:
+        # Explicit lane for the card this declaration queues (see
+        # sim._standing_task_sweep's queue_work item): 'spike' reaches the
+        # tool loop, 'code' the sandbox. Unset keeps the historical
+        # queue_work default.
+        declaration['taskType'] = task_type
     fields, error = cron_scripts.declaration_fields(body)
     if error:
         return JSONResponse({'error': error}, status_code=400)
