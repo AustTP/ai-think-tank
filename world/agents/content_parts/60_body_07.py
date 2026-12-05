@@ -446,7 +446,10 @@ _ELEVENLABS_TTS_TOOL = {
                                         'they sound (e.g. "Dara" fine, hard names can use hyphenated '
                                         'sound-spellings) or use its phoneme tags.'},
                 'outputName': {'type': 'string',
-                               'description': 'Output file base name, e.g. "pilot-s01-dara-line-001".'},
+                               'description': 'Stable output file base name, e.g. "line-s3-n05". '
+                                              'The SAME name returns the SAME file without re-billing '
+                                              '(idempotent reuse), so a batch retry is free; only a '
+                                              'deliberate re-take should change the name (append -take2).'},
                 'modelId': {'type': 'string',
                             'description': 'Model id: eleven_multilingual_v2 (default, best quality), '
                                            'eleven_turbo_v2_5 (faster/cheaper), or eleven_flash_v2_5 '
@@ -591,6 +594,30 @@ def _make_elevenlabs_tools_executor(agent_id, key):
                 return ('The ElevenLabs daily call budget is spent for today. Do not '
                         'retry until the quota refills; report the partial progress.')
             out_name = _safe_audio_name(args.get('outputName'))
+            # Idempotency (2026-12-05, Lane 2 batch): the filename IS the
+            # outputName (no timestamp prefix), so a retry or a re-fired card
+            # with the same stable name (e.g. "line-s3-n05") finds the file
+            # already on disk and REUSES it without billing again. The tool
+            # description has promised this idempotency since casting v11;
+            # the stamped filenames made it a lie (every retry re-billed). A
+            # deliberate re-take opts out by changing the name (e.g. adding
+            # -take2), which matches the lane rule that a recast is a
+            # conscious decision.
+            out_dir = os.path.join(_serve.LIBRARY_DIR, 'audio', agent_id)
+            os.makedirs(out_dir, exist_ok=True)
+            existing = os.path.join(out_dir, f'{out_name}.mp3')
+            if os.path.isfile(existing) and os.path.getsize(existing) > 1000:
+                rel = os.path.relpath(existing, _serve.LIBRARY_DIR)
+                size = os.path.getsize(existing)
+                _serve.log_action(agent_id, 'elevenlabs_tts', {
+                    'agent': agent_id, 'voiceId': voice_id, 'model': model,
+                    'chars': len(text), 'bytes': size, 'file': rel,
+                    'outcome': 'reused'}, authorized=True)
+                return (f'ALREADY SYNTHESIZED: library/{rel} ({size} bytes) exists '
+                        f'for outputName "{out_name}" and was REUSED -- no credits '
+                        f'billed. Record this path as the line audio. (If you '
+                        f'really need a fresh take, change outputName, e.g. '
+                        f'"{out_name}-take2".)')
             body = {'text': text, 'model_id': model}
             settings = args.get('voiceSettings')
             if isinstance(settings, dict) and settings:
@@ -635,10 +662,7 @@ def _make_elevenlabs_tools_executor(agent_id, key):
                 return (f'ElevenLabs returned {status} with content-type {ctype or "unknown"}; '
                         'no audio was produced.')
             truncated = len(raw) > _ELEVENLABS_TTS_AUDIO_BYTES_CAP
-            out_dir = os.path.join(_serve.LIBRARY_DIR, 'audio', agent_id)
-            os.makedirs(out_dir, exist_ok=True)
-            stamp = time.strftime('%Y%m%d-%H%M%S')
-            out_path = os.path.join(out_dir, f'{stamp}-{out_name}.mp3')
+            out_path = existing
             with open(out_path, 'wb') as fh:
                 fh.write(raw[:_ELEVENLABS_TTS_AUDIO_BYTES_CAP])
             size = os.path.getsize(out_path)
