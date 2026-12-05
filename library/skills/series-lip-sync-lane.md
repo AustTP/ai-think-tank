@@ -52,14 +52,39 @@ metadata:
   times are scaled to it.
 
 ## Per-shot render
-1. Load the set scene, import `character.glb`.
+1. Load the set scene, import `character.glb` (headless workaround: if the
+   glTF importer dies for missing numpy in Blender's bundled Python --
+   true of the Ubuntu 4.0.2 build on this VM -- keep a prop'd `.blend`
+   beside the GLB and `bpy.ops.wm.open_mainfile` that instead. Inside a
+   `blender_render` script you MUST re-ref `scene = bpy.context.scene`
+   after any open_mainfile: the opening replaced the wrapper's scene
+   handle and the stale one raises
+   `StructRNA of type Scene has been removed`).
 2. Drive shape keys from the visemes file keyed to the shot's voice
    track offset (line audio placed at its `shot` start time).
-3. Render through the normal `blender_render` lane for QA shots, and the
-   beauty lane (denoise ON, lit, planned camera) for any shot a human
-   will see. Cycles CPU: keep QA shots at <=256 samples; beauty shots
-   may use up to 1024 samples with the OIDN denoiser.
-4. Wide/medium shots and every ensemble shot come from this lane.
+3. Agents never call `bpy.ops.render.render` themselves. The
+   `blender_render` wrapper renders after their scene code.
+   - Still (default): one PNG via `write_still`.
+   - Animation (2026-12-05): pass `animation=true` plus `frameStart`,
+     `frameEnd`, `fps` and the wrapper renders the frame range to one
+     FFMPEG H264 MP4 itself (max 480 frames per call, fps cap 30;
+     split longer shots across calls). Time budget math matters: Cycles
+     CPU renders roughly per-frame `~10-16s` at 800x600 @ 32 samples ->
+     a 172-frame 24fps shot CANNOT fit the 900s timeout. Practical
+     recipe (live): 12 fps over the same duration (86 frames),
+     640x480, 16 samples, `timeoutS=900`; multiples cleanly into
+     24 fps on the ffmpeg stitch.
+4. QA shots: <=256 samples; beauty shots may want denoise, which needs
+   an OIDN build that the Ubuntu Blender lacks -- keep beauty renders
+   on a machine with the full Blender build.
+5. Wide/medium shots and every ensemble shot come from this lane.
+6. Visemes of record for the pilot: `library/visemes-batch.json`
+   (top-level key per line is `line-s<scene>-n<order:02d>`, NOT
+   `s<scene>-n01` -- a lookup on the short form returns nothing) plus
+   `library/visemes/index.json`. Dara rig of record:
+   `library/series/pilot/characters/dara/` (`dara-rig.blend` is the
+   renderable one; GLB morph order there is A..X 0..8 WITHOUT Basis,
+   while `shapes.json` counts Basis 0 through X 9).
 
 ## HeyGen lane (close-up comparison test only)
 - Key: `HEYGEN_API_KEY` in `.env` (valid). **v1/v2 endpoints sunset
@@ -79,3 +104,10 @@ metadata:
 - One scene: dialogue.json + cast.json + per-line WAVs + per-line
   visemes + one viseme-lane shot rendered + one HeyGen close-up test
   video + a comparison note in `reports/`.
+- Status 2026-12-05: casting done (cast.json), 65/65 lines of dialogue
+  audio done (dialogue-audio.json, 305.8s speech, ElevenLabs 2.7k/40k
+  credits), visemes done (visemes-batch.json), Dara A-X rig done,
+  first viseme shot rendering via the new animation mode (s1-n01,
+  card series-pilot-viseme-shot-v2). Remaining: the shot MP4 + audio
+  pairing, then the HeyGen close-up comparison per this lane's v3
+  recipe.
