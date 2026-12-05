@@ -1,0 +1,327 @@
+{
+ "line-s1-n01": {
+  "character": "Dara",
+  "duration_s": 7.13,
+  "cue_count": 20
+ },
+ "line-s1-n02": {
+  "character": "Dara",
+  "duration_s": 4.23,
+  "cue_count": 10
+ },
+ "line-s1-n03": {
+  "character": "Dara",
+  "duration_s": 3.79,
+  "cue_count": 10
+ },
+ "line-s1-n04": {
+  "character": "Dara",
+  "duration_s": 6.38,
+  "cue_count": 21
+ },
+ "line-s1-n05": {
+  "character": "Dara",
+  "duration_s": 14.42,
+  "cue_count": 37
+ },
+ "line-s1-n06": {
+  "character": "Dara",
+  "duration_s": 2.54,
+  "cue_count": 10
+ },
+ "line-s2-n07": {
+  "character": "Priya",
+  "duration_s": 14.06,
+  "cue_count": 23
+ },
+ "line-s2-n08": {
+  "character": "Priya",
+  "duration_s": 11.16,
+  "cue_count": 33
+ },
+ "line-s2-n09": {
+  "character": "Priya",
+  "duration_s": 8.05,
+  "cue_count": 20
+ },
+ "line-s2-n10": {
+  "character": "Dara",
+  "duration_s": 1.1,
+  "cue_count": 4
+ },
+ "line-s2-n11": {
+  "character": "Priya",
+  "duration_s": 2.9,
+  "cue_count": 8
+ },
+ "line-s3-n12": {
+  "character": "Milo",
+  "duration_s": 9.95,
+  "cue_count": 30
+ },
+ "line-s3-n13": {
+  "character": "Dara",
+  "duration_s": 1.78,
+  "cue_count": 6
+ },
+ "line-s3-n14": {
+  "character": "Milo",
+  "duration_s": 2.25,
+  "cue_count": 6
+ },
+ "line-s3-n15": {
+  "character": "Dara",
+  "duration_s": 2.85,
+  "cue_count": 8
+ },
+ "line-s3-n16": {
+  "character": "Milo",
+  "duration_s": 2.14,
+  "cue_count": 8
+ },
+ "line-s3-n17": {
+  "character": "Priya",
+  "duration_s": 7.58,
+  "cue_count": 21
+ },
+ "line-s3-n18": {
+  "character": "Milo",
+  "duration_s": 3.09,
+  "cue_count": 10
+ },
+ "line-s3-n19": {
+  "character": "Priya",
+  "duration_s": 10.19,
+  "cue_count": 26
+ },
+ "line-s3-n20": {
+  "character": "Milo",
+  "duration_s": 5.36,
+  "cue_count": 17
+ },
+ "line-s3-n21": {
+  "character": "Priya",
+  "duration_s": 3.45,
+  "cue_count": 11
+ },
+ "line-s3-n22": {
+  "character": "Milo",
+  "duration_s": 2.25,
+  "cue_count": 8
+ },
+ "line-s4-n23": {
+  "character": "Barbara",
+  "duration_s": 14.42,
+  "cue_count": 35
+ },
+ "line-s4-n24": {
+  "character": "Dara",
+  "duration_s": 1.28,
+  "cue_count": 3
+ },
+ "line-s4-n25": {
+  "character": "Barbara",
+  "duration_s": 4.63,
+  "cue_count": 16
+ },
+ "line-s4-n26": {
+  "character": "Priya",
+  "duration_s": 4.7,
+  "cue_count": 13
+ },
+ "line-s4-n27": {
+  "character": "Barbara",
+  "duration_s": 4.03,
+  "cue_count": 12
+ },
+ "line-s4-n28": {
+  "character": "Priya",
+  "duration_s": 1.83,
+  "cue_count": 6
+ },
+ "line-s4-n29": {
+  "character": "Barbara",
+  "duration_s": 9.22,
+  "cue_count": 18
+ },
+ "line-s4-n30": {
+  "character": "Milo",
+  "duration_s": 4.76,
+  "cue_count": 16
+ },
+ "line-s5-n31": {
+  "character": "Dara",
+  "duration_s": 10.06,
+  "cue_count": 24
+ },
+ "line-s5-n32": {
+  "character": "Priya",
+  "duration_s": 4.7,
+  "cue_count": 12
+ },
+ "line-s5-n33": {
+  "character": "Dara",
+  "duration_s": 3.92,
+  "cue_count": 7
+ },
+ "line-s5-n34": {
+  "character": "Milo",
+  "duration_s": 2.3,
+  "cue_count": 8
+ },
+ "line-s5-n35": {
+  "character": "Priya",
+  "duration_s": 3.14,
+  "cue_count": 10
+ },
+ "line-s5-n36": {
+  "character": "Milo",
+  "duration_s": 9.88,
+  "cue_count": 27
+ },
+ "line-s5-n37": {
+  "character": "Dara",
+  "duration_s": 0.89,
+  "cue_count": 2
+ },
+ "line-s5-n38": {
+  "character": "Milo",
+  "duration_s": 2.38,
+  "cue_count": 6
+ },
+ "line-s5-n39": {
+  "character": "Dara",
+  "duration_s": 0.86,
+  "cue_count": 2
+ },
+ "line-s6-n40": {
+  "character": "Barbara",
+  "duration_s": 2.61,
+  "cue_count": 6
+ },
+ "line-s6-n41": {
+  "character": "Barbara",
+  "duration_s": 9.12,
+  "cue_count": 16
+ },
+ "line-s6-n42": {
+  "character": "Priya",
+  "duration_s": 2.56,
+  "cue_count": 7
+ },
+ "line-s6-n43": {
+  "character": "Dara",
+  "duration_s": 2.56,
+  "cue_count": 7
+ },
+ "line-s6-n44": {
+  "character": "Priya",
+  "duration_s": 6.3,
+  "cue_count": 19
+ },
+ "line-s6-n45": {
+  "character": "Dara",
+  "duration_s": 1.96,
+  "cue_count": 6
+ },
+ "line-s6-n46": {
+  "character": "Priya",
+  "duration_s": 2.54,
+  "cue_count": 6
+ },
+ "line-s6-n47": {
+  "character": "Barbara",
+  "duration_s": 8.52,
+  "cue_count": 27
+ },
+ "line-s6-n48": {
+  "character": "Dara",
+  "duration_s": 5.12,
+  "cue_count": 13
+ },
+ "line-s6-n49": {
+  "character": "Barbara",
+  "duration_s": 3.19,
+  "cue_count": 12
+ },
+ "line-s7-n50": {
+  "character": "Barbara",
+  "duration_s": 1.28,
+  "cue_count": 4
+ },
+ "line-s7-n51": {
+  "character": "Dara",
+  "duration_s": 3.61,
+  "cue_count": 9
+ },
+ "line-s7-n52": {
+  "character": "Priya",
+  "duration_s": 5.72,
+  "cue_count": 13
+ },
+ "line-s7-n53": {
+  "character": "Barbara",
+  "duration_s": 4.65,
+  "cue_count": 11
+ },
+ "line-s7-n54": {
+  "character": "Milo",
+  "duration_s": 3.4,
+  "cue_count": 10
+ },
+ "line-s7-n55": {
+  "character": "Dara",
+  "duration_s": 1.73,
+  "cue_count": 6
+ },
+ "line-s7-n56": {
+  "character": "Barbara",
+  "duration_s": 6.95,
+  "cue_count": 18
+ },
+ "line-s7-n57": {
+  "character": "Dara",
+  "duration_s": 2.77,
+  "cue_count": 7
+ },
+ "line-s7-n58": {
+  "character": "Priya",
+  "duration_s": 1.52,
+  "cue_count": 6
+ },
+ "line-s7-n59": {
+  "character": "Dara",
+  "duration_s": 2.48,
+  "cue_count": 6
+ },
+ "line-s8-n60": {
+  "character": "Dara",
+  "duration_s": 7.58,
+  "cue_count": 26
+ },
+ "line-s8-n61": {
+  "character": "Milo",
+  "duration_s": 2.67,
+  "cue_count": 7
+ },
+ "line-s8-n62": {
+  "character": "Dara",
+  "duration_s": 1.6,
+  "cue_count": 6
+ },
+ "line-s8-n63": {
+  "character": "Milo",
+  "duration_s": 0.94,
+  "cue_count": 3
+ },
+ "line-s8-n64": {
+  "character": "Dara",
+  "duration_s": 2.43,
+  "cue_count": 8
+ },
+ "line-s8-n65": {
+  "character": "Dara",
+  "duration_s": 2.38,
+  "cue_count": 9
+ }
+}
