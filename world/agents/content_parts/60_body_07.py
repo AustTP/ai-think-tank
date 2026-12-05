@@ -373,6 +373,287 @@ def _make_pixellab_tools_executor(agent_id, key):
     return execute_tool
 
 
+# Real text-to-speech via the think tank's ElevenLabs account (vault
+# credential elevenlabs, injected server-side as the xi-api-key header -- no
+# agent ever handles the key). Catalog/account reads ride the registered
+# service through the shared _api_execute chokepoint; the TTS call itself is
+# bespoke because it returns BINARY audio (api_call decodes every body as
+# text -- an MP3 would arrive as replacement-char garbage), so elevenlabs_tts
+# fetches with the SSRF-gated _safe_urlopen, saves the bytes under
+# library/audio/<agent>/, and reports only the file path + size to the model.
+# Spend is bounded three ways: a per-call character cap (ElevenLabs bills 1
+# credit per character), the shared daily-calls ledger, and the tool
+# description's budget note -- the pilot's total credit budget is an
+# operator-approved amount the card restates.
+_ELEVENLABS_LIST_VOICES_TOOL = {
+    'type': 'function',
+    'function': {
+        'name': 'elevenlabs_list_voices',
+        'description': (
+            "List the real voices in the think tank's ElevenLabs voice catalog (stock voices, "
+            "shared/community voices the account can use, and any custom clones), with each "
+            "voice's id, name, category, descriptive labels, and a short description. Use this "
+            "to pick real voice_ids for text-to-speech -- never invent a voice_id. Returns a "
+            "compact list; pass an elevenlabs_tts call the exact voice_id you choose."
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'search': {'type': 'string',
+                           'description': 'Optional server-side name/category filter (e.g. "narrator", "british").'},
+            },
+            'required': [],
+        },
+    },
+}
+
+_ELEVENLABS_SUBSCRIPTION_TOOL = {
+    'type': 'function',
+    'function': {
+        'name': 'elevenlabs_subscription',
+        'description': (
+            "Check the think tank's real ElevenLabs credit position: how many characters "
+            "(credits) the account has used this month, the monthly limit, the plan tier, and "
+            "the reset date. Check this BEFORE a large synthesis batch and after it, and report "
+            "the real numbers -- never estimate credits from memory."
+        ),
+        'parameters': {'type': 'object', 'properties': {}, 'required': []},
+    },
+}
+
+_ELEVENLABS_TTS_TOOL = {
+    'type': 'function',
+    'function': {
+        'name': 'elevenlabs_tts',
+        'description': (
+            "Synthesize ONE real MP3 from text with a specific ElevenLabs voice (stock "
+            "voice_id from elevenlabs_list_voices), using the think tank's real account. "
+            "Metered: 1 credit per character (2,000-char cap per call), counts against the "
+            "account's monthly quota -- only call it when the task actually needs real audio, "
+            "and pass a stable outputName so a retry re-uses its own idempotency instead of "
+            "double-billing. The MP3 is filed under library/audio/<your-id>/ and you get the "
+            "path back (read it back via local_file scope /tanklib)."
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'voiceId': {'type': 'string',
+                            'description': 'The exact voice_id from elevenlabs_list_voices (a 20-char id, '
+                                           'NOT a voice name).'},
+                'text': {'type': 'string',
+                         'description': 'The text to speak (2,000-char cap per call). ElevenLabs reads '
+                                        'plain punctuation naturally; spell tricky proper names the way '
+                                        'they sound (e.g. "Dara" fine, hard names can use hyphenated '
+                                        'sound-spellings) or use its phoneme tags.'},
+                'outputName': {'type': 'string',
+                               'description': 'Output file base name, e.g. "pilot-s01-dara-line-001".'},
+                'modelId': {'type': 'string',
+                            'description': 'Model id: eleven_multilingual_v2 (default, best quality), '
+                                           'eleven_turbo_v2_5 (faster/cheaper), or eleven_flash_v2_5 '
+                                           '(fastest).'},
+                'voiceSettings': {'type': 'object',
+                                  'description': 'Optional {stability, similarityBoost, style, '
+                                                 'useSpeakerBoost} (0.0-1.0 floats / boolean).'},
+                'previousText': {'type': 'string',
+                                 'description': 'Optional preceding transcript text (500-char cap) so the '
+                                                'model carries prosody across consecutive lines.'},
+                'nextText': {'type': 'string',
+                             'description': 'Optional following transcript text (500-char cap), same idea.'},
+            },
+            'required': ['voiceId', 'text', 'outputName'],
+        },
+    },
+}
+
+_ELEVENLABS_TOOL_NAMES = ('elevenlabs_list_voices', 'elevenlabs_subscription', 'elevenlabs_tts')
+_ELEVENLABS_HOST = 'api.elevenlabs.io'
+_ELEVENLABS_TTS_TEXT_CAP = 2000
+_ELEVENLABS_TTS_AUDIO_BYTES_CAP = 12 * 1024 * 1024
+_ELEVENLABS_TTS_MODELS = ('eleven_multilingual_v2', 'eleven_turbo_v2_5', 'eleven_flash_v2_5')
+
+
+def _safe_elevenlabs_voice_id(value):
+    base = os.path.basename(str(value or '').strip())
+    return base if re.match(r'^[A-Za-z0-9]{15,40}$', base) else None
+
+
+def _safe_audio_name(name):
+    """Strip a TTS output filename down to a safe basename (blender-render
+    pattern): no paths, no traversal, alnum + dash/dot/underscore only."""
+    base = os.path.basename(str(name or '')).strip()
+    base = re.sub(r'[^A-Za-z0-9._-]+', '-', base).strip('-.')
+    return (base or 'speech')[:80]
+
+
+def _make_elevenlabs_tools_executor(agent_id, key):
+    """elevenlabs_list_voices / elevenlabs_subscription / elevenlabs_tts.
+    The first two are thin wrappers over the shared _serve._api_execute
+    chokepoint (registered service: vault credential + xi-api-key injection +
+    daily-calls gate + accrual happen there). elevenlabs_tts is bespoke --
+    see the block comment above _ELEVENLABS_TTS_TOOL for why the binary audio
+    call cannot ride api_call. No one-strike/struck_tools tracking here (same
+    reasoning as the apify/pixellab executors): an error from ElevenLabs is a
+    real API/network failure or the budget gate, never a per-call policy
+    decision."""
+    spec = _serve._api_service_for_host(_ELEVENLABS_HOST)
+
+    def _call(path, method='GET', body=None, query=None, purpose='ElevenLabs'):
+        url = _serve._api_base_url(_ELEVENLABS_HOST) + path
+        if query:
+            url += '?' + _serve.urllib.parse.urlencode(query)
+        out = _serve._api_execute(agent_id, key, url, method, body, {}, purpose)
+        if out.get('ok') is not True:
+            return None, out.get('reason') or out.get('error') or 'failed'
+        return out.get('data'), None
+
+    def _gate_credential():
+        if spec is None:
+            return ('ElevenLabs is not in the api-services registry; an operator adds the '
+                    'elevenlabs entry (or the registry failed to load).')
+        token, _token2, cred_error = _serve._api_credential_value(spec)
+        if cred_error:
+            return f'ElevenLabs credential unavailable: {cred_error}'
+        return token
+
+    def execute_tool(name, args):
+        args = args or {}
+        if name == 'elevenlabs_list_voices':
+            token = _gate_credential()
+            if isinstance(token, str):
+                return token
+            query = {}
+            search = (args.get('search') or '').strip()
+            if search:
+                query = {'search': search[:100]}
+            data, error = _call('/v1/voices', query=query,
+                                purpose='list ElevenLabs voices')
+            if error:
+                return f'Could not list ElevenLabs voices: {error}'
+            voices = (data or {}).get('voices') or []
+            compact = []
+            for v in voices:
+                if not isinstance(v, dict):
+                    continue
+                compact.append({
+                    'voice_id': v.get('voice_id'),
+                    'name': v.get('name'),
+                    'category': v.get('category'),
+                    'labels': v.get('labels'),
+                    'description': (v.get('description') or '')[:100],
+                    'preview_url': v.get('preview_url'),
+                })
+            raw = json.dumps({'count': len(compact), 'voices': compact})[:8000]
+            wrapped, _nonce, _tag, instruction = _serve.wrap_external_content(
+                raw, 'ElevenLabs voice catalog')
+            return f'{instruction}\n\n{wrapped}'
+        if name == 'elevenlabs_subscription':
+            token = _gate_credential()
+            if isinstance(token, str):
+                return token
+            data, error = _call('/v1/user/subscription',
+                                purpose='check ElevenLabs credit position')
+            if error:
+                return f'Could not check ElevenLabs subscription: {error}'
+            sub = data or {}
+            raw = json.dumps({
+                'tier': sub.get('tier'),
+                'characterCount': sub.get('character_count'),
+                'characterLimit': sub.get('character_limit'),
+                'nextReset': sub.get('next_character_count_reset_unix'),
+                'canExtendCharacterLimit': sub.get('can_extend_character_limit'),
+            })
+            return ('ELEVENLABS CREDIT POSITION (real, from the account; '
+                    'characterCount is USED credits, not remaining): ' + raw)
+        if name == 'elevenlabs_tts':
+            token = _gate_credential()
+            if isinstance(token, str):
+                return token
+            voice_id = _safe_elevenlabs_voice_id(args.get('voiceId'))
+            if not voice_id:
+                return ('voiceId must be the exact voice_id from elevenlabs_list_voices '
+                        '(a ~20-char id, not a voice name).')
+            text = str(args.get('text') or '').strip()
+            if not text:
+                return 'text is required'
+            if len(text) > _ELEVENLABS_TTS_TEXT_CAP:
+                return (f'text is {len(text)} chars; the per-call cap is '
+                        f'{_ELEVENLABS_TTS_TEXT_CAP}. Split the line and call again '
+                        '(each call bills its own characters).')
+            model = str(args.get('modelId') or 'eleven_multilingual_v2').strip()
+            if model not in _ELEVENLABS_TTS_MODELS:
+                return f'modelId must be one of {", ".join(_ELEVENLABS_TTS_MODELS)}'
+            if _serve._api_daily_calls_exceeded(spec):
+                return ('The ElevenLabs daily call budget is spent for today. Do not '
+                        'retry until the quota refills; report the partial progress.')
+            out_name = _safe_audio_name(args.get('outputName'))
+            body = {'text': text, 'model_id': model}
+            settings = args.get('voiceSettings')
+            if isinstance(settings, dict) and settings:
+                cleaned = {}
+                for src, dst in (('stability', 'stability'),
+                                 ('similarityBoost', 'similarity_boost'),
+                                 ('style', 'style')):
+                    val = settings.get(src)
+                    if isinstance(val, (int, float)):
+                        cleaned[dst] = round(min(1.0, max(0.0, float(val))), 2)
+                boost = settings.get('useSpeakerBoost')
+                if isinstance(boost, bool):
+                    cleaned['use_speaker_boost'] = boost
+                if cleaned:
+                    body['voice_settings'] = cleaned
+            for src in ('previousText', 'nextText'):
+                val = str(args.get(src) or '').strip()
+                if val:
+                    body['previous_text' if src == 'previousText' else 'next_text'] = val[:500]
+            url = (_serve._api_base_url(_ELEVENLABS_HOST)
+                   + f'/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128')
+            req = _serve.urllib.request.Request(
+                url, data=json.dumps(body).encode('utf-8'), method='POST')
+            req.add_header('xi-api-key', token)
+            req.add_header('Content-Type', 'application/json')
+            req.add_header('Accept', 'audio/mpeg')
+            try:
+                with _serve._safe_urlopen(req, timeout=120) as resp:
+                    ctype = resp.headers.get('content-type') or ''
+                    status = resp.status
+                    raw = resp.read(_ELEVENLABS_TTS_AUDIO_BYTES_CAP + 1)
+            except _serve.urllib.error.HTTPError as e:
+                detail = ''
+                try:
+                    detail = (e.read() or b'').decode(errors='replace')[:300]
+                except Exception:  # noqa: BLE001 -- error body is best-effort
+                    pass
+                return f'ElevenLabs returned {e.code}: {detail or "request refused"}'
+            except Exception as e:  # noqa: BLE001 -- network failure, real text
+                return f'ElevenLabs call failed: {e}'
+            if status != 200 or 'audio' not in ctype.lower():
+                return (f'ElevenLabs returned {status} with content-type {ctype or "unknown"}; '
+                        'no audio was produced.')
+            truncated = len(raw) > _ELEVENLABS_TTS_AUDIO_BYTES_CAP
+            out_dir = os.path.join(_serve.LIBRARY_DIR, 'audio', agent_id)
+            os.makedirs(out_dir, exist_ok=True)
+            stamp = time.strftime('%Y%m%d-%H%M%S')
+            out_path = os.path.join(out_dir, f'{stamp}-{out_name}.mp3')
+            with open(out_path, 'wb') as fh:
+                fh.write(raw[:_ELEVENLABS_TTS_AUDIO_BYTES_CAP])
+            size = os.path.getsize(out_path)
+            rel = os.path.relpath(out_path, _serve.LIBRARY_DIR)
+            _serve._api_accrue_daily_call(spec)
+            _serve.log_action(agent_id, 'elevenlabs_tts', {
+                'agent': agent_id, 'voiceId': voice_id, 'model': model,
+                'chars': len(text), 'bytes': size, 'file': rel,
+                'truncated': truncated, 'outcome': 'ok'}, authorized=True)
+            note = (f'Saved library/{rel} ({size} bytes, ~{len(text)} credits billed, '
+                    f'model {model}). Read it back with local_file scope /tanklib, '
+                    f'path "{rel}".')
+            if truncated:
+                note += (' [truncated at the 12MB audio cap -- split the text and '
+                         'synthesize the rest in another call.]')
+            return note
+        raise ValueError(f'unknown tool: {name}')
+    return execute_tool
+
+
 # Google Sheets/Calendar. Both APIs
 # are free today (quota, not cost -- see library/skills/google-sheets-
 # calendar.md), so unlike Treg/PixelLab there's no spend to accrue; the

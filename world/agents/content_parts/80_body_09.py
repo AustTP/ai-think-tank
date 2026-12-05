@@ -353,6 +353,7 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     google_tool = _make_google_tools_executor(agent_id)
     github_tool = _make_github_tools_executor(agent_id, key)
     apify_tool = _make_apify_tools_executor(agent_id, key)
+    elevenlabs_tool = _make_elevenlabs_tools_executor(agent_id, key)
     youtube_tool = _make_youtube_transcript_executor(agent_id, key)
     # Colab agent compute (run_on_colab) -- offered only when the colab CLI
     # is actually on this machine; absent means the tool is simply absent.
@@ -400,6 +401,13 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     # same conditional-availability rule (unset = tool simply absent).
     if _serve.APIFY_API_KEY:
         spike_tools += [_APIFY_RUN_ACTOR_TOOL, _APIFY_GET_DATASET_ITEMS_TOOL]
+    # ElevenLabs voice catalog reads + real TTS: offered only when the vault
+    # credential elevenlabs is active -- same conditional-availability rule
+    # (unset/revoked = tool simply absent, so the surface never advertises
+    # something that would fail).
+    if _serve._credential_status('elevenlabs') == 'active':
+        spike_tools += [_ELEVENLABS_LIST_VOICES_TOOL, _ELEVENLABS_SUBSCRIPTION_TOOL,
+                        _ELEVENLABS_TTS_TOOL]
     # Colab agent compute: offered only when the colab CLI is
     # actually installed on this machine -- same conditional-availability rule.
     if _serve.COLAB_CLI_AVAILABLE:
@@ -466,6 +474,8 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
             return github_tool(tool_name, args)
         if tool_name in _APIFY_TOOL_NAMES:
             return apify_tool(tool_name, args)
+        if tool_name in _ELEVENLABS_TOOL_NAMES:
+            return elevenlabs_tool(tool_name, args)
         if tool_name == 'run_on_colab' and colab_compute_tool is not None:
             return colab_compute_tool(tool_name, args)
         if tool_name == 'blender_render':

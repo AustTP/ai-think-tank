@@ -444,6 +444,52 @@
         "source_url": "https://higgsfield.ai/pricing"
       }
     },
+    "elevenlabs": {
+      "name": "ElevenLabs (voices)",
+      "base_url": "https://api.elevenlabs.io",
+      "credential": {
+        "type": "vault",
+        "name": "elevenlabs"
+      },
+      "auth": {
+        "type": "header_key",
+        "header_name": "xi-api-key",
+        "value_format": "{key}"
+      },
+      "methods": [
+        "GET"
+      ],
+      "path_rules": [
+        {
+          "prefix": "/v1/voices",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "prefix": "/v1/models",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "prefix": "/v1/user/subscription",
+          "methods": [
+            "GET"
+          ]
+        }
+      ],
+      "spend": {
+        "kind": "daily_calls",
+        "cap": 400,
+        "note": "Voice-catalog and account reads (voices, models, subscription) through the generic api_call lane. The vault credential elevenlabs is injected as the xi-api-key header server-side -- agents never handle the key. Text-to-speech AUDIO generation is NOT exposed here (binary responses cannot flow through api_call); use the curated elevenlabs_tts tool, which files the MP3 into library/audio/ and meters characters against the pilot budget."
+      },
+      "pricing": {
+        "kind": "variable",
+        "note": "Catalog/account reads are free. TTS costs 1 credit per character via the curated tool (monthly quota ~40,000 on this account); the tool caps 2,000 chars per call.",
+        "source_url": "https://elevenlabs.io/docs/api-reference"
+      }
+    },
     "opensky": {
       "name": "OpenSky Network",
       "base_url": "https://opensky-network.org",
