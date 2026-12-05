@@ -716,6 +716,9 @@ _HARD_CAPPED_CREDENTIALS = {
 # not listed here defaults to Bearer, the common case.
 _CREDENTIAL_AUTH_HEADER = {
     'treg': lambda secret: {'X-Treg-Token': secret},
+    # ElevenLabs uses xi-api-key, not Bearer (checked against the v1 API
+    # docs; Bearer returns 401).
+    'elevenlabs': lambda secret: {'xi-api-key': secret},
 }
 
 
