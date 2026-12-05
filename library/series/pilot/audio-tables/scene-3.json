@@ -1,0 +1,90 @@
+[
+  {
+    "character": "Milo",
+    "order": 12,
+    "line_verbatim": "Before we start: I want it on the record that I still don't believe this office exists. You send me photos. Photos can be generated. Dara, is the fridge real?",
+    "audio_path": "audio/maya/line-s3-n12.mp3",
+    "duration_s": 9.95,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Dara",
+    "order": 13,
+    "line_verbatim": "The fridge is real, Milo.",
+    "audio_path": "audio/maya/line-s3-n13.mp3",
+    "duration_s": 1.78,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Milo",
+    "order": 14,
+    "line_verbatim": "What's written on the expired yoghurt?",
+    "audio_path": "audio/maya/line-s3-n14.mp3",
+    "duration_s": 2.25,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Dara",
+    "order": 15,
+    "line_verbatim": "\"Best before: you should probably ask someone.\"",
+    "audio_path": "audio/maya/line-s3-n15.mp3",
+    "duration_s": 2.85,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Milo",
+    "order": 16,
+    "line_verbatim": "That's what a generated fridge would say.",
+    "audio_path": "audio/maya/line-s3-n16.mp3",
+    "duration_s": 2.14,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Priya",
+    "order": 17,
+    "line_verbatim": "Milo, this call is important. HR is running a presence audit. Every booked desk must map to a verified human.",
+    "audio_path": "audio/maya/line-s3-n17.mp3",
+    "duration_s": 7.58,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Milo",
+    "order": 18,
+    "line_verbatim": "Fine. I'm a verified human. I have a passport.",
+    "audio_path": "audio/maya/line-s3-n18.mp3",
+    "duration_s": 3.09,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Priya",
+    "order": 19,
+    "line_verbatim": "The system doesn't accept passports. It accepts badge swipes, chair sensors and laptop heartbeats. You have produced zero of all three since the audit started.",
+    "audio_path": "audio/maya/line-s3-n19.mp3",
+    "duration_s": 10.19,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Milo",
+    "order": 20,
+    "line_verbatim": "I produced a heartbeat. I was on a call. You heard my heartbeat. I mentioned it.",
+    "audio_path": "audio/maya/line-s3-n20.mp3",
+    "duration_s": 5.36,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Priya",
+    "order": 21,
+    "line_verbatim": "The system did not hear it. The system hears chair sensors.",
+    "audio_path": "audio/maya/line-s3-n21.mp3",
+    "duration_s": 3.45,
+    "delivery_notes": ""
+  },
+  {
+    "character": "Milo",
+    "order": 22,
+    "line_verbatim": "The chair sensors did not hear my heart.",
+    "audio_path": "audio/maya/line-s3-n22.mp3",
+    "duration_s": 2.25,
+    "delivery_notes": ""
+  }
+]

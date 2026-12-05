@@ -1,0 +1,652 @@
+[
+  {
+    "scene": 1,
+    "order": 1,
+    "character": "Dara",
+    "line": "Here we are, the open floor, just after nine. The migration is almost complete. Only the hardiest specimens remain.",
+    "delivery_notes": "Hushed documentary voice; linger on hardiest.",
+    "pause_after_s": 0.4,
+    "audio": "audio/june/line-s1-n01.mp3",
+    "duration_s": 7.13
+  },
+  {
+    "scene": 1,
+    "order": 2,
+    "character": "Dara",
+    "line": "This one has not been watered since the RTO memo. Remarkable.",
+    "delivery_notes": "Keep the documentary hush; give Remarkable its own dry beat.",
+    "pause_after_s": 0.4,
+    "audio": "audio/june/line-s1-n02.mp3",
+    "duration_s": 4.23
+  },
+  {
+    "scene": 1,
+    "order": 3,
+    "character": "Dara",
+    "line": "And here, the watering hole. Currently occupied by no one.",
+    "delivery_notes": "Quietly build anticipation, then flatten the reveal.",
+    "pause_after_s": 0.4,
+    "audio": "audio/june/line-s1-n03.mp3",
+    "duration_s": 3.79
+  },
+  {
+    "scene": 1,
+    "order": 4,
+    "character": "Dara",
+    "line": "Gerald's desk. No, he's not in. He's not in in the way that rocks are not in. I'll take a message.",
+    "delivery_notes": "Answer politely; keep the comparison matter-of-fact.",
+    "pause_after_s": 0.3,
+    "audio": "audio/june/line-s1-n04.mp3",
+    "duration_s": 6.38
+  },
+  {
+    "scene": 1,
+    "order": 5,
+    "character": "Dara",
+    "line": "Gerald left the company in March. The booking system has not accepted this. Every morning it reserves his desk, sends him a calendar invite, and every morning the phone rings, and I answer. We have an understanding.",
+    "delivery_notes": "Confide in the camera; settle into a rhythm on every morning.",
+    "pause_after_s": 0.5,
+    "audio": "audio/june/line-s1-n05.mp3",
+    "duration_s": 14.42
+  },
+  {
+    "scene": 1,
+    "order": 6,
+    "character": "Dara",
+    "line": "Nobody tell Milo the fan moved on its own.",
+    "delivery_notes": "Drop to a low, conspiratorial warning.",
+    "pause_after_s": 0.5,
+    "audio": "audio/june/line-s1-n06.mp3",
+    "duration_s": 2.54
+  },
+  {
+    "scene": 2,
+    "order": 7,
+    "character": "Priya",
+    "line": "Good morning, floor four. Badge statistics for the week: eleven desks booked. Three humans observed. Let that sink in. Eleven. Booked. Three. Observed.",
+    "delivery_notes": "Stadium-announcer cadence; punch each word in the closing tally.",
+    "pause_after_s": 0.4,
+    "audio": "audio/ben/line-s2-n01-take2.mp3",
+    "duration_s": 14.06
+  },
+  {
+    "scene": 2,
+    "order": 8,
+    "character": "Priya",
+    "line": "That means eight desks were reserved by people who did not physically exist. That is a 72 percent ghost rate. The league average is 4 percent. We are bottom of the table, people.",
+    "delivery_notes": "Call the percentages like scores; stress bottom of the table.",
+    "pause_after_s": 0.4,
+    "audio": "audio/ben/line-s2-n02-take2.mp3",
+    "duration_s": 11.16
+  },
+  {
+    "scene": 2,
+    "order": 9,
+    "character": "Priya",
+    "line": "And there goes Dara Okafor, 38 swipes this week, most in division. A workhorse. An athlete of attendance.",
+    "delivery_notes": "Bright play-by-play, with genuine admiration for the record.",
+    "pause_after_s": 0.3,
+    "audio": "audio/ben/line-s2-n03-take2.mp3",
+    "duration_s": 8.05
+  },
+  {
+    "scene": 2,
+    "order": 10,
+    "character": "Dara",
+    "line": "Thank you, Priya.",
+    "delivery_notes": "Toss off a polite thanks without slowing down.",
+    "pause_after_s": 0.2,
+    "audio": "audio/ben/line-s2-n04-take2.mp3",
+    "duration_s": 1.1
+  },
+  {
+    "scene": 2,
+    "order": 11,
+    "character": "Priya",
+    "line": "Do not thank me. I am merely the scoreboard.",
+    "delivery_notes": "Brisk correction; land scoreboard with solemn pride.",
+    "pause_after_s": 0.5,
+    "audio": "audio/ben/line-s2-n05-take2.mp3",
+    "duration_s": 2.9
+  },
+  {
+    "scene": 3,
+    "order": 12,
+    "character": "Milo",
+    "line": "Before we start: I want it on the record that I still don't believe this office exists. You send me photos. Photos can be generated. Dara, is the fridge real?",
+    "delivery_notes": "Sound formally on the record, then ask about the fridge in earnest.",
+    "pause_after_s": 0.3,
+    "audio": "audio/maya/line-s3-n12.mp3",
+    "duration_s": 9.95
+  },
+  {
+    "scene": 3,
+    "order": 13,
+    "character": "Dara",
+    "line": "The fridge is real, Milo.",
+    "delivery_notes": "Patient, plain reassurance.",
+    "pause_after_s": 0.2,
+    "audio": "audio/maya/line-s3-n13.mp3",
+    "duration_s": 1.78
+  },
+  {
+    "scene": 3,
+    "order": 14,
+    "character": "Milo",
+    "line": "What's written on the expired yoghurt?",
+    "delivery_notes": "Quick follow-up, as if testing a witness.",
+    "pause_after_s": 0.2,
+    "audio": "audio/maya/line-s3-n14.mp3",
+    "duration_s": 2.25
+  },
+  {
+    "scene": 3,
+    "order": 15,
+    "character": "Dara",
+    "line": "\"Best before: you should probably ask someone.\"",
+    "delivery_notes": "Read the label aloud, slowly enough to register the wording.",
+    "pause_after_s": 0.3,
+    "audio": "audio/maya/line-s3-n15.mp3",
+    "duration_s": 2.85
+  },
+  {
+    "scene": 3,
+    "order": 16,
+    "character": "Milo",
+    "line": "That's what a generated fridge would say.",
+    "delivery_notes": "Deliver the conclusion with quiet satisfaction.",
+    "pause_after_s": 0.4,
+    "audio": "audio/maya/line-s3-n16.mp3",
+    "duration_s": 2.14
+  },
+  {
+    "scene": 3,
+    "order": 17,
+    "character": "Priya",
+    "line": "Milo, this call is important. HR is running a presence audit. Every booked desk must map to a verified human.",
+    "delivery_notes": "Reclaim the floor; make verified human sound like a formal requirement.",
+    "pause_after_s": 0.3,
+    "audio": "audio/maya/line-s3-n17.mp3",
+    "duration_s": 7.58
+  },
+  {
+    "scene": 3,
+    "order": 18,
+    "character": "Milo",
+    "line": "Fine. I'm a verified human. I have a passport.",
+    "delivery_notes": "Clipped concession, then confident proof.",
+    "pause_after_s": 0.2,
+    "audio": "audio/maya/line-s3-n18.mp3",
+    "duration_s": 3.09
+  },
+  {
+    "scene": 3,
+    "order": 19,
+    "character": "Priya",
+    "line": "The system doesn't accept passports. It accepts badge swipes, chair sensors and laptop heartbeats. You have produced zero of all three since the audit started.",
+    "delivery_notes": "List the metrics evenly, then put weight on zero.",
+    "pause_after_s": 0.3,
+    "audio": "audio/maya/line-s3-n19.mp3",
+    "duration_s": 10.19
+  },
+  {
+    "scene": 3,
+    "order": 20,
+    "character": "Milo",
+    "line": "I produced a heartbeat. I was on a call. You heard my heartbeat. I mentioned it.",
+    "delivery_notes": "Earnest and increasingly defensive; soften the final sentence.",
+    "pause_after_s": 0.3,
+    "audio": "audio/maya/line-s3-n20.mp3",
+    "duration_s": 5.36
+  },
+  {
+    "scene": 3,
+    "order": 21,
+    "character": "Priya",
+    "line": "The system did not hear it. The system hears chair sensors.",
+    "delivery_notes": "Even, literal correction; emphasize system and chair sensors.",
+    "pause_after_s": 0.2,
+    "audio": "audio/maya/line-s3-n21.mp3",
+    "duration_s": 3.45
+  },
+  {
+    "scene": 3,
+    "order": 22,
+    "character": "Milo",
+    "line": "The chair sensors did not hear my heart.",
+    "delivery_notes": "Turn off-mic and repeat the news in wounded disbelief.",
+    "pause_after_s": 0.5,
+    "audio": "audio/maya/line-s3-n22.mp3",
+    "duration_s": 2.25
+  },
+  {
+    "scene": 4,
+    "order": 23,
+    "character": "Barbara",
+    "line": "Floor four. I'll be direct. The audit has flagged your desks. Eleven booked, three occupied, and the three occupants are rated \"low-presence anomalies\". Until you pass verification, your access badges drop to visitor tier.",
+    "delivery_notes": "No-nonsense briefing; slow down on the downgrade.",
+    "pause_after_s": 0.4,
+    "audio": "audio/lydia/line-s4-n01.mp3",
+    "duration_s": 14.42
+  },
+  {
+    "scene": 4,
+    "order": 24,
+    "character": "Dara",
+    "line": "Visitor tier?",
+    "delivery_notes": "Short echo, pitched up in disbelief.",
+    "pause_after_s": 0.2,
+    "audio": "audio/lydia/line-s4-n02.mp3",
+    "duration_s": 1.28
+  },
+  {
+    "scene": 4,
+    "order": 25,
+    "character": "Barbara",
+    "line": "Two hours. You must sign in at reception like a guest. In your own office.",
+    "delivery_notes": "Clipped terms; separate the last sentence for emphasis.",
+    "pause_after_s": 0.3,
+    "audio": "audio/lydia/line-s4-n03.mp3",
+    "duration_s": 4.63
+  },
+  {
+    "scene": 4,
+    "order": 26,
+    "character": "Priya",
+    "line": "This is an outrage. I have the best attendance statistics in the company.",
+    "delivery_notes": "Indignant, with particular pride on best.",
+    "pause_after_s": 0.2,
+    "audio": "audio/lydia/line-s4-n04.mp3",
+    "duration_s": 4.7
+  },
+  {
+    "scene": 4,
+    "order": 27,
+    "character": "Barbara",
+    "line": "You also have the most detailed spreadsheet about why that's suspicious.",
+    "delivery_notes": "A dry, unhurried rebuttal; land suspicious cleanly.",
+    "pause_after_s": 0.4,
+    "audio": "audio/lydia/line-s4-n05.mp3",
+    "duration_s": 4.03
+  },
+  {
+    "scene": 4,
+    "order": 28,
+    "character": "Priya",
+    "line": "Those are two different things.",
+    "delivery_notes": "Pause before answering; stress different with forced composure.",
+    "pause_after_s": 0.3,
+    "audio": "audio/lydia/line-s4-n06.mp3",
+    "duration_s": 1.83
+  },
+  {
+    "scene": 4,
+    "order": 29,
+    "character": "Barbara",
+    "line": "Verification is Friday. Badge swipes, chair pressure, laptop heartbeat, all live, all simultaneous. Prove you are real.",
+    "delivery_notes": "Read the checklist briskly, then deliver the final sentence as an order.",
+    "pause_after_s": 0.6,
+    "audio": "audio/lydia/line-s4-n07.mp3",
+    "duration_s": 9.22
+  },
+  {
+    "scene": 4,
+    "order": 30,
+    "character": "Milo",
+    "line": "See, this is why I never come in. The building doesn't believe in me either.",
+    "delivery_notes": "Come in from the wall screen after the silence; rueful rather than angry.",
+    "pause_after_s": 0.5,
+    "audio": "audio/lydia/line-s4-n08.mp3",
+    "duration_s": 4.76
+  },
+  {
+    "scene": 5,
+    "order": 31,
+    "character": "Dara",
+    "line": "Right. Friday, we prove we exist. I've been preparing. Chair pressure: solved. I have four spare chairs. We rotate. Someone is always sitting.",
+    "delivery_notes": "Practical and upbeat; reset at Chair pressure as she points.",
+    "pause_after_s": 0.3,
+    "audio": "audio/ruth/line-s5-n01.mp3",
+    "duration_s": 10.06
+  },
+  {
+    "scene": 5,
+    "order": 32,
+    "character": "Priya",
+    "line": "That's the plan for the chairs. What's the plan for the laptop heartbeats?",
+    "delivery_notes": "Grant the first point briskly, then stress laptop heartbeats.",
+    "pause_after_s": 0.3,
+    "audio": "audio/ruth/line-s5-n02.mp3",
+    "duration_s": 4.7
+  },
+  {
+    "scene": 5,
+    "order": 33,
+    "character": "Dara",
+    "line": "Mouse jiggler. Classic. Fully legal. Probably.",
+    "delivery_notes": "Proud demonstration; let confidence drain on Probably.",
+    "pause_after_s": 0.4,
+    "audio": "audio/ruth/line-s5-n03.mp3",
+    "duration_s": 3.92
+  },
+  {
+    "scene": 5,
+    "order": 34,
+    "character": "Milo",
+    "line": "My heartbeat is the problem, isn't it.",
+    "delivery_notes": "From the screen, read this as a resigned realization.",
+    "pause_after_s": 0.3,
+    "audio": "audio/ruth/line-s5-n04.mp3",
+    "duration_s": 2.3
+  },
+  {
+    "scene": 5,
+    "order": 35,
+    "character": "Priya",
+    "line": "Milo, the audit needs you physically in a chair.",
+    "delivery_notes": "Firm and literal; put weight on physically.",
+    "pause_after_s": 0.2,
+    "audio": "audio/ruth/line-s5-n05.mp3",
+    "duration_s": 3.14
+  },
+  {
+    "scene": 5,
+    "order": 36,
+    "character": "Milo",
+    "line": "I will come in. Once. But I want it recorded that I think the office is a shared hallucination and I am attending the hallucination under protest.",
+    "delivery_notes": "Resolve on Once, then speak like someone dictating a formal objection.",
+    "pause_after_s": 0.4,
+    "audio": "audio/ruth/line-s5-n06.mp3",
+    "duration_s": 9.88
+  },
+  {
+    "scene": 5,
+    "order": 37,
+    "character": "Dara",
+    "line": "Noted.",
+    "delivery_notes": "A crisp acknowledgment without indulging the argument.",
+    "pause_after_s": 0.2,
+    "audio": "audio/ruth/line-s5-n07.mp3",
+    "duration_s": 0.89
+  },
+  {
+    "scene": 5,
+    "order": 38,
+    "character": "Milo",
+    "line": "Also, is the fridge real?",
+    "delivery_notes": "Quick, sincere afterthought.",
+    "pause_after_s": 0.2,
+    "audio": "audio/ruth/line-s5-n08.mp3",
+    "duration_s": 2.38
+  },
+  {
+    "scene": 5,
+    "order": 39,
+    "character": "Dara",
+    "line": "MILO.",
+    "delivery_notes": "One sharp, exasperated burst.",
+    "pause_after_s": 0.5,
+    "audio": "audio/ruth/line-s5-n09.mp3",
+    "duration_s": 0.86
+  },
+  {
+    "scene": 6,
+    "order": 40,
+    "character": "Barbara",
+    "line": "Verification begins now. Swipe in.",
+    "delivery_notes": "Official and concise; deliver Swipe in as a cue.",
+    "pause_after_s": 0.4,
+    "audio": "audio/stella/line-s6-n40.mp3",
+    "duration_s": 2.61
+  },
+  {
+    "scene": 6,
+    "order": 41,
+    "character": "Barbara",
+    "line": "Swipes accepted. Chair pressure... accepted. Laptop heartbeat... accepted. Well done. That was almost suspiciously smooth.",
+    "delivery_notes": "Wait on each ellipsis like a live readout; go dry on almost.",
+    "pause_after_s": 0.4,
+    "audio": "audio/stella/line-s6-n41.mp3",
+    "duration_s": 9.12
+  },
+  {
+    "scene": 6,
+    "order": 42,
+    "character": "Priya",
+    "line": "Gerald Fitch has a performance review?",
+    "delivery_notes": "Read the alert in rising disbelief.",
+    "pause_after_s": 0.2,
+    "audio": "audio/stella/line-s6-n42.mp3",
+    "duration_s": 2.56
+  },
+  {
+    "scene": 6,
+    "order": 43,
+    "character": "Dara",
+    "line": "Gerald Fitch has been gone since March.",
+    "delivery_notes": "State the fact plainly; stress March.",
+    "pause_after_s": 0.2,
+    "audio": "audio/stella/line-s6-n43.mp3",
+    "duration_s": 2.56
+  },
+  {
+    "scene": 6,
+    "order": 44,
+    "character": "Priya",
+    "line": "Gerald Fitch has 61 badge swipes this quarter. That is first in division. I have 58.",
+    "delivery_notes": "Start as a statistician; hold a beat before admitting her own tally.",
+    "pause_after_s": 0.4,
+    "audio": "audio/stella/line-s6-n44.mp3",
+    "duration_s": 6.3
+  },
+  {
+    "scene": 6,
+    "order": 45,
+    "character": "Dara",
+    "line": "The ghost is out-attending you.",
+    "delivery_notes": "Deadpan, with a slight stress on ghost.",
+    "pause_after_s": 0.2,
+    "audio": "audio/stella/line-s6-n45.mp3",
+    "duration_s": 1.96
+  },
+  {
+    "scene": 6,
+    "order": 46,
+    "character": "Priya",
+    "line": "The GHOST is out-attending ME?",
+    "delivery_notes": "Startled indignation; punch GHOST and ME.",
+    "pause_after_s": 0.4,
+    "audio": "audio/stella/line-s6-n46.mp3",
+    "duration_s": 2.54
+  },
+  {
+    "scene": 6,
+    "order": 47,
+    "character": "Barbara",
+    "line": "Sixty-one swipes from a desk that is never occupied? The system now rates Gerald more real than any of you. It has scheduled him for retention.",
+    "delivery_notes": "Puzzle over the log at first; report the retention decision flatly.",
+    "pause_after_s": 0.3,
+    "audio": "audio/stella/line-s6-n47.mp3",
+    "duration_s": 8.52
+  },
+  {
+    "scene": 6,
+    "order": 48,
+    "character": "Dara",
+    "line": "He's a DESK FAN, Barbara! Somebody's robot vacuum keeps bumping the reader!",
+    "delivery_notes": "Burst out on DESK FAN; rush the explanation in frustration.",
+    "pause_after_s": 0.3,
+    "audio": "audio/stella/line-s6-n48.mp3",
+    "duration_s": 5.12
+  },
+  {
+    "scene": 6,
+    "order": 49,
+    "character": "Barbara",
+    "line": "Then you'll have no trouble explaining that to the retention committee.",
+    "delivery_notes": "Calm and final; emphasize retention committee.",
+    "pause_after_s": 0.6,
+    "audio": "audio/stella/line-s6-n49.mp3",
+    "duration_s": 3.19
+  },
+  {
+    "scene": 7,
+    "order": 50,
+    "character": "Barbara",
+    "line": "Explain the swipes.",
+    "delivery_notes": "Terse request; no invitation to digress.",
+    "pause_after_s": 0.3,
+    "audio": "audio/lydia/line-s7-n50.mp3",
+    "duration_s": 1.28
+  },
+  {
+    "scene": 7,
+    "order": 51,
+    "character": "Dara",
+    "line": "Observe the cleaning robot, approaching the watering hole.",
+    "delivery_notes": "Return to the hushed documentary voice; anticipate the approach.",
+    "pause_after_s": 0.5,
+    "audio": "audio/lydia/line-s7-n51.mp3",
+    "duration_s": 3.61
+  },
+  {
+    "scene": 7,
+    "order": 52,
+    "character": "Priya",
+    "line": "There. Sixty-two. That is our new first-place badge holder. A vacuum cleaner.",
+    "delivery_notes": "Call the new tally with announcer precision, then go flat on the winner.",
+    "pause_after_s": 0.6,
+    "audio": "audio/lydia/line-s7-n52.mp3",
+    "duration_s": 5.72
+  },
+  {
+    "scene": 7,
+    "order": 53,
+    "character": "Barbara",
+    "line": "And you three? Chair pressure, heartbeat, swipes, live, simultaneous, please.",
+    "delivery_notes": "Return to procedure; stress live and simultaneous.",
+    "pause_after_s": 0.4,
+    "audio": "audio/lydia/line-s7-n53.mp3",
+    "duration_s": 4.65
+  },
+  {
+    "scene": 7,
+    "order": 54,
+    "character": "Milo",
+    "line": "It's real. The chair is real. Everything is real.",
+    "delivery_notes": "Quiet awe; let emotion grow with each repetition of real.",
+    "pause_after_s": 0.4,
+    "audio": "audio/lydia/line-s7-n54.mp3",
+    "duration_s": 3.4
+  },
+  {
+    "scene": 7,
+    "order": 55,
+    "character": "Dara",
+    "line": "Welcome to the building, Milo.",
+    "delivery_notes": "Warm, understated welcome.",
+    "pause_after_s": 0.3,
+    "audio": "audio/lydia/line-s7-n55.mp3",
+    "duration_s": 1.73
+  },
+  {
+    "scene": 7,
+    "order": 56,
+    "character": "Barbara",
+    "line": "Verification passed. Badges restored to employee tier. And please return the spare chairs. Those are company property.",
+    "delivery_notes": "Give the result cleanly, then pivot to a pointed inventory reminder.",
+    "pause_after_s": 0.3,
+    "audio": "audio/lydia/line-s7-n56.mp3",
+    "duration_s": 6.95
+  },
+  {
+    "scene": 7,
+    "order": 57,
+    "character": "Dara",
+    "line": "Those chairs are load-bearing evidence, Barbara.",
+    "delivery_notes": "Defend the chairs with complete seriousness; stress load-bearing.",
+    "pause_after_s": 0.4,
+    "audio": "audio/lydia/line-s7-n57.mp3",
+    "duration_s": 2.77
+  },
+  {
+    "scene": 7,
+    "order": 58,
+    "character": "Priya",
+    "line": "Gerald got a welcome back.",
+    "delivery_notes": "Read the notification aloud in quiet disbelief.",
+    "pause_after_s": 0.3,
+    "audio": "audio/lydia/line-s7-n58.mp3",
+    "duration_s": 1.52
+  },
+  {
+    "scene": 7,
+    "order": 59,
+    "character": "Dara",
+    "line": "He earned it. Sixty-two swipes.",
+    "delivery_notes": "Dry approval; give the final tally its own emphasis.",
+    "pause_after_s": 0.5,
+    "audio": "audio/lydia/line-s7-n59.mp3",
+    "duration_s": 2.48
+  },
+  {
+    "scene": 8,
+    "order": 60,
+    "character": "Dara",
+    "line": "Gerald's desk. No, he's not in. No, I don't know when he'll be back, the system thinks he's having the best quarter of his career.",
+    "delivery_notes": "Answer with a smile in the voice; take a listening beat before the second No.",
+    "pause_after_s": 0.4,
+    "audio": "audio/iris/line-s8-n01.mp3",
+    "duration_s": 7.58
+  },
+  {
+    "scene": 8,
+    "order": 61,
+    "character": "Milo",
+    "line": "Was the fridge real? You never answered.",
+    "delivery_notes": "Genuinely curious; make the follow-up a mild reproach.",
+    "pause_after_s": 0.3,
+    "audio": "audio/iris/line-s8-n02.mp3",
+    "duration_s": 2.67
+  },
+  {
+    "scene": 8,
+    "order": 62,
+    "character": "Dara",
+    "line": "The fridge is real, Milo.",
+    "delivery_notes": "Unhurried reassurance, with a familiar rhythm.",
+    "pause_after_s": 0.3,
+    "audio": "audio/iris/line-s8-n03.mp3",
+    "duration_s": 1.6
+  },
+  {
+    "scene": 8,
+    "order": 63,
+    "character": "Milo",
+    "line": "And Gerald?",
+    "delivery_notes": "Short and softer; leave room for the scripted silence.",
+    "pause_after_s": 0.6,
+    "audio": "audio/iris/line-s8-n04.mp3",
+    "duration_s": 0.94
+  },
+  {
+    "scene": 8,
+    "order": 64,
+    "character": "Dara",
+    "line": "Gerald, mate, is a very different question.",
+    "delivery_notes": "Enter after the silence; affectionate on mate and dry on very different.",
+    "pause_after_s": 0.5,
+    "audio": "audio/iris/line-s8-n05.mp3",
+    "duration_s": 2.43
+  },
+  {
+    "scene": 8,
+    "order": 65,
+    "character": "Dara",
+    "line": "He can call back. He does every morning.",
+    "delivery_notes": "Speak to the camera with amused certainty; land every morning quietly.",
+    "pause_after_s": 0.6,
+    "audio": "audio/iris/line-s8-n06.mp3",
+    "duration_s": 2.38
+  }
+]

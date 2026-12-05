@@ -1,0 +1,50 @@
+[
+  {
+    "character": "Dara",
+    "order": 1,
+    "line_verbatim": "Gerald's desk. No, he's not in. No, I don't know when he'll be back, the system thinks he's having the best quarter of his career.",
+    "audio_path": "library/audio/iris/line-s8-n01.mp3",
+    "duration_s": 7.58,
+    "delivery_notes": "Answer with a smile in the voice; take a listening beat before the second No."
+  },
+  {
+    "character": "Milo",
+    "order": 2,
+    "line_verbatim": "Was the fridge real? You never answered.",
+    "audio_path": "library/audio/iris/line-s8-n02.mp3",
+    "duration_s": 2.67,
+    "delivery_notes": "Genuinely curious; make the follow-up a mild reproach."
+  },
+  {
+    "character": "Dara",
+    "order": 3,
+    "line_verbatim": "The fridge is real, Milo.",
+    "audio_path": "library/audio/iris/line-s8-n03.mp3",
+    "duration_s": 1.60,
+    "delivery_notes": "Unhurried reassurance, with a familiar rhythm."
+  },
+  {
+    "character": "Milo",
+    "order": 4,
+    "line_verbatim": "And Gerald?",
+    "audio_path": "library/audio/iris/line-s8-n04.mp3",
+    "duration_s": 0.94,
+    "delivery_notes": "Short and softer; leave room for the scripted silence."
+  },
+  {
+    "character": "Dara",
+    "order": 5,
+    "line_verbatim": "Gerald, mate, is a very different question.",
+    "audio_path": "library/audio/iris/line-s8-n05.mp3",
+    "duration_s": 2.43,
+    "delivery_notes": "Enter after the silence; affectionate on mate and dry on very different."
+  },
+  {
+    "character": "Dara",
+    "order": 6,
+    "line_verbatim": "He can call back. He does every morning.",
+    "audio_path": "library/audio/iris/line-s8-n06.mp3",
+    "duration_s": 2.38,
+    "delivery_notes": "Speak to the camera with amused certainty; land every morning quietly."
+  }
+]

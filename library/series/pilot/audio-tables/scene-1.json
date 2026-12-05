@@ -1,0 +1,50 @@
+[
+  {
+    "character": "Dara",
+    "order": 1,
+    "line_verbatim": "Here we are, the open floor, just after nine. The migration is almost complete. Only the hardiest specimens remain.",
+    "audio_path": "library/audio/june/line-s1-n01.mp3",
+    "duration_s": 7.13,
+    "delivery_notes": "Hushed documentary voice; linger on hardiest."
+  },
+  {
+    "character": "Dara",
+    "order": 2,
+    "line_verbatim": "This one has not been watered since the RTO memo. Remarkable.",
+    "audio_path": "library/audio/june/line-s1-n02.mp3",
+    "duration_s": 4.23,
+    "delivery_notes": "Keep the documentary hush; give Remarkable its own dry beat."
+  },
+  {
+    "character": "Dara",
+    "order": 3,
+    "line_verbatim": "And here, the watering hole. Currently occupied by no one.",
+    "audio_path": "library/audio/june/line-s1-n03.mp3",
+    "duration_s": 3.79,
+    "delivery_notes": "hushed documentary voice"
+  },
+  {
+    "character": "Dara",
+    "order": 4,
+    "line_verbatim": "Gerald's desk. No, he's not in. He's not in in the way that rocks are not in. I'll take a message.",
+    "audio_path": "library/audio/june/line-s1-n04.mp3",
+    "duration_s": 6.38,
+    "delivery_notes": "straightforward delivery"
+  },
+  {
+    "character": "Dara",
+    "order": 5,
+    "line_verbatim": "Gerald left the company in March. The booking system has not accepted this. Every morning it reserves his desk, sends him a calendar invite, and every morning the phone rings, and I answer. We have an understanding.",
+    "audio_path": "library/audio/june/line-s1-n05.mp3",
+    "duration_s": 14.42,
+    "delivery_notes": "documentary-style explanation"
+  },
+  {
+    "character": "Dara",
+    "order": 6,
+    "line_verbatim": "Nobody tell Milo the fan moved on its own.",
+    "audio_path": "library/audio/june/line-s1-n06.mp3",
+    "duration_s": 2.54,
+    "delivery_notes": "hushed, conspiratorial tone"
+  }
+]
