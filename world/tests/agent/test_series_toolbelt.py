@@ -123,7 +123,9 @@ class ElevenLabsToolsBase(unittest.TestCase):
                 serve, 'wrap_external_content',
                 lambda text, label: (text, None, None, f'[{label}]')),
         ]
-        self.token = 'SECRET_KEY_UNLEAKED_0123456789'
+        # Fake value on purpose: the sk-test- prefix is in .gitleaks.toml's
+        # allowlist, so the secret scan stays green with a leak-shaped string.
+        self.token = 'sk-test-series-fake-key-0001'
         for patch in self._patches:
             patch.start()
 
