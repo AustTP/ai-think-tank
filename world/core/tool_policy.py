@@ -22,6 +22,11 @@ _READ_ONLY_TOOLS = frozenset({
     'read_mailbox', 'read_peer_reviews', 'team_digest', 'team_status',
     'service_prices',  # price awareness: spend NOTHING, pure internal quote
 
+    # ElevenLabs catalog/account reads (2026-12-05): the vault credential is
+    # injected server-side, the tool spends no credits, and the subscription
+    # check is how the agent verifies its real budget. Read-only.
+    'elevenlabs_list_voices', 'elevenlabs_subscription',
+
     'allowlist_status', 'team_overview', 'treasury_status', 'x_trending_topics',
     'search_linkedin_posts', 'self_edit_status', 'selfedit_status', 'selfedit_recheck',
     'selfedit_read', 'selfedit_validate', 'read_pulse', 'project_board',
@@ -51,6 +56,12 @@ _COMMIT_TOOLS = frozenset({
     'mcp_call', 'write_object_store', 'run_cli',
     'request_credential_access', 'request_operator_login',
     'start_live_coverage', 'stop_live_coverage',
+
+    # ElevenLabs text-to-speech (2026-12-05): real metered spend (1 credit
+    # per character) against the operator's account, files a new MP3 into
+    # the Library. Commit-tier: a task must carry allowCommit or list it in
+    # approvedTools (the operator's standing-task declaration does).
+    'elevenlabs_tts',
 })
 
 
