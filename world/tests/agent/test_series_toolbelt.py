@@ -144,13 +144,6 @@ class ElevenLabsToolsBase(unittest.TestCase):
 
 
 class ElevenLabsGate(ElevenLabsToolsBase):
-    def _broken_secret(self):
-        p = unittest.mock.patch.object(
-            serve, '_api_credential_value',
-            lambda spec: (None, None, 'credential elevenlabs is missing'))
-        p.start()
-        self.addCleanup(p.stop)
-
     def test_success_returns_compact_json_not_the_key(self):
         out = self._executor()('elevenlabs_subscription', {})
         self.assertNotIn(self.token, out)
@@ -158,8 +151,10 @@ class ElevenLabsGate(ElevenLabsToolsBase):
         self.assertIn('40000', out)
 
     def test_gate_failure_returns_the_error_not_a_token(self):
-        self._broken_secret()
-        out = self._executor()('elevenlabs_subscription', {})
+        with unittest.mock.patch.object(
+                serve, '_api_credential_value',
+                lambda spec: (None, None, 'credential elevenlabs is missing')):
+            out = self._executor()('elevenlabs_subscription', {})
         self.assertIn('credential unavailable', out)
         self.assertNotEqual(self.token, out)
 
@@ -172,33 +167,31 @@ class ElevenLabsGate(ElevenLabsToolsBase):
                                           'https://api.elevenlabs.io/v1/voices?search=narr'))
 
     def test_registry_missing_reports_addition_fix(self):
-        p = unittest.mock.patch.object(serve, '_api_service_for_host',
-                                       lambda host: None)
-        p.start()
-        self.addCleanup(p.stop)
-        out = self._executor()('elevenlabs_list_voices', {})
+        # with-block, NOT addCleanup: this attribute is already patched by the
+        # base setUp; an addCleanup-driven stop runs AFTER tearDown restored
+        # the original, re-installing the base mock permanently into serve.
+        with unittest.mock.patch.object(serve, '_api_service_for_host',
+                                        lambda host: None):
+            out = self._executor()('elevenlabs_list_voices', {})
         self.assertIn('api-services registry', out)
 
     def test_api_error_surfaces_with_message(self):
         # _api_execute's contract is a return value, never a raise: transport
-        # failures come back as {'ok': False, 'error': ...}.
-        p = unittest.mock.patch.object(
-            serve, '_api_execute',
-            lambda *a, **k: {'ok': False, 'error': 'circuit open'})
-        p.start()
-        self.addCleanup(p.stop)
-        out = self._executor()('elevenlabs_list_voices', {})
+        # failures come back as {'ok': False, 'error': ...}. with-block for
+        # the same nested-patch restore-order reason as above.
+        with unittest.mock.patch.object(
+                serve, '_api_execute',
+                lambda *a, **k: {'ok': False, 'error': 'circuit open'}):
+            out = self._executor()('elevenlabs_list_voices', {})
         self.assertIn('Could not list', out)
         self.assertIn('circuit open', out)
 
     def test_gate_denied_path_rides_the_reason_field(self):
-        p = unittest.mock.patch.object(
-            serve, '_api_execute',
-            lambda *a, **k: {'ok': False, 'allowed': False,
-                             'reason': 'path not in the registered rules'})
-        p.start()
-        self.addCleanup(p.stop)
-        out = self._executor()('elevenlabs_subscription', {})
+        with unittest.mock.patch.object(
+                serve, '_api_execute',
+                lambda *a, **k: {'ok': False, 'allowed': False,
+                                 'reason': 'path not in the registered rules'}):
+            out = self._executor()('elevenlabs_subscription', {})
         self.assertIn('Could not check ElevenLabs subscription', out)
         self.assertIn('path not in the registered rules', out)
 
@@ -233,11 +226,9 @@ class ElevenLabsTts(ElevenLabsToolsBase):
         self.assertIn('modelId must be one of', out)
 
     def test_daily_call_gate_refuses_before_network(self):
-        p = unittest.mock.patch.object(serve, '_api_daily_calls_exceeded',
-                                       lambda spec: True)
-        p.start()
-        self.addCleanup(p.stop)
-        out = self._tts()
+        with unittest.mock.patch.object(serve, '_api_daily_calls_exceeded',
+                                        lambda spec: True):
+            out = self._tts()
         self.assertIn('daily call budget', out)
 
     def test_success_writes_audio_and_returns_path(self):
