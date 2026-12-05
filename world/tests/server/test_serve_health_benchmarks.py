@@ -236,8 +236,10 @@ class HealthSnapshot(unittest.TestCase):
                          ('eli', 'task_completed', json.dumps({'taskId': 't1'}), now - 2000))
 
         bank_view = {
-            'a': {'service': 'a', 'over': True, 'used': 3.0, 'cap': 2.0},
-            'b': {'service': 'b', 'over': False, 'used': 1.0, 'cap': 5.0},
+            'a': {'service': 'a', 'over': True, 'used': 3.0, 'cap': 2.0,
+                  'monthUsed': 3.0},
+            'b': {'service': 'b', 'over': False, 'used': 1.0, 'cap': 5.0,
+                  'monthUsed': 1.0},
         }
         with unittest.mock.patch.object(serve, '_bank_budget_view', return_value=bank_view), \
              unittest.mock.patch.object(serve, '_dormant', return_value=False):
@@ -247,7 +249,10 @@ class HealthSnapshot(unittest.TestCase):
         self.assertEqual(snap['work_queue_due_size'], 1)
         self.assertEqual(snap['agents_count'], 2)
         self.assertEqual(snap['open_escalations'], 2)
-        self.assertEqual(snap['bank_over_cap'], ['a'])
+        # 2026-12-05: the over list carries each service's own month-slice
+        # figure and cap, not a bare name (the operator-facing alert fix).
+        self.assertEqual(snap['bank_over_cap'],
+                         ['a: $3.00 of $2.00 this month'])
         self.assertEqual(snap['bank_used'], 4.0)
         self.assertEqual(snap['bank_cap'], 7.0)
         self.assertEqual(snap['work_items_abandoned_last_24h'], 1)

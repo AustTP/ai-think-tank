@@ -222,8 +222,12 @@ def compute_health_snapshot():
         # 2026-12-05: carry each flagged service's own figures, not bare
         # names -- the alert used to name 'spike' but print the SUM across
         # every tracked service ($91.19 of $9010.00), which told the
-        # operator nothing about the service that actually went over.
-        bank_over_cap = [f"{row['service']}: ${row['used']:.2f} of ${row['cap']:.2f}"
+        # operator nothing about the service that actually went over. The
+        # figure shown is the month-to-date slice the cap compares (bank
+        # caps reset monthly), so the number printed is the number that
+        # tripped, not the service's lifetime record.
+        bank_over_cap = [f"{row['service']}: ${row['monthUsed']:.2f} of "
+                         f"${row['cap']:.2f} this month"
                          for row in bank_view.values() if row['over']]
         bank_used = sum(row['used'] for row in bank_view.values())
         bank_cap = sum(row['cap'] for row in bank_view.values())

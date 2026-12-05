@@ -863,10 +863,15 @@ def _lane_cap_exceeded(lane):
 
 def _bank_budget_view(snapshot):
     """Snap the spend ledger + per-service caps into a director-facing view:
-       used / monthUsed (this month's slice) / cap / left / a forecast (trailing-7-day burn rate projected to
-       when the cap is hit) for every service that has spent anything, plus a
-       cumulative row across all services so directors can see the whole
-       think tank and not exceed cumulatively. Pure read -- never mutates state.
+       used (lifetime record) / monthUsed (this month's slice) / cap / left /
+       a forecast (trailing-7-day burn rate projected to when the cap is hit)
+       for every service that has spent anything, plus a cumulative row across
+       all services so directors can see the whole think tank and not exceed
+       cumulatively. `over`, `left` and the forecast compare the MONTH slice
+       against the cap -- every other cap in the ledger (SPEND_CAP_USD, agent
+       caps, provider pools, JEV/MPP lanes, colab units) resets monthly, so a
+       per-service cap that never reset kept a service 'over' forever after
+       one overrun (spike, 2026-12-05). Pure read -- never mutates state.
        Forecast uses real wall-clock spend (real money, real calls). The ledger
        comes from its own kv_spend row; `snapshot` (the whole-think tank state)
        contributes only the product records the caps are read from."""
@@ -889,20 +894,22 @@ def _bank_budget_view(snapshot):
         # cumulative cap. This mirrors _colab_budget_exceeded, which also
         # fails open when no operator cap is set.
         uncapped = cap <= 0
+        mtd = _service_month_to_date(ledger, svc)
         service_row = {
             'service': svc,
             'used': round(used, 6),
-            'monthUsed': round(_service_month_to_date(ledger, svc), 6),
+            'monthUsed': round(mtd, 6),
             'cap': cap,
-            'left': None if uncapped else round(max(0.0, cap - used), 6),
-            'over': False if uncapped else used > cap,
+            'left': None if uncapped else round(max(0.0, cap - mtd), 6),
+            'over': False if uncapped else mtd > cap,
             'calls': int(bucket.get('calls', 0) or 0),
             'lastAt': bucket.get('lastAt'),
             'burnPerDay': 0.0,
             'daysLeft': None,
         }
         if not uncapped:
-            service_row['burnPerDay'], service_row['daysLeft'] = _serve._forecast(bucket, cap)
+            service_row['burnPerDay'], service_row['daysLeft'] = \
+                _serve._forecast(bucket, cap, used=mtd)
         services[svc] = service_row
     # A director-set budget (e.g. DigitalOcean's
     # $25/mo cap) should be visible to a teller from the moment it's set, not
@@ -957,16 +964,19 @@ def _bank_budget_view(snapshot):
     return services
 
 
-def _forecast(bucket, cap):
+def _forecast(bucket, cap, used=None):
     """Return (daily_burn, days_until_cap_at_that_rate). daily burn is the last
     7 UTC days' spend / the number of days actually present in that window (not
     a hard 7 -- a fresh ledger with two days of spend is burning fast, and
     dividing by 7 would hide it); daysLeft is None when there's no signal (no
     series, zero burn, or already over -- you're not forecasting your way out
-    of an overrun, you're re-budgeting). Cheap integer-date bucketing, no
+    of an overrun, you're re-budgeting). `used` is the depletion basis for the
+    over/left arithmetic: the Bank view passes the month-to-date slice so the
+    forecast resets with the monthly cap, while a caller without a month split
+    keeps the bucket's lifetime total. Cheap integer-date bucketing, no
     timezone wrangling: days older than 7 fall out of a rolling window
     naturally."""
-    used = float(bucket.get('used', 0) or 0)
+    used = float(bucket.get('used', 0) or 0) if used is None else float(used)
     by_day = bucket.get('byDay') or {}
     if not by_day or used <= 0:
         return 0.0, None

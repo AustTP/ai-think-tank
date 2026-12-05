@@ -336,27 +336,51 @@ class SpendCap(unittest.TestCase):
 
 class BudgetView(unittest.TestCase):
     def test_view_computes_used_cap_left_and_forecast(self):
-        # 7 days at $1/day burn, $14 used against a $50 cap -> $36 left, ~36 days.
+        # One day's burn: $14 month-to-date against a $50 cap -> $36 left,
+        # ~2.6 days at that burn. `over`/`left` compare the month slice;
+        # lifetime `used` stays a display record.
+        import datetime
         ledger = {'alpha': {'used': 14.0, 'calls': 14, 'lastAt': '2026-09-24T00:00:00+00:00',
-                            'byDay': {d: 2.0 for d in _last_n_days(7)}}}
+                            'byDay': {datetime.date.today().isoformat(): 14.0}}}
         with unittest.mock.patch.object(serve, '_spend_ledger_read', return_value=ledger):
             view = serve._bank_budget_view(_snapshot())
         row = view['alpha']
         self.assertAlmostEqual(row['used'], 14.0)
+        self.assertAlmostEqual(row['monthUsed'], 14.0)
         self.assertAlmostEqual(row['cap'], serve.DEFAULT_BUDGET_CAP_USD)
         self.assertAlmostEqual(row['left'], 36.0)
         self.assertFalse(row['over'])
-        self.assertAlmostEqual(row['burnPerDay'], 2.0)
+        self.assertAlmostEqual(row['burnPerDay'], 14.0)
         self.assertIsNotNone(row['daysLeft'])
-        self.assertAlmostEqual(row['daysLeft'], 18.0, places=3)  # 36 left / 2 per day
+        self.assertAlmostEqual(row['daysLeft'], 36.0 / 14.0, places=3)
+
+    def test_lifetime_over_but_month_within_cap_is_not_over(self):
+        # Caps are monthly: a service that crossed its cap in a previous
+        # month alarms once and then resets with the month -- a lifetime
+        # comparison kept spike ($51.78 lifetime vs $50) 'over' forever
+        # after its December overrun (observed 2026-12-05).
+        import datetime
+        old = (datetime.date.today()
+               - datetime.timedelta(days=35)).isoformat()  # always a prior month
+        ledger = {'alpha': {'used': 55.0, 'calls': 5, 'lastAt': 'x',
+                            'byDay': {old: 55.0}}}
+        with unittest.mock.patch.object(serve, '_spend_ledger_read', return_value=ledger):
+            view = serve._bank_budget_view(_snapshot())
+        row = view['alpha']
+        self.assertFalse(row['over'])
+        self.assertAlmostEqual(row['used'], 55.0)
+        self.assertAlmostEqual(row['monthUsed'], 0.0)
+        self.assertAlmostEqual(row['left'], serve.DEFAULT_BUDGET_CAP_USD)
+        self.assertIsNone(row['daysLeft'])  # no spend inside the 7-day window
 
     def test_product_cap_overrides_default(self):
         # products is a DICT keyed by id in real state (see sim.next_product_id);
         # the view must read caps off that shape, not an array.
+        import datetime
         snap = _snapshot(products={'p1': {'id': 'p1', 'name': 'Project Echo', 'teamId': 'nora',
                                           'budgetCapUsd': 12.0}})
         ledger = {'p1': {'used': 15.0, 'calls': 3, 'lastAt': '2026-09-24T00:00:00+00:00',
-                         'byDay': {d: 1.0 for d in _last_n_days(7)}}}
+                         'byDay': {datetime.date.today().isoformat(): 15.0}}}
         with unittest.mock.patch.object(serve, '_spend_ledger_read', return_value=ledger):
             view = serve._bank_budget_view(snap)
         row = view['p1']
