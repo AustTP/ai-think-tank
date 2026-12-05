@@ -105,3 +105,24 @@ metadata:
 - Corollary: any card whose deliverable is a Library file written by a
   curated tool (not code in a repo) must NOT be taskType 'code'. The
   executor surface and the lane routing are coupled - check both.
+
+## Deliverable paths strand in archive/ without a generic write (2026-12-05)
+- The spike toolbelt had search_library + read_library_file, but its only
+  write was write_spike_report -- PATH-PINNED to archive/<ts>-spike-<id>.md.
+  Casting v11 produced a verified cast.json and could only file it as the
+  task's archive report; the completion contract (library/series/pilot/
+  cast.json) read as missed.
+- Fix (commit 08d16d4): `write_library_file` tool on the spike surface,
+  commit-tier, riding /api/library/file (ACL + redaction + provenance stay
+  server-side), with a read-back verification guard against false 200s.
+  Cards with named deliverables should list it in approvedTools.
+- Corollary: approvedTools must list the EXACT tool names; a near-miss name
+  ('library_write' vs 'write_library_file') is a silent no-op, and the model
+  improvises instead.
+
+## Standing-task deletes do not survive restarts (2026-12-05)
+- DELETE /api/standing-tasks/{id} returns ok, but a later restart resurrected
+  v8/v10 from a stale state snapshot and they re-fired (dedup guards mostly
+  caught the mints; the churn still burned card slots + tokens).
+- Working rule: delete standing declarations AFTER any restart, and re-verify
+  the list is empty post-restart before declaring anything new.

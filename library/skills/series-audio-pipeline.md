@@ -52,11 +52,21 @@ in after synthesis. The table is the single source the lip-sync lane reads.
   3. `elevenlabs_tts` - one MP3 per call, filed under `library/audio/<you>/`,
      path returned. voice_id + text (2,000-char cap) + outputName +
      optional voiceSettings/previousText/nextText. Metered 1 credit/char.
-- Casting: pick one voice id per character, record it in `cast.json`, verify
-  each candidate with one short `elevenlabs_tts` test call before committing
-  the cast. `cast.json` also carries per-voice settings (stability,
-  similarity_boost, style) - settings are part of the cast; never
-  re-tune mid-scene.
+- Casting: DONE (2026-12-05, casting v11 -- real run, card task-38668).
+  `library/series/pilot/cast.json` is the cast of record: Dara Okafor =
+  `Xb7hH8MSUJpSbSDYk0k2` (Alice, clear engaging educator), Milo Vance =
+  `TX3LPaxmHKxFdv7VOQHJ` (Liam, energetic creator), Priya Raman =
+  `XrExE9yKIg1WjnnlVkGX` (Matilda, professional), Barbara = `SAz9YHcvj6GT2YYXdXww`
+  (River, relaxed neutral). All four samples are in `library/audio/ruth/`
+  ( audible-verified, multilingual v2, default settings, 0.7/0.5 stability/
+  similarity recorded in cast.json). Never re-cast mid-scene; cast.json
+  carries the pronunciation plan (Dara Okafor DAH-rah oh-KAH-for, Priya
+  Raman PREE-yah RAH-mahn, Milo Vance MY-lo VANCE, Barbara BAR-bra).
+- Deliverable paths: a task with a NAMED deliverable path writes it with the
+  `write_library_file` tool (added 2026-12-05; commit-tier, pre-approved via
+  the card's approvedTools). write_spike_report only saves the task report
+  under archive/ -- casting v11's verified cast.json stranded there until
+  the tool existed. approvedTools must list the EXACT tool names.
 
 ## Delivery and pronunciation (do not skip)
 - Character names (Dara, Okafor, Priya, Raman, Milo, Vance) WILL be
