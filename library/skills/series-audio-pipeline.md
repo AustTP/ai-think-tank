@@ -31,20 +31,30 @@ Rules: `text` is copied verbatim from the script (no paraphrase). `delivery`
 is one short cue for the voice performance. `audio`/`duration_s` are filled
 in after synthesis. The table is the single source the lip-sync lane reads.
 
-## Lane 1: ElevenLabs (final voices) - BLOCKED until a paid tier
-- Key: `ELEVENLABS_API_KEY` in the repo `.env` and `/etc/think-tank.env`.
-  It is TTS-scoped (no `user_read`; voice listing and subscription endpoints
-  return permission errors - that is expected, do not retry them).
-- As of 2026-12-04 the account is on the **Starter** tier (subscription
-  active; ~40,000 credits/month, verified by `GET /v1/user/subscription`).
-  The key has full scopes: voices listing and subscription both work.
-  Credit budget: the pilot scene must stay under 6,000 credits total;
-  check `character_count`/`character_limit` from the subscription endpoint
-  before large batches and stop with a clear report when the budget
-  would be exceeded.
-- Casting: `GET /v1/voices` returns the available library voices - pick
-  one voice id per character, record it in `cast.json`, verify each
-  candidate with one short test call before committing the cast.
+## Lane 1: ElevenLabs (final voices) - OPERATOR APPROVED, vault-handle flow
+- OPERATOR PRE-APPROVAL of record (2026-12-05): the pilot is authorized to
+  spend up to **6,000 ElevenLabs credits total** (casting tests + per-line
+  synthesis). Subscription: Starter tier, 40,000-credit monthly quota
+  (23 used as of 2026-12-05). **Do not ask the player for spend approval**;
+  asking has wasted four casting cards.
+- **NEVER read `ELEVENLABS_API_KEY` (or any key) from `.env`/env files into a
+  shell command** - the execution policy blocks that (`blockKind: policy`) and
+  it is unnecessary. The credential lives in the tank vault (`elevenlabs`).
+- **Calling flow (the only sanctioned path):**
+  1. Mint a scoped handle: `POST /api/credentials/request-access` with
+     `{"agentId": <you>, "service": "elevenlabs", "purpose": "...", "taskId":
+     <the card you are working>}`. Your task text must mention elevenlabs or
+     api.elevenlabs.io; the task must be assigned to you and active.
+  2. Every ElevenLabs call goes through `POST /api/curl` with
+     `{"agentId", "url", "method", "headers": {}, "body", "purpose",
+     "workContext": "<the casting task>", "capabilityHandle": <handle>,
+     "inRoom": <your room>}`. The server classifies the request (Jev), injects
+     the real `xi-api-key` server-side, and never returns the secret.
+  3. `GET https://api.elevenlabs.io/v1/voices` lists stock voices (TTS-scoped:
+     no `user_read`; other admin endpoints return permission errors - expected,
+     do not retry them).
+- Casting: pick one voice id per character, record it in `cast.json`, verify
+  each candidate with one short test call before committing the cast.
   `cast.json` also carries per-voice settings (stability,
   similarity_boost, style) - settings are part of the cast; never
   re-tune mid-scene.
@@ -64,8 +74,9 @@ in after synthesis. The table is the single source the lip-sync lane reads.
   leave the cue out of the synthesized text.
 - Verify lines containing numbers, times or codes: spell out tokens
   that read wrong (respell only, never paraphrase).
-- When active: `POST /v1/text-to-speech/{voice_id}?output_format=mp3_44100_128`
-  with `{"text": ..., "model_id": "eleven_multilingual_v2"}`. One call per
+- When active: `POST https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128`
+  via `POST /api/curl` with the vault capabilityHandle (see the Lane 1 flow)
+  and `{"text": ..., "model_id": "eleven_multilingual_v2"}`. One call per
   line. Cast each character to one stock voice id recorded in
   `library/series/pilot/cast.json` (`{"moss": {"voice_id": "...", "notes": ...}}`)
   and reuse it - never re-cast mid-scene.
