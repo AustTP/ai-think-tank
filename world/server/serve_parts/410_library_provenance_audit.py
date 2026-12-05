@@ -766,9 +766,10 @@ def _health_alerts_for_signals(signals):
     # 'warning' and pushes like the other spend-facing signals.
     if signals.get('bank_over_cap'):
         alert('bank', 'warning',
-              f'over-cap spend on: {", ".join(signals["bank_over_cap"])} -- '
-              f'${signals.get("bank_used", 0.0):.2f} of ${signals.get("bank_cap", 0.0):.2f} '
-              f'cumulative; directors should reallocate or raise a cap')
+              f'over-cap spend on: {", ".join(signals["bank_over_cap"])} '
+              f'(all tracked services: ${signals.get("bank_used", 0.0):.2f} of '
+              f'${signals.get("bank_cap", 0.0):.2f} cumulative); '
+              f'directors should reallocate or raise a cap')
 
     # Budget alert (2026-11-04 operator request, revised): the FIRM number is
     # the OpenRouter account's remaining balance (purchased minus spent --

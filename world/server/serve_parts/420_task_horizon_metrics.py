@@ -219,7 +219,12 @@ def compute_health_snapshot():
         # teller's warning, surfaced to the chief of staff digest -- not just the bank
         # room readout a director has to open on purpose).
         bank_view = _bank_budget_view(data)
-        bank_over_cap = [row['service'] for row in bank_view.values() if row['over']]
+        # 2026-12-05: carry each flagged service's own figures, not bare
+        # names -- the alert used to name 'spike' but print the SUM across
+        # every tracked service ($91.19 of $9010.00), which told the
+        # operator nothing about the service that actually went over.
+        bank_over_cap = [f"{row['service']}: ${row['used']:.2f} of ${row['cap']:.2f}"
+                         for row in bank_view.values() if row['over']]
         bank_used = sum(row['used'] for row in bank_view.values())
         bank_cap = sum(row['cap'] for row in bank_view.values())
         # Failure fingerprint: the digest should say WHY the tank is failing,
