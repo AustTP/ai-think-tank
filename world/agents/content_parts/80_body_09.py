@@ -338,6 +338,8 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     captcha_solve_tool = _make_captcha_solve_executor(agent_id, key)
     list_handles_tool = _make_list_handles_executor(agent_id, key)
     library_tool = _make_library_tools_executor(agent_id, struck_tools=struck_tools)
+    library_write_tool = _make_library_write_executor(agent_id, key,
+                                                      task.get('id'))
     skill_publisher = _make_skill_publisher(agent_id, key)
     # Canonical report path for THIS task, computed once here (not only at the
     # close below) so write_spike_report can write to the SAME file the closer
@@ -361,6 +363,7 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     if _serve.COLAB_CLI_AVAILABLE:
         colab_compute_tool = _make_colab_compute_executor(agent_id, struck_tools=struck_tools)
     spike_tools = _serve.AGENT_ASK_TOOLS + list(_serve._PULSE_TOOLS) + [_SPIKE_SANDBOX_TOOL, _LIBRARY_SEARCH_TOOL, _LIBRARY_READ_TOOL,
+                                            _LIBRARY_WRITE_TOOL,
                                             _BROWSER_ACT_TOOL, _BROWSER_STEP_TOOL, _AGENT_READINESS_TOOL,
                                             _PROJECT_BOARD_TOOL, _CAPTCHA_SOLVE_TOOL, _LIST_HANDLES_TOOL,
                                             _TREG_X_TRENDING_TOOL, _TREG_LINKEDIN_SEARCH_TOOL,
@@ -456,6 +459,8 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
                                              verdict_target=args.get('verdictTarget'))
         if tool_name in ('search_library', 'read_library_file'):
             return library_tool(tool_name, args)
+        if tool_name == 'write_library_file':
+            return library_write_tool(tool_name, args)
         if tool_name in ('pulse_watch', 'read_pulse'):
             return execute_pulse_tool(agent_id, tool_name, args)
         if tool_name == 'publish_skill':

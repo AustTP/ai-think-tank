@@ -57,6 +57,13 @@ _COMMIT_TOOLS = frozenset({
     'request_credential_access', 'request_operator_login',
     'start_live_coverage', 'stop_live_coverage',
 
+    # Generic Library write (2026-12-05): creates/overwrites a Library file at
+    # a caller-chosen path. Side effect = commit-tier; the endpoint's ACL and
+    # provenance still apply server-side. Casting v11's deliverable stranded
+    # in archive/ because the spike surface had no way to honor a named
+    # deliverable path.
+    'write_library_file',
+
     # ElevenLabs text-to-speech (2026-12-05): real metered spend (1 credit
     # per character) against the operator's account, files a new MP3 into
     # the Library. Commit-tier: a task must carry allowCommit or list it in

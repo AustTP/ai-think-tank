@@ -757,6 +757,80 @@ def _make_spike_report_writer(agent_id, key, report_path, task_id=None):
     return execute_tool
 
 
+_LIBRARY_WRITE_TOOL = {
+    'type': 'function',
+    'function': {
+        'name': 'write_library_file',
+        'description': (
+            'Write a deliverable to a specific Library path (JSON, markdown, CSV...). '
+            'Use this when the task names a concrete deliverable path (e.g. '
+            '"library/series/pilot/cast.json") -- write_spike_report can only save your '
+            'task report under archive/, and an agent-authored deliverable stranded in '
+            'archive/ is a contract miss. Sends the COMPLETE content every call '
+            '(it overwrites). Routes through the real /api/library/file endpoint, so '
+            'path ACL, secret redaction, and provenance logging all still apply.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'path': {'type': 'string',
+                         'description': 'Exact Library-relative path, e.g. "series/pilot/cast.json".'},
+                'content': {'type': 'string',
+                            'description': 'The complete file content (overwrites the target each call).'},
+            },
+            'required': ['path', 'content'],
+        },
+    },
+}
+
+
+def _make_library_write_executor(agent_id, key, task_id=None):
+    """write_library_file executor: the one generic Library write on the spike
+    surface. Born 2026-12-05: casting v11 produced a verified cast.json but had
+    no way to save it at its named path (write_spike_report is pinned to
+    archive/), so the deliverable stranded as the task's archive report and
+    the completion gate read the contract as missed. Thin adapter, not a
+    bypass: it rides the same endpoint the report writer and skill publisher
+    use, so redaction/ACL/provenance stay server-side."""
+    def execute_tool(name, args):
+        if name != 'write_library_file':
+            raise ValueError(f'unknown tool: {name}')
+        args = args or {}
+        path = (args.get('path') or '').strip()
+        content = (args.get('content') or '').strip()
+        if not path:
+            return 'path is required'
+        if not content:
+            return 'content is required -- pass the COMPLETE file content.'
+        if len(content) > 200_000:
+            return (f'content is {len(content)} chars; the per-call cap is 200,000. '
+                    'Write the file in its entirety in one call, or trim the payload.')
+        try:
+            import sim as _sim_module
+            with _sim_module.content_heartbeat_keepalive(task_id):
+                resp = _serve._http_json('POST', _serve.SELF_BASE_URL, '/api/library/file',
+                                         {'agentId': agent_id, 'path': path,
+                                          'content': content, 'source': 'firsthand'}, key,
+                                         timeout=90)
+        except Exception as e:
+            return f'write_library_file failed to save {path}: {e}'
+        if isinstance(resp, dict) and resp.get('error'):
+            return f'write_library_file refused: {resp.get("error")}'
+        # Verify the write like the report lane does: a 200 that left no file
+        # is a false success (the self-loopback ClientDisconnect precedent).
+        target = _serve._safe_library_path(path)
+        if not target or not os.path.isfile(target):
+            return (f'write_library_file reported success but {path} is not on disk; '
+                    'do not claim the deliverable is written -- retry once and then '
+                    'report the miss.')
+        _serve.log_action(agent_id, 'library_write',
+                          {'path': path, 'bytes': len(content),
+                           'source': 'firsthand'}, authorized=True)
+        return (f'Saved library/{path} ({len(content)} bytes). Verify it reads back '
+                f'with read_library_file before you close.')
+    return execute_tool
+
+
 # Completed work -> reusable skill cards. The ownership mechanic the player
 # asked for: a team that finishes something reusable (an integration, a
 # workflow, a data-fetch procedure) files it as a skill card carrying its own

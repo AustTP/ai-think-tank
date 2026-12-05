@@ -1,0 +1,68 @@
+{
+  "characters": [
+    {
+      "name": "Dara Okafor",
+      "voiceId": "Xb7hH8MSUJpSbSDYk0k2",
+      "voiceName": "Alice - Clear, Engaging Educator",
+      "model": "eleven_multilingual_v2",
+      "voiceSettings": {
+        "stability": 0.7,
+        "similarityBoost": 0.5,
+        "style": 0.0,
+        "useSpeakerBoost": true
+      },
+      "sampleAudio": "audio/ruth/20261205-140003-casting-sample-dara-01.mp3",
+      "pronunciationPlan": {
+        "Dara Okafor": "DAH-rah oh-KAH-for"
+      }
+    },
+    {
+      "name": "Milo Vance",
+      "voiceId": "TX3LPaxmHKxFdv7VOQHJ",
+      "voiceName": "Liam - Energetic, Social Media Creator",
+      "model": "eleven_multilingual_v2",
+      "voiceSettings": {
+        "stability": 0.7,
+        "similarityBoost": 0.5,
+        "style": 0.0,
+        "useSpeakerBoost": true
+      },
+      "sampleAudio": "audio/ruth/20261205-140008-casting-sample-milo-01.mp3",
+      "pronunciationPlan": {
+        "Milo Vance": "MY-lo VANCE"
+      }
+    },
+    {
+      "name": "Priya Raman",
+      "voiceId": "XrExE9yKIg1WjnnlVkGX",
+      "voiceName": "Matilda - Knowledgable, Professional",
+      "model": "eleven_multilingual_v2",
+      "voiceSettings": {
+        "stability": 0.7,
+        "similarityBoost": 0.5,
+        "style": 0.0,
+        "useSpeakerBoost": true
+      },
+      "sampleAudio": "audio/ruth/20261205-140012-casting-sample-priya-01.mp3",
+      "pronunciationPlan": {
+        "Priya Raman": "PREE-yah RAH-mahn"
+      }
+    },
+    {
+      "name": "Barbara",
+      "voiceId": "SAz9YHcvj6GT2YYXdXww",
+      "voiceName": "River - Relaxed, Neutral, Informative",
+      "model": "eleven_multilingual_v2",
+      "voiceSettings": {
+        "stability": 0.7,
+        "similarityBoost": 0.5,
+        "style": 0.0,
+        "useSpeakerBoost": true
+      },
+      "sampleAudio": "audio/ruth/20261205-140017-casting-sample-barbara-01.mp3",
+      "pronunciationPlan": {
+        "Barbara": "BAR-bra"
+      }
+    }
+  ]
+}
