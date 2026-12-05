@@ -103,7 +103,9 @@ def _build_wrapper(user_script, out_path, samples, res_x, res_y,
             "scene.render.image_settings.file_format = 'FFMPEG'\n"
             "scene.render.ffmpeg.format = 'MPEG4'\n"
             "scene.render.ffmpeg.codec = 'H264'\n"
-            "scene.render.ffmpeg.constant_rate_factor = 'MEDIUM'\n"
+            # HIGH, not MEDIUM: small shape-key motion (a blockout's 10-vert
+            # mouth band) is crushed to identical frames by MEDIUM bitrate.
+            "scene.render.ffmpeg.constant_rate_factor = 'HIGH'\n"
             f"scene.render.filepath = {out_video!r}\n"
             "bpy.ops.render.render(animation=True)\n"
             "print('BLENDER_TANK_RENDER_DONE')\n"
