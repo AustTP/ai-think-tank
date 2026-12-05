@@ -126,3 +126,19 @@ metadata:
   caught the mints; the churn still burned card slots + tokens).
 - Working rule: delete standing declarations AFTER any restart, and re-verify
   the list is empty post-restart before declaring anything new.
+
+## Batch-synthesis cards: split by scene (2026-12-05)
+- One card cannot run 65 tool calls: the spike loop caps at 50 iterations
+  and the standard $0.60 model budget exhausts first. Eight per-scene cards
+  (approvedTools: elevenlabs_tts + write_library_file) ran in parallel
+  across agents and finished in ~20 minutes.
+- Idempotency by stable outputName makes re-fires free (elevenlabs_tts
+  reuses the file, no second bill) - commit d090e01 turned the tool
+  description's old promise into code after observing re-billing on retries.
+- Deterministic data merges (fragment -> full table) are poor spike cards:
+  read-heavy, budget-hungry, and both attempts died (model timeout, budget
+  gate). Do them operator-side or as a tiny script, not as a spike.
+- dialogue.json's `order` is a global counter 1..65; per-scene file naming
+  by agents (s8-n01) vs global (s7-n50) must be stitched by
+  position + content cross-check. Next batch should pin global order
+  numbering in the card text.

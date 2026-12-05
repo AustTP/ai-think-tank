@@ -31,6 +31,26 @@ Rules: `text` is copied verbatim from the script (no paraphrase). `delivery`
 is one short cue for the voice performance. `audio`/`duration_s` are filled
 in after synthesis. The table is the single source the lip-sync lane reads.
 
+## Lane 2 status (2026-12-05): DONE - 65/65 lines synthesized
+- `library/series/pilot/dialogue-audio.json` is the audio-complete table of
+  record: 65 rows, every row carries `audio` (Library-relative MP3 path) +
+  `duration_s` (CBR-derived: bytes/16000 at 128 kbps). Total speech 305.8s.
+- Produced by the tank itself: 8 parallel scene cards (taskType spike,
+  approvedTools elevenlabs_tts + write_library_file) wrote per-scene
+  fragments under `library/series/pilot/audio-tables/`; the fragments merged
+  into the full table (operator-completed after two merge attempts hit
+  provider timeout + card budget limits -- the merge is deterministic).
+- Raw MP3s live under `library/audio/<agent>/line-s<scene>-n<NN>.mp3`;
+  production copies with clean names (`s01-n01-dara.mp3` + manifest.json)
+  are in the tv-series-set-renders repo under series/pilot/audio/.
+- elevenlabs_tts is now IDEMPOTENT by outputName: the same name returns the
+  same file with no second billing (retries and card re-fires are free); a
+  deliberate re-take changes the name (-take2).
+- `order` in dialogue.json is a GLOBAL running counter 1..65, NOT per-scene.
+  Scene cards that numbered files per-scene (s8-n01 vs s8-n60) were stitched
+  positionally with a character+line content cross-check; future batch
+  cards should use the GLOBAL order in outputNames.
+
 ## Lane 1: ElevenLabs (final voices) - OPERATOR APPROVED, curated tools
 - OPERATOR PRE-APPROVAL of record (2026-12-05): the pilot is authorized to
   spend up to **6,000 ElevenLabs credits total** (casting tests + per-line
