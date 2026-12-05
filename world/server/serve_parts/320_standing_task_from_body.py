@@ -179,6 +179,15 @@ async def standing_tasks_create(request: Request):
         # tool loop, 'code' the sandbox. Unset keeps the historical
         # queue_work default.
         declaration['taskType'] = task_type
+    approved_tools = body.get('approvedTools')
+    if isinstance(approved_tools, list) and approved_tools:
+        # Commit-tier tool approvals for the queued card (2026-12-05): the
+        # spike lane's task_tool_policy allows a commit tool only when the
+        # task lists it. The tick passes this straight through the
+        # queue_work whitelist onto the assigned task.
+        cleaned = [str(t).strip() for t in approved_tools if str(t).strip()]
+        if cleaned:
+            declaration['approvedTools'] = cleaned
     fields, error = cron_scripts.declaration_fields(body)
     if error:
         return JSONResponse({'error': error}, status_code=400)

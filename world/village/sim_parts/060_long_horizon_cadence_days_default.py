@@ -395,6 +395,11 @@ def _standing_task_sweep(state, now, now_ms):
                 # sandbox that cannot reach the curated tools (casting v1-v7
                 # all died there -- live task-38650).
                 'taskType': declaration.get('taskType') or None,
+                # Commit-tier tool approvals declared by the operator: the
+                # queue_work whitelist carries approvedTools onto the task,
+                # where task_tool_policy reads it (casting v9 needed this
+                # for elevenlabs_tts; live task-38654 died on the gate).
+                'approvedTools': list(declaration.get('approvedTools') or []),
             }])
             _log_governance(state, (state.get('sim') or {}).get('owner')
                             or 'server', 'standing_task_tick', {
