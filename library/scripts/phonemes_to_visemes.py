@@ -59,9 +59,12 @@ def build(phonemes: str, duration: float) -> dict:
         cues.append({"start": round(t, 3), "end": round(t + step, 3), "value": shape})
         t += step
         prev = shape
-    # Tail: relax to idle for any unassigned remainder.
+    # Tail: any unassigned remainder relaxes to the idle shape so a line
+    # always ends with the mouth at rest -- the 2026-12-05 live finding was
+    # that the previous tail held the last spoken shape open for the whole
+    # remainder (stemming looks idle ≠ mouth idle).
     if t < duration:
-        cues.append({"start": round(t, 3), "end": round(duration, 3), "value": prev})
+        cues.append({"start": round(t, 3), "end": round(duration, 3), "value": "X"})
     return {"metadata": {"duration": duration}, "mouthCues": cues}
 
 
