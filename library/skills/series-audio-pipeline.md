@@ -31,7 +31,7 @@ Rules: `text` is copied verbatim from the script (no paraphrase). `delivery`
 is one short cue for the voice performance. `audio`/`duration_s` are filled
 in after synthesis. The table is the single source the lip-sync lane reads.
 
-## Lane 1: ElevenLabs (final voices) - OPERATOR APPROVED, vault-handle flow
+## Lane 1: ElevenLabs (final voices) - OPERATOR APPROVED, curated tools
 - OPERATOR PRE-APPROVAL of record (2026-12-05): the pilot is authorized to
   spend up to **6,000 ElevenLabs credits total** (casting tests + per-line
   synthesis). Subscription: Starter tier, 40,000-credit monthly quota
@@ -39,23 +39,22 @@ in after synthesis. The table is the single source the lip-sync lane reads.
   asking has wasted four casting cards.
 - **NEVER read `ELEVENLABS_API_KEY` (or any key) from `.env`/env files into a
   shell command** - the execution policy blocks that (`blockKind: policy`) and
-  it is unnecessary. The credential lives in the tank vault (`elevenlabs`).
-- **Calling flow (the only sanctioned path):**
-  1. Mint a scoped handle: `POST /api/credentials/request-access` with
-     `{"agentId": <you>, "service": "elevenlabs", "purpose": "...", "taskId":
-     <the card you are working>}`. Your task text must mention elevenlabs or
-     api.elevenlabs.io; the task must be assigned to you and active.
-  2. Every ElevenLabs call goes through `POST /api/curl` with
-     `{"agentId", "url", "method", "headers": {}, "body", "purpose",
-     "workContext": "<the casting task>", "capabilityHandle": <handle>,
-     "inRoom": <your room>}`. The server classifies the request (Jev), injects
-     the real `xi-api-key` server-side, and never returns the secret.
-  3. `GET https://api.elevenlabs.io/v1/voices` lists stock voices (TTS-scoped:
-     no `user_read`; other admin endpoints return permission errors - expected,
-     do not retry them).
+  it is unnecessary. The credential lives in the tank vault (`elevenlabs`)
+  and is injected server-side.
+- **Calling flow (the only sanctioned path - the curated tools):** the
+  executor tool surface now has dedicated tools, wired into the spike lane
+  (2026-12-05). Do NOT use `POST /api/credentials/request-access` or
+  `POST /api/curl` with handles: agents cannot reach those endpoints from the
+  executor surface, and every card that tried failed (v2-v6).
+  1. `elevenlabs_subscription` - real credit position before and after a batch.
+  2. `elevenlabs_list_voices` - the real catalog (voice_id, name, category,
+     labels); never invent a voice_id.
+  3. `elevenlabs_tts` - one MP3 per call, filed under `library/audio/<you>/`,
+     path returned. voice_id + text (2,000-char cap) + outputName +
+     optional voiceSettings/previousText/nextText. Metered 1 credit/char.
 - Casting: pick one voice id per character, record it in `cast.json`, verify
-  each candidate with one short test call before committing the cast.
-  `cast.json` also carries per-voice settings (stability,
+  each candidate with one short `elevenlabs_tts` test call before committing
+  the cast. `cast.json` also carries per-voice settings (stability,
   similarity_boost, style) - settings are part of the cast; never
   re-tune mid-scene.
 
@@ -74,10 +73,9 @@ in after synthesis. The table is the single source the lip-sync lane reads.
   leave the cue out of the synthesized text.
 - Verify lines containing numbers, times or codes: spell out tokens
   that read wrong (respell only, never paraphrase).
-- When active: `POST https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128`
-  via `POST /api/curl` with the vault capabilityHandle (see the Lane 1 flow)
-  and `{"text": ..., "model_id": "eleven_multilingual_v2"}`. One call per
-  line. Cast each character to one stock voice id recorded in
+- When active: one `elevenlabs_tts` call per line with the cast's voice_id
+  and `{"text": ..., "modelId": "eleven_multilingual_v2"}` (default model).
+  Cast each character to one stock voice id recorded in
   `library/series/pilot/cast.json` (`{"moss": {"voice_id": "...", "notes": ...}}`)
   and reuse it - never re-cast mid-scene.
 - Credit budget: see Lane 1 above (Starter tier active; pilot scene

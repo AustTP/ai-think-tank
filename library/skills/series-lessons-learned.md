@@ -93,3 +93,15 @@ metadata:
   the lane docs encode this as gates for exactly this reason.
 - Keep 24 fps target; 12 fps with frame doubling is acceptable for
   blockout animatics if CPU-bound (document the drop).
+
+## Standing-task cards route by taskType (2026-12-05)
+- queue_work defaults every card to taskType 'code' -> the coding sandbox
+  (shell loop, no curated tools, no library_write, key-reading policy
+  blocked). SEVEN casting cards (v1-v7) died there before anyone looked at
+  the router.
+- Fix (commit 3f44ab8): a standing-task declaration may now carry
+  `taskType`; the tick passes it through. Declare tool-deliverable work with
+  `taskType: 'spike'` so the card reaches the spike tool loop.
+- Corollary: any card whose deliverable is a Library file written by a
+  curated tool (not code in a repo) must NOT be taskType 'code'. The
+  executor surface and the lane routing are coupled - check both.
