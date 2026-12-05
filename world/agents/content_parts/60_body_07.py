@@ -507,20 +507,25 @@ def _make_elevenlabs_tools_executor(agent_id, key):
         return out.get('data'), None
 
     def _gate_credential():
+        """(token, error). NEVER return the token where an error string is
+        expected: the v9 casting run handed the raw API key back as the tool
+        result on SUCCESS (the redaction layer caught it, showing the agent
+        only [REDACTED:ELEVENLABS_API_KEY]) -- a tuple return makes success
+        and failure unambiguous."""
         if spec is None:
-            return ('ElevenLabs is not in the api-services registry; an operator adds the '
-                    'elevenlabs entry (or the registry failed to load).')
+            return None, ('ElevenLabs is not in the api-services registry; an operator adds the '
+                          'elevenlabs entry (or the registry failed to load).')
         token, _token2, cred_error = _serve._api_credential_value(spec)
         if cred_error:
-            return f'ElevenLabs credential unavailable: {cred_error}'
-        return token
+            return None, f'ElevenLabs credential unavailable: {cred_error}'
+        return token, None
 
     def execute_tool(name, args):
         args = args or {}
         if name == 'elevenlabs_list_voices':
-            token = _gate_credential()
-            if isinstance(token, str):
-                return token
+            token, gate_error = _gate_credential()
+            if gate_error:
+                return gate_error
             query = {}
             search = (args.get('search') or '').strip()
             if search:
@@ -547,9 +552,9 @@ def _make_elevenlabs_tools_executor(agent_id, key):
                 raw, 'ElevenLabs voice catalog')
             return f'{instruction}\n\n{wrapped}'
         if name == 'elevenlabs_subscription':
-            token = _gate_credential()
-            if isinstance(token, str):
-                return token
+            token, gate_error = _gate_credential()
+            if gate_error:
+                return gate_error
             data, error = _call('/v1/user/subscription',
                                 purpose='check ElevenLabs credit position')
             if error:
@@ -565,9 +570,9 @@ def _make_elevenlabs_tools_executor(agent_id, key):
             return ('ELEVENLABS CREDIT POSITION (real, from the account; '
                     'characterCount is USED credits, not remaining): ' + raw)
         if name == 'elevenlabs_tts':
-            token = _gate_credential()
-            if isinstance(token, str):
-                return token
+            token, gate_error = _gate_credential()
+            if gate_error:
+                return gate_error
             voice_id = _safe_elevenlabs_voice_id(args.get('voiceId'))
             if not voice_id:
                 return ('voiceId must be the exact voice_id from elevenlabs_list_voices '
