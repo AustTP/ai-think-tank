@@ -419,6 +419,32 @@ class BudgetView(unittest.TestCase):
              unittest.mock.patch.object(serve, '_spend_ledger_read', return_value={}):
             self.assertEqual(serve._bank_budget_view(_snapshot()), {})
 
+    def test_legacy_task_title_buckets_are_not_service_rows(self):
+        # Before tasks moved to the __task__/<id> prefix, per-task buckets
+        # were keyed by the task TITLE and _is_task_spend_key can't see
+        # them: ~170 dead task rows each carried a phantom $50 default cap
+        # and the over-cap alert read "$91.19 of $9,010.00" (observed
+        # 2026-12-04). A ledger key containing a space is a legacy task
+        # title -- unless a product claims that name (ids and names may
+        # both carry spaces).
+        ledger = {
+            'spike': {'used': 5.0, 'calls': 1, 'lastAt': 'x', 'byDay': {}},
+            'Standing task: SERIES PILOT v10: blockout packet evidence pass':
+                {'used': 1.22, 'calls': 2, 'lastAt': 'x', 'byDay': {}},
+            'Fix issues found in review testing':
+                {'used': 0.01, 'calls': 1, 'lastAt': 'x', 'byDay': {}},
+        }
+        snap = _snapshot(products={'p1': {'id': 'My Cool Service',
+                                          'budgetCapUsd': 9.0}})
+        ledger['My Cool Service'] = {'used': 1.0, 'calls': 1, 'lastAt': 'x',
+                                     'byDay': {}}
+        with unittest.mock.patch.object(serve, 'APIFY_MONTHLY_BUDGET_USD', 0), \
+             unittest.mock.patch.object(serve, '_spend_ledger_read',
+                                        return_value=ledger):
+            view = serve._bank_budget_view(snap)
+        self.assertEqual(set(view), {'spike', 'My Cool Service'})
+        self.assertAlmostEqual(view['My Cool Service']['cap'], 9.0)
+
 
 class MonthToDate(unittest.TestCase):
     """Month-to-date spend: the slice that rolls over at each

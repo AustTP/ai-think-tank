@@ -240,6 +240,12 @@ class HealthSnapshot(unittest.TestCase):
                   'monthUsed': 3.0},
             'b': {'service': 'b', 'over': False, 'used': 1.0, 'cap': 5.0,
                   'monthUsed': 1.0},
+            # __colab_compute__'s used/cap are compute UNITS, not dollars:
+            # the health snapshot's bank_used/bank_cap must exclude this
+            # row or a 24-unit T4 run reads as $24 of tank spend.
+            '__colab_compute__': {'service': '__colab_compute__',
+                                  'over': False, 'used': 24.0, 'cap': 300.0,
+                                  'monthUsed': 0.0},
         }
         with unittest.mock.patch.object(serve, '_bank_budget_view', return_value=bank_view), \
              unittest.mock.patch.object(serve, '_dormant', return_value=False):

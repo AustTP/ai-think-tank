@@ -229,8 +229,14 @@ def compute_health_snapshot():
         bank_over_cap = [f"{row['service']}: ${row['monthUsed']:.2f} of "
                          f"${row['cap']:.2f} this month"
                          for row in bank_view.values() if row['over']]
-        bank_used = sum(row['used'] for row in bank_view.values())
-        bank_cap = sum(row['cap'] for row in bank_view.values())
+        # __colab_compute__'s used/cap are COMPUTE UNITS, not dollars (see
+        # _is_tracked_service_bucket) -- counting that row in the dollar
+        # totals inflated tank spend by its unit count (24.0 units read as
+        # $24 of $9,010 alongside the legacy-title rows).
+        bank_used = sum(row['used'] for svc, row in bank_view.items()
+                        if svc != COLAB_LEDGER_KEY)
+        bank_cap = sum(row['cap'] for svc, row in bank_view.items()
+                       if svc != COLAB_LEDGER_KEY)
         # Failure fingerprint: the digest should say WHY the tank is failing,
         # not just how many cards failed. Roots that fail twice in a day are
         # repair loops, not independent incidents.

@@ -879,6 +879,10 @@ def _bank_budget_view(snapshot):
     products = (snapshot.get('products') or {}).values() if isinstance(snapshot.get('products'), dict) \
         else (snapshot.get('products') or [])
     products = list(products)
+    # Ledger keys that name a product (ids and names may both carry spaces)
+    # stay service rows even under the legacy-title space heuristic below.
+    product_keys = {p.get('id') or p.get('name') for p in products
+                    if isinstance(p, dict) and (p.get('id') or p.get('name'))}
     services = {}
     ledger = _serve._spend_ledger_read() or {}
     for svc, bucket in ledger.items():
@@ -886,6 +890,14 @@ def _bank_budget_view(snapshot):
                 or any(svc.startswith(p) for p in _ROLLUP_BUCKET_PREFIXES) \
                 or not isinstance(bucket, dict):
             continue  # reserved keys + rollup dimensions are not service buckets
+        if ' ' in svc and svc not in product_keys:
+            # Legacy per-task buckets were keyed by the task TITLE before
+            # tasks moved to the __task__/<id> prefix (_is_task_spend_key
+            # can't see them), so ~170 dead task rows each carried a
+            # phantom $50 default cap and the over-cap alert read
+            # "$91.19 of $9,010.00" (observed 2026-12-04). Real service
+            # names have no spaces; a product's name may, and wins.
+            continue
         used = float(bucket.get('used', 0) or 0)
         cap = _serve._budget_cap_usd(svc, products)
         # A zero/unset cap means NO cap (e.g. __colab_compute__ with
