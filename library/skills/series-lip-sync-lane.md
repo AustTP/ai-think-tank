@@ -91,6 +91,11 @@ metadata:
      energy 3 at (50, 0, 30) degrees, samples 16, denoising off
      (no OIDN on the Ubuntu build). Key one keyframe per frame over
      the cue table (t = (frame-1)/fps).
+     Any bbox-driven camera variant (center from mesh bounds) must
+     still sit on -Y: the face points -Y, and a +Y camera films the
+     back of the head (dark frame, mean ~56/std ~7, rim-light-only
+     motion -- seen in the v3 agent-lane card renders of 2026-12-05;
+     the card was reissued 2026-12-06 with center.y - span*1.6).
 4. QA shots: <=256 samples; beauty shots may want denoise, which needs
    an OIDN build that the Ubuntu Blender lacks -- keep beauty renders
    on a machine with the full Blender build.
