@@ -212,6 +212,35 @@ class Run(unittest.TestCase):
         rm.assert_called_once()
 
 
+class ToolWrapper(unittest.TestCase):
+    """The ask-loop/spike-lane wrapper must ALWAYS return text: the 2026-12-06
+    live run (task-38785) encoded fine but the success return sat inside
+    `if not ok:`, so the model saw 'Tool ran without output or errors' while
+    the artifact landed on disk."""
+
+    def test_success_returns_the_report_line(self):
+        import serve as ff
+        payload = {'file': 'renders/ada/x.mp3', 'bytes': 975560,
+                   'elapsedS': 12.5, 'durationS': 40.62,
+                   'note': 'read it back with local_file scope /tanklib'}
+        with mock.patch.object(ff, '_ffmpeg_render',
+                               return_value=(True, payload)):
+            text = ff._ffmpeg_render_tool('ada', {'args': '-i x'})
+        self.assertIn('Encoded library/renders/ada/x.mp3', text)
+        self.assertIn('975560 bytes', text)
+        self.assertIn('duration 40.62s', text)
+
+    def test_failure_returns_the_error_json(self):
+        import serve as ff
+        with mock.patch.object(ff, '_ffmpeg_render',
+                               return_value=(False, {'error': 'encode failed',
+                                                     'rc': 1, 'tail': 'boom'})):
+            text = ff._ffmpeg_render_tool('ada', {'args': '-i x'})
+        self.assertIn('ffmpeg_render failed', text)
+        self.assertIn('encode failed', text)
+        self.assertIn('boom', text)
+
+
 class Dispatch(unittest.TestCase):
     def test_tool_advertised_and_dispatched(self):
         import serve as ff

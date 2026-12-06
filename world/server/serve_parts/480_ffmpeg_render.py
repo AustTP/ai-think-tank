@@ -234,9 +234,9 @@ def _ffmpeg_render_tool(agent_id, args):
     ok, out = _ffmpeg_render(agent_id, args)
     if not ok:
         return 'ffmpeg_render failed: ' + json.dumps(out)
-        return (f"Encoded library/{out['file']} ({out['bytes']} bytes, "
-                f"{out['elapsedS']}s, duration {out['durationS']}s). "
-                f"{out['note']}")
+    return (f"Encoded library/{out['file']} ({out['bytes']} bytes, "
+            f"{out['elapsedS']}s, duration {out['durationS']}s). "
+            f"{out['note']}")
 
 
 _FFMPEG_TOOL = {
