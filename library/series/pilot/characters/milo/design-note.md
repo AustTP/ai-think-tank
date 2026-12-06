@@ -1,3 +1,4 @@
+- Provenance: a stale retry (task-38846) rebuilt milo-blockout.blend/milo-vance.obj/.mtl with the same construction at 18:41 on 2026-12-06; the packet was re-anchored to the rebuilt files (views + manifest regenerated, verified) and its stale-requeue source was cancelled.
 # Milo Vance - Pass 1 blockout design note
 
 - Seated waist-up webcam-tile pose (`CAM_tile` 1920x1080) and stool geometry reflect Milo's role as a remote worker who never enters the office and appears only as a webcam tile on the wall screen (`projects/2026-it-crowd-concepts.md`, `projects/last-three-badges-pilot-draft.md`). Source conflict (kept open for the operator gate): the concept docs describe Milo as remote and never in the office, while the pilot draft's office scene requires his appearance; the webcam-tile framing is the proposed reconciliation, not a settled fact.
