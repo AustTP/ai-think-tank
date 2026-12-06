@@ -45,7 +45,9 @@ No sculpting, no detail. The blockout IS the design artifact:
 ## Renders (the approval sheet)
 From each blockout, render and store in `library/series/pilot/characters/<name>/`:
 - turnaround: front, 3/4, side (neutral camera, even light, beauty lane
-  settings: denoise ON);
+  settings; note: the blender_render wrapper forces Cycles CPU with
+  denoising OFF -- no OIDN in the Ubuntu build, see
+  library/skills/blender-scene-setup.md);
 - key poses: standing, seated, one gesture tied to their "bit" (Dara
   holding a monitor, Priya mid-announcement, Milo on his chair);
 - Milo additionally: 1920x1080 webcam-tile framing test.
