@@ -231,6 +231,20 @@ class AnimationMode(unittest.TestCase):
         self.assertNotIn('animation=True', got)
         self.assertNotIn('FFMPEG', got)
 
+    def test_still_wrapper_rerefs_scene_after_user_code(self):
+        import serve as bl
+        got = bl._build_wrapper('bpy.ops.wm.open_mainfile(filepath="/x.blend")',
+                                '/out/shot.png', 64, 800, 600)
+        # open_mainfile inside agent code invalidates the wrapper's original
+        # scene handle (stella live hit 2026-12-06, TURN-keypose), so the
+        # still guardrails must re-ref it before forcing engine settings.
+        self.assertEqual(got.count('scene = bpy.context.scene'), 2)
+        user_at = got.index('bpy.ops.wm.open_mainfile')
+        reref_at = got.rindex('scene = bpy.context.scene')
+        engine_at = got.index("scene.render.engine = 'CYCLES'")
+        self.assertGreater(reref_at, user_at)
+        self.assertLess(reref_at, engine_at)
+
     def test_animation_frame_range_validated(self):
         import serve as bl
         gate = {'script': 'pass', 'animation': True}

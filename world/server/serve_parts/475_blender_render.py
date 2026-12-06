@@ -116,6 +116,10 @@ def _build_wrapper(user_script, out_path, samples, res_x, res_y,
         "# --- agent scene code ---\n"
         + user_script + "\n"
         "# --- guardrails (forced after agent code) ---\n"
+        # Re-ref the scene: open_mainfile inside agent code invalidates the
+        # wrapper's original handle (stella live hit 2026-12-06, 'StructRNA
+        # of type Scene has been removed' before the TURN-keypose still).
+        "scene = bpy.context.scene\n"
         "scene.render.engine = 'CYCLES'\n"
         "scene.cycles.device = 'CPU'\n"
         "scene.cycles.use_denoising = False\n"  # Ubuntu build has no OIDN
