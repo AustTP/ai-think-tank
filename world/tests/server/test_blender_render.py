@@ -120,6 +120,40 @@ class RenderRun(unittest.TestCase):
                       captured['wrapper'].replace('/', os.sep))
         self.assertIn("renders/ada/", out['file'].replace(os.sep, '/'))
 
+    def test_success_returns_agent_prints(self):
+        stdout = ('Blender 4.0.2\n'
+                  'Read prefs: /x\n'
+                  'BBOX_DIMS [0.84, 0.86, 1.643]\n'
+                  '\n'
+                  'KEYPOSE_OK\n'
+                  "Saved: '/out/x.png'\n"
+                  'Time: 00:01.20\n'
+                  'Fra:1 Mem:9.6M\n'
+                  'BLENDER_TANK_RENDER_DONE\n')
+        ok, out, _ = self._run({'script': 'pass'}, stdout=stdout)
+        self.assertTrue(ok, out)
+        self.assertEqual(out['prints'],
+                         ['BBOX_DIMS [0.84, 0.86, 1.643]', 'KEYPOSE_OK'])
+
+    def test_agent_prints_capped_and_marker_dropped(self):
+        import serve as bl
+        big = '\n'.join('L%d' % i for i in range(60)) \
+            + '\nBLENDER_TANK_RENDER_DONE'
+        got = bl._agent_prints(big)
+        self.assertEqual(len(got), 30)
+        self.assertTrue(all(g.startswith('L') for g in got))
+
+    def test_tool_text_carries_prints(self):
+        import serve as bl
+        with mock.patch.object(bl, '_blender_render', return_value=(True, {
+                'file': 'renders/ada/x.png', 'bytes': 1, 'elapsedS': 1.0,
+                'samples': 4, 'res': [320, 180], 'note': 'n',
+                'prints': ['HAND_L_AFTER x[-0.26,-0.19]', 'KEYPOSE_OK']})):
+            text = bl._blender_render_tool('ada', {'script': 'pass'})
+        self.assertIn('Printed output:', text)
+        self.assertIn('HAND_L_AFTER', text)
+        self.assertIn('KEYPOSE_OK', text)
+
     def test_missing_script_refused(self):
         ok, out, _ = self._run({})
         self.assertFalse(ok)

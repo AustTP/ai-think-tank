@@ -68,6 +68,29 @@ def _safe_render_name(name):
     return (base or 'render')[:64]
 
 
+_BLENDER_STDOUT_NOISE = re.compile(
+    r"^(Blender 4\.|Read prefs|found bundled|Blender quit|Saved:|Time:|"
+    r"Fra:|BLENDER_TANK_RENDER_DONE)")
+
+
+def _agent_prints(stdout):
+    """Agent script print() lines from the wrapper run's stdout, with the
+    Blender banner and render-progress noise dropped. Agents otherwise
+    never see their own diagnostics: live hits 2026-12-06 (task-38819,
+    task-38829) closed partial because BBOX/projection prints never came
+    back and both agents correctly refused to fabricate them."""
+    lines = []
+    budget = 4000
+    for line in (stdout or '').splitlines():
+        if not line.strip() or _BLENDER_STDOUT_NOISE.match(line):
+            continue
+        lines.append(line[:200])
+        budget -= len(lines[-1]) + 1
+        if len(lines) >= 30 or budget <= 0:
+            break
+    return lines
+
+
 def _build_wrapper(user_script, out_path, samples, res_x, res_y,
                    animation=None):
     """The executed wrapper: run the agent's scene code first, THEN force
@@ -223,6 +246,7 @@ def _blender_render(agent_id, args):
             'ok': True, 'file': rel, 'bytes': size,
             'elapsedS': elapsed, 'samples': samples,
             'res': [res_x, res_y],
+            'prints': _agent_prints(proc.stdout),
             'note': ('read it back with local_file scope '
                      '/tanklib, path "' + rel + '"')}
     finally:
@@ -233,9 +257,13 @@ def _blender_render_tool(agent_id, args):
     ok, out = _blender_render(agent_id, args)
     if not ok:
         return 'blender_render failed: ' + json.dumps(out)
-    return (f"Rendered library/{out['file']} ({out['bytes']} bytes, "
+    text = (f"Rendered library/{out['file']} ({out['bytes']} bytes, "
             f"{out['elapsedS']}s, samples {out['samples']}, "
             f"{out['res'][0]}x{out['res'][1]}). {out['note']}")
+    prints = out.get('prints') or []
+    if prints:
+        text += ' Printed output: ' + ' | '.join(prints)[:1000]
+    return text
 
 
 _BLENDER_TOOL = {
@@ -251,7 +279,10 @@ _BLENDER_TOOL = {
                        'off, output is confined to '
                        'library/renders/<your-id>/ which you can read back '
                        'via local_file. Runs are logged and '
-                       'time-capped. Default output is ONE PNG still. To '
+                       'time-capped. Your script\'s print() lines come '
+                       'back with the result (Blender banner and render '
+                       'progress noise stripped). Default output is ONE '
+                       'PNG still. To '
                        'render an ANIMATION (e.g. a viseme lip-sync shot), '
                        'pass animation=true plus frameStart, frameEnd, fps '
                        'and you get one H264 MP4 over that frame range '
