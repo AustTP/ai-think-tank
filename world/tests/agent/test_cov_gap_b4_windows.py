@@ -135,16 +135,24 @@ def test_cov_blackout_parser_and_conflicts():
     assert selfedit._blackout_conflicts(
         now - 5, now + 5,
         [{'kind': 'absolute', 'start': 'bad', 'end': 'bad'}]) == []
-    minute = moment.hour * 60 + moment.minute
-    clock_start = f'{max(0, minute - 1) // 60:02d}:{max(0, minute - 1) % 60:02d}'
-    clock_end = f'{min(1439, minute + 1) // 60:02d}:{min(1439, minute + 1) % 60:02d}'
-    daily = {'kind': 'daily', 'start': clock_start, 'end': clock_end,
-             'days': [moment.weekday()], 'label': 'daily'}
-    assert selfedit._blackout_conflicts(now - 5, now + 5, [daily]) == ['daily']
-    other_day = dict(daily, days=[(moment.weekday() + 1) % 7])
-    assert selfedit._blackout_conflicts(now - 5, now + 5, [other_day]) == []
+    # Daily windows are minute-of-day ranges [start, end), and an HH:MM end
+    # can never cover minute 1439 (23:59) -- a wall-clock fixture built
+    # minute±1 self-destructed there once a day (CI run 47585210742 crossed
+    # 23:59:5x on 2026-12-05). Exercise a fixed 10:00:30 slot instead so the
+    # conflict logic, not the clock, is what's under test. (Operators who
+    # need the day's last minute blacked out use an absolute window.)
+    slot = moment.replace(hour=10, minute=0, second=30, microsecond=0)
+    slot_ts = slot.timestamp()
+    daily = {'kind': 'daily', 'start': '09:59', 'end': '10:01',
+             'days': [slot.weekday()], 'label': 'daily'}
+    assert selfedit._blackout_conflicts(slot_ts - 5, slot_ts + 5,
+                                        [daily]) == ['daily']
+    other_day = dict(daily, days=[(slot.weekday() + 1) % 7])
+    assert selfedit._blackout_conflicts(slot_ts - 5, slot_ts + 5,
+                                        [other_day]) == []
     bad_daily = dict(daily, start='bad', end='bad')
-    assert selfedit._blackout_conflicts(now - 5, now + 5, [bad_daily]) == []
+    assert selfedit._blackout_conflicts(slot_ts - 5, slot_ts + 5,
+                                        [bad_daily]) == []
 
 
 def test_cov_revert_kernel_schedules_restart(fake_repo, monkeypatch):
