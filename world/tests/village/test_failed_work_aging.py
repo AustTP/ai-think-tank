@@ -466,3 +466,75 @@ class FailedRequeueCarriesApprovedTools(unittest.TestCase):
         self.assertEqual(len(state['workQueue']), 1)
         self.assertEqual(state['workQueue'][0]['approvedTools'],
                          ['blender_render', 'local_file'])
+
+
+class SmReplanCarriesApprovedTools(unittest.TestCase):
+    """The SM replan / stuck-help lanes file a work request whose accept
+    mints the replacement card. A request without the player-approved
+    approvedTools (and the lane hint) mints a card whose every commit-tier
+    call is denied at the tool loop (live 2026-12-06: task-38839 refused
+    blender_render + local_file it had been approved for)."""
+
+    def _task(self):
+        return {
+            'id': 'task-grant',
+            'title': 'Standing task: PILOT Pass-1 blockout take 6: packet',
+            'status': 'working', 'taskType': 'spike', 'room': 'observatory',
+            'instructions': 'Run the scripted blockout calls.',
+            'approvedTools': ['blender_render', 'write_library_file',
+                              'local_file'],
+            'teamId': 't1', 'createdAt': 1_700_000_000_000,
+        }
+
+    def _state(self, task):
+        return {
+            'sim': {'owner': 'server'},
+            'agents': {}, 'tasks': {task['id']: task},
+            'workQueue': [], 'agentRoster': [],
+            'teams': [{'id': 't1', 'directorId': 'd1',
+                       'scrumMasterId': 'sm1'}],
+            'backlogRequests': [], 'lastStaleWorkSweep': 0,
+        }
+
+    def _file(self, state, task, fn):
+        req = {'id': 'req-1'}
+        with mock.patch.object(sim, 'file_work_request',
+                               return_value=req) as fwr:
+            routed = fn(state, task, 1_700_000_000_000)
+        return routed, fwr.call_args
+
+    def test_sm_replan_request_carries_grant_and_lane(self):
+        task = self._task()
+        state = self._state(task)
+        routed, call = self._file(state, task, sim._sm_replan_stale_work)
+        self.assertTrue(routed)
+        self.assertEqual(call.kwargs.get('approved_tools'),
+                         ['blender_render', 'write_library_file',
+                          'local_file'])
+        self.assertEqual(call.kwargs.get('task_type'), 'spike')
+
+    def test_stuck_help_request_carries_grant_and_lane(self):
+        task = self._task()
+        state = self._state(task)
+        routed, call = self._file(state, task, sim._sm_help_stuck_worker)
+        self.assertTrue(routed)
+        self.assertEqual(call.kwargs.get('approved_tools'),
+                         ['blender_render', 'write_library_file',
+                          'local_file'])
+        self.assertEqual(call.kwargs.get('task_type'), 'spike')
+
+    def test_file_work_request_stores_tools(self):
+        state = {'backlogRequests': []}
+        req = sim.file_work_request(state, 'sm1', 'do the packet',
+                                    'observatory', reason='replan',
+                                    task_type='spike',
+                                    approved_tools=['blender_render'])
+        self.assertIsNotNone(req)
+        self.assertEqual(req['approvedTools'], ['blender_render'])
+        self.assertEqual(req['taskType'], 'spike')
+        # no grant -> the field is simply absent, not an empty list
+        state2 = {'backlogRequests': []}
+        req2 = sim.file_work_request(state2, 'sm1', 'plain ask',
+                                     'observatory')
+        self.assertIsNotNone(req2)
+        self.assertNotIn('approvedTools', req2)

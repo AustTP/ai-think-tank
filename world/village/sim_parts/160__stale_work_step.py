@@ -754,7 +754,13 @@ def _sm_replan_stale_work(state, task, now_ms):
     reason = ('Swept as stale in-flight work after repeated re-issues; the scrum '
               'master decides whether this still needs doing. '
               'ABS_REPLAN: this card no longer resolves on its own.')
-    if not file_work_request(state, filer, title, room, reason=reason):
+    # The player-approved tool grant and the lane hint must ride the request:
+    # the SM's accept mints the replacement card from it, and a request without
+    # approvedTools mints a card whose every commit-tier call is denied at the
+    # tool loop (live 2026-12-06: task-38839).
+    if not file_work_request(state, filer, title, room, reason=reason,
+                             task_type=(task.get('taskType') or None),
+                             approved_tools=(task.get('approvedTools') or [])):
         return False
     kick_refinement_now(state, team.get('directorId') or team.get('id'), now_ms)
     return True
@@ -800,7 +806,11 @@ def _sm_help_stuck_worker(state, task, now_ms):
     reason = ('A worker is stuck: repeated content-execution failures on this card. '
               'The scrum master decides whether this still needs doing, or whether '
               'the worker needs help / a different assignment.')
-    if not file_work_request(state, filer, title, room, reason=reason):
+    # Same grant/lane carry as the stale replan above: the replacement card is
+    # minted from this request, so the player-approved tools must ride it.
+    if not file_work_request(state, filer, title, room, reason=reason,
+                             task_type=(task.get('taskType') or None),
+                             approved_tools=(task.get('approvedTools') or [])):
         return False
     kick_refinement_now(state, team.get('directorId') or team.get('id'), now_ms)
     return True

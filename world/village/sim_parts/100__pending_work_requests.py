@@ -29,7 +29,8 @@ def _pending_work_requests(state):
 
 
 def file_work_request(state, agent_id, title, room, reason=None,
-                      task_type=None, deliverable=None):
+                      task_type=None, deliverable=None,
+                      approved_tools=None):
     """An on-duty agent communicates "this work still needs doing" to the scrum
     master by filing a work-request. Pure intake -- never decides, never queues
     a story by itself; a ceremony grooms it. Dedups a near-identical pending
@@ -41,7 +42,13 @@ def file_work_request(state, agent_id, title, room, reason=None,
     request whose honest output is a recorded decision, not code, must not
     depend on the groom's word-matching to escape the coding lane. The groom
     honors both fields (120's card_type/deliverable reads them directly); a
-    mint that names neither keeps the free grooming judgment."""
+    mint that names neither keeps the free grooming judgment.
+
+    `approved_tools` carries the player-approved commit-tier grant across the
+    SM replan (live 2026-12-06: a stale-swept take-6 packet card was replanned
+    and its replacement minted with an EMPTY grant -- the refinement accept
+    forwards req['approvedTools'], but the replan request never carried them,
+    so the re-minted card could not call any of the approved tools)."""
     room = (room or '').strip()
     title = (title or '').strip()
     if not room or not title or room not in VALUED_QUEUE_ROOMS:
@@ -60,6 +67,10 @@ def file_work_request(state, agent_id, title, room, reason=None,
         req['taskType'] = str(task_type).strip()
     if deliverable:
         req['deliverable'] = str(deliverable).strip()
+    if approved_tools:
+        if isinstance(approved_tools, str):
+            approved_tools = [approved_tools]
+        req['approvedTools'] = [str(t) for t in approved_tools if t]
     state.setdefault('backlogRequests', []).append(req)
     return req
 
