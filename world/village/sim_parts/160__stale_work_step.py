@@ -229,6 +229,11 @@ def _reconcile_queued_cards(state, now_ms):
                            or _carry_pin(state, task, '_reassignedTo')),
             'priority': task.get('priority') or 2,
             'notBefore': now_ms + 5000,
+            # Commit-tier grants ride every re-issue: the card's approvedTools
+            # were earned from the operator declaration, and a re-plan that
+            # drops them makes the retry deny its own named tools
+            # (2026-12-06: blockout re-fires died on tool_policy_denied).
+            'approvedTools': list(task.get('approvedTools') or []),
         })
         reissued += 1
     _logged_map = state.get('_replanCappedLoggedAt')
@@ -325,6 +330,10 @@ def _stale_work_step(state, now, now_ms):
             'priority': WORK_PRIORITY['high'],
             'deliverable': task.get('deliverable'),
             'issueKey': task.get('issueKey'),
+            # Commit-tier grants ride the graduated re-issue too (see the
+            # re-plan whitelist note; the saved deliverable may still need
+            # the card's named tools for its verify pass).
+            'approvedTools': list(task.get('approvedTools') or []),
         }])
         _log_governance(state, 'admin', 'blocked_card_graduated',
                         {'task': tid,
@@ -513,6 +522,10 @@ def _requeue_stale_work(state, task):
         'assignedTo': (_carry_pin(state, task, 'assignedTo')
                        or _carry_pin(state, task, '_reassignedTo')),
         'lane': task.get('lane'),
+        # Commit-tier grants ride the stale re-issue (see the re-plan
+        # whitelist note): a swept card that re-issues without its
+        # approvedTools denies the very tools its instructions name.
+        'approvedTools': list(task.get('approvedTools') or []),
     }])
 
 
@@ -553,6 +566,9 @@ def _requeue_failed_work(state, task):
         'assignedTo': (_carry_pin(state, task, 'assignedTo')
                        or _carry_pin(state, task, '_reassignedTo')),
         'lane': task.get('lane'),
+        # Commit-tier grants ride the failed-work re-issue (see the re-plan
+        # whitelist note).
+        'approvedTools': list(task.get('approvedTools') or []),
     }])
 
 

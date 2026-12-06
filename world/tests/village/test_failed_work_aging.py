@@ -417,3 +417,52 @@ class FailedRequeuePinCarrying(unittest.TestCase):
             self._run(state)
         self.assertEqual(len(state['workQueue']), 1)
         self.assertIsNone(state['workQueue'][0]['assignedTo'])
+
+
+class FailedRequeueCarriesApprovedTools(unittest.TestCase):
+    """Commit-tier grants ride every re-issue (2026-12-06): the blockout
+    standing cards earned approvedTools from the operator declaration, but
+    the re-plan / stale / failed re-queue whitelists dropped them, so every
+    retry denied blender_render via task_tool_policy and the family
+    minted tool_policy_denied closes until pattern suppression froze it."""
+
+    def _run(self, state, now_ms=1_700_000_000_000 + 4 * 3600 * 1000):
+        return sim._stale_work_step(state, now_ms / 1000.0, now_ms)
+
+    def test_failed_reissue_carries_approved_tools(self):
+        card = _failed_card()
+        card['approvedTools'] = ['blender_render', 'write_library_file']
+        state = _state(card)
+        with mock.patch.object(sim, '_log_governance'):
+            self._run(state)
+        self.assertEqual(len(state['workQueue']), 1)
+        item = state['workQueue'][0]
+        self.assertEqual(item['approvedTools'],
+                         ['blender_render', 'write_library_file'])
+
+    def test_failed_reissue_without_grant_stays_empty(self):
+        state = _state(_failed_card())
+        with mock.patch.object(sim, '_log_governance'):
+            self._run(state)
+        self.assertEqual(len(state['workQueue']), 1)
+        self.assertEqual(state['workQueue'][0]['approvedTools'], [])
+
+    def test_queued_reconcile_reissue_carries_approved_tools(self):
+        card = {
+            'id': 'task-tools', 'title': 'Standing task: blockout packet',
+            'status': 'queued', 'taskType': 'spike', 'room': 'workroom',
+            'instructions': 'Run the scripted blockout calls.',
+            'approvedTools': ['blender_render', 'local_file'],
+            'createdAt': 1_700_000_000_000,
+        }
+        state = {
+            'agents': {},
+            'tasks': {'task-tools': card},
+            'workQueue': [], '_staleWorkReplans': {}, 'lastStaleWorkSweep': 0,
+        }
+        with mock.patch.object(sim, '_open_twin_task', return_value=None), \
+                mock.patch.object(serve, 'log_action'):
+            sim._reconcile_queued_cards(state, 1_700_000_000_000 + 60_000)
+        self.assertEqual(len(state['workQueue']), 1)
+        self.assertEqual(state['workQueue'][0]['approvedTools'],
+                         ['blender_render', 'local_file'])
