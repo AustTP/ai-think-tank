@@ -52,6 +52,10 @@ Proven 2026-12-06 on scene 1 (operator-side, exact command):
   (sum(duration_s)+sum(pause_after_s)) -- the drift is ElevenLabs'
   reported durations, not the edit. Within 0.5s of the sum of MEASURED
   line lengths + pauses is the pass bar.
+- Observed estimate drift (2026-12-06): the JSON duration_s sum runs
+  ~1% LONGER than the decoded cut (s1 40.99 -> 40.62, s2 39.37 ->
+  39.05, s3 58.47 -> 57.76). Cards therefore embed the
+  OPERATOR-MEASURED expected duration per scene, not the JSON sum.
 
 ## QA of record (every edit pass)
 
