@@ -206,11 +206,26 @@ def _ffmpeg_render(agent_id, args):
                                  f'1-byte..{_FFMPEG_MAX_OUTPUT_BYTES} '
                                  'budget and was deleted')}
     rel = os.path.relpath(out_path, LIBRARY_DIR)
+    # Measured duration via ffprobe (same distro media stack): the lane's
+    # QA bar compares this against the scripted beats, and agents have no
+    # shell to run ffprobe themselves.
+    duration = None
+    try:
+        probe = subprocess.run(
+            ['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+             '-of', 'default=nw=1:nk=1', out_path],
+            capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL)
+        if probe.returncode == 0:
+            duration = float(probe.stdout.strip())
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        duration = None
     log_action(agent_id, 'ffmpeg_render', {
         'agent': agent_id, 'output': out_path, 'bytes': size,
-        'outcome': 'ok', 'elapsedS': elapsed})
+        'durationS': duration, 'outcome': 'ok', 'elapsedS': elapsed})
     return True, {
         'ok': True, 'file': rel, 'bytes': size, 'elapsedS': elapsed,
+        'durationS': duration,
         'note': ('read it back with local_file scope '
                  '/tanklib, path "' + rel + '"')}
 
@@ -219,8 +234,9 @@ def _ffmpeg_render_tool(agent_id, args):
     ok, out = _ffmpeg_render(agent_id, args)
     if not ok:
         return 'ffmpeg_render failed: ' + json.dumps(out)
-    return (f"Encoded library/{out['file']} ({out['bytes']} bytes, "
-            f"{out['elapsedS']}s). {out['note']}")
+        return (f"Encoded library/{out['file']} ({out['bytes']} bytes, "
+                f"{out['elapsedS']}s, duration {out['durationS']}s). "
+                f"{out['note']}")
 
 
 _FFMPEG_TOOL = {

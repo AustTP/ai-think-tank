@@ -124,6 +124,8 @@ class Run(unittest.TestCase):
         captured = {}
 
         def fake_run(cmd, **kwargs):
+            if cmd[0].endswith('ffprobe'):
+                return mock.Mock(returncode=0, stdout='40.62\n', stderr='')
             captured['cmd'] = cmd
             captured['timeout'] = kwargs.get('timeout')
             captured['cwd'] = kwargs.get('cwd')
@@ -155,6 +157,7 @@ class Run(unittest.TestCase):
         self.assertTrue(cap['cmd'][-1].endswith('s1-dialogue.mp3'))
         self.assertIn('renders/ada/', out['file'].replace(os.sep, '/'))
         self.assertGreaterEqual(cap['timeout'], 10.0)
+        self.assertAlmostEqual(out['durationS'], 40.62)
 
     def test_missing_args_refused(self):
         ok, out, _ = self._run({})
