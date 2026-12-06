@@ -190,3 +190,5 @@ think-tank-db-backups/*.log
 x_scrape/seeded
 x_scrape/accounts.db
 telegram-media/
+
+*.blend1
