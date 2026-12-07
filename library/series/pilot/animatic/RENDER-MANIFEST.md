@@ -44,6 +44,10 @@ Precedent shots (s1-n01 v3, s4-n26, s4-n30) used the 1280x960 recipe.
 | s7n54 | milo | 41 | 16 | 10 | 0.448 | PASS | `96f358195013b8a7a39e92d64665d398` |
 | s7n58 | priya | 19 | 16 | 6 | 0.650 | PASS | `884ad9968c030d92a3ca914280930f9f` |
 | s8n61 | milo | 33 | 16 | 7 | 0.423 | PASS | `711428e907a613d4ee967dd0a41b7f35` |
+| s8n63 | milo | 12 | 16 | 3 | 0.019 | PASS | `3d1e980e8d3f8950ef18a173d732ef2c` |
+
+Lane complete: all 29 Milo Vance + Priya Raman dialogue lines published (2026-12-07).
+
 
 All shots 12fps H264 CRF HIGH. Every of-record md5 above matches both the
 `library/renders/<agent>/<run>.mp4` provenance file (digest-verified) and the
