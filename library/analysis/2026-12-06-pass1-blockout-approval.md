@@ -257,6 +257,13 @@ Failures observed and rules adopted:
 - The auto-Fix chain machinery did deliver the valid s3-n17 take while
   I intervened - but at heavy duplicate cost. From batch 4: SERIAL
   single-card minting only (one standing card live at a time), wrapper
-  timeout 600s; samples drop to 10 is pre-approved for the two longest
-  lines (s2-n07, s2-n08) so a solo render stays inside agent silence
-  tolerance.
+  timeout 600s.
+- Operator-approved recipe deviation (2026-12-07, live): for the two
+  longest lines only - s2-n07 Priya (169 frames) and s2-n08 Priya
+  (134 frames) - the shot renders at SAMPLES 10 instead of 16 and
+  wrapper timeoutS 600 (not 900), so a solo render stays inside agent
+  silence tolerance. Every other line keeps the of-record recipe
+  (640x480, 16 samples, 12fps, amp 2.0). Motion QA stays the same on
+  those two shots; the sample drop does not change the recipe gate.
+- Agents verify card terms against this record; a card whose render
+  terms disagree with this file will be refused by design.
