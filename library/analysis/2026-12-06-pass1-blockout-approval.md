@@ -194,9 +194,42 @@ review; valid predecessors kept in the agent render dirs and uncommitted.
 
 ### Remaining before the dialogue-shot lane
 
-- The milo close-up is 640x480 while Priya's is 1280x960 (different
-  agents chose different sizes); a uniform shot-list pass should pick
-  one recipe (amp level + resolution + samples) before minting the
-  rest of scene 4.
-- Shot notes by the agents exist at library/series/pilot/shots/
-  (s4-n30 only); the operator notes sit beside each MP4 in animatic/.
+- Recipe of record settled by operator for all remaining lines:
+  640x480, 16 samples, 12fps, amp 2.0, single blender_render call.
+- Agent shot notes live in library/series/pilot/shots/; the operator
+  notes sit beside each MP4 in animatic/.
+
+## Pass-2 lip-sync batches (2026-12-07, operator-delegated): remainder lane
+
+Scope: every dialogue line of Milo Vance and Priya Raman (29 total, 2
+published earlier). Uniform recipe: 640x480, 16 samples, 12fps, amp 2.0;
+one blender_render call, per-card timeout 300s (600s for the two longest
+lines, s2-n07/s3-n19). Cards embed a parameterized version of the proven
+shot script with exact cue-count and frame-count asserts (frames =
+ceil(duration*12)); visemes-batch.json is the schedule of record. QA
+gate (all shots): ffprobe exact frame count/res/fps + full-frame
+adjacent-frame PNG MAD per viseme boundary, against the committed
+reference (s4-n30) measured the same way: encode-noise flicker floor is
+0.4-0.85 same-shape; articulate pairs must clear it 5-10x. Near-identical
+adjacent shape pairs (B<->F, A->B) are a shape-geometry fact visible in
+the reference too, not a shot defect.
+
+Batch 1 (3 shots, ~04:50-04:57): s4-n28 Priya (lydia, 22f, 223s,
+PASS: B<->D 4.88/B->X 0.65 vs floor 0.47), s3-n18 Milo (stella, 38f,
+285.8s, PASS: C->D 5.69/B->D 4.52 aligned), s3-n16 Milo (ruth, 26f,
+245.5s, PASS: D->B 4.53/F->D 4.05, B<->F 0.49 near-identical disclosed).
+All published to animatic/ with operator notes; provance notes in shots/.
+
+Batch-1 incidents, recorded against future mints:
+- write_library_file treats paths as library-root relative: agents that
+  include the library/ prefix land notes in library/library/... (moved
+  back and the stray tree removed; later cards instruct the path without
+  the prefix).
+- ruth's s3-n16 run hit its per-task budget ceiling after the render and
+  before its notes; the wrapper entry in action_log (795053) is the
+  provenance. Budget ceilings stay acceptable because renders land
+  before exhaustion; operator authors missing notes.
+- The system auto-spawns Fix chains on standing cards: one duplicate
+  s3-n18 take was rendered and deleted; blocked original/BUG rows
+  cancelled (38878/38879/38883), consumed cards deleted immediately
+  after their render landed.
