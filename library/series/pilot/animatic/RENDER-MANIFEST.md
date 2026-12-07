@@ -42,6 +42,7 @@ Precedent shots (s1-n01 v3, s4-n26, s4-n30) used the 1280x960 recipe.
 | s6n46 | priya | 31 | 16 | 6 | 0.421 | PASS | `e20c0032e915dfb07a3c02077326dbb7` |
 | s7n52 | priya | 69 | 16 | 13 | 0.340 | PASS | `89fd7fed5318fde5f90a0f40d81b76d4` |
 | s7n54 | milo | 41 | 16 | 10 | 0.448 | PASS | `96f358195013b8a7a39e92d64665d398` |
+| s7n58 | priya | 19 | 16 | 6 | 0.650 | PASS | `884ad9968c030d92a3ca914280930f9f` |
 
 All shots 12fps H264 CRF HIGH. Every of-record md5 above matches both the
 `library/renders/<agent>/<run>.mp4` provenance file (digest-verified) and the
