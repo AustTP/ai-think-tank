@@ -52,3 +52,12 @@ Lane complete: all 29 Milo Vance + Priya Raman dialogue lines published (2026-12
 All shots 12fps H264 CRF HIGH. Every of-record md5 above matches both the
 `library/renders/<agent>/<run>.mp4` provenance file (digest-verified) and the
 published `library/series/pilot/animatic/<shot>.mp4`.
+
+## Pass-2c Dara lane extension
+
+| line | char | frames | fps | res | gate floor (same) | articulate max | PASS | md5 |
+|------|------|--------|-----|-----|-------------------|----------------|------|-----|
+| s1-n02 | dara | 51 | 12 | 640x480 | 0.302 | 16.955 (A->C) | yes | 24819747314d5a39f24512ce6c4f73f3 |
+
+Dara lane ongoing (of 24 lines); s1-n01 was of record before the lane
+(complete already). Deviations per the approval record Pass-2c section.
