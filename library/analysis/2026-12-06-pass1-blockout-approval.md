@@ -267,3 +267,32 @@ Failures observed and rules adopted:
   those two shots; the sample drop does not change the recipe gate.
 - Agents verify card terms against this record; a card whose render
   terms disagree with this file will be refused by design.
+
+## Pass-2 lip-sync lane COMPLETE (2026-12-07, operator): 29/29 PUBLISHED
+
+All 29 Milo Vance + Priya Raman dialogue lines have a published, gated shot
+of record (head of record: RENDER-MANIFEST.md in
+library/series/pilot/animatic/; final commit 259f460). Recipe of record held
+throughout: 640x480, 16 samples (samples-10 deviation only for s2-n07 and
+s2-n08), 12fps, amp 2.0, single blender_render call. Every shot passed the
+full-frame adjacent PNG MAD gate; of-record md5s are recorded per shot in
+RENDER-MANIFEST.md. Per-shot task-chain and mint-history provenance lives in
+the operator ledger (untracked, local).
+
+Session operating notes for anyone re-running a batch of these cards:
+- New standing cards can sit un-minted for 30+ minutes on a degraded
+  provider day; the dispatch tier throttle (sim commit 228bb25) holds cards
+  when a model band's value ratio drops below 0.7 and admits them after
+  THROTTLE_MAX_HOLD_MS (30 min). This is a hold, not a loss; polling is
+  enough.
+- A post that fails to mint during the hold needs a DELETE + fresh re-POST
+  (new taskId AND a "(redo N)" name suffix; the scheduler's title-keyed
+  dedup counts cancelled-but-unreaped rows). The tick fires once per POST;
+  a mid-hold skip is not retried on the same declaration.
+- Agent renders are frequently delivered after the agent's heartbeat
+  abandons the wrapper-wait (~269-293s); the task then reads repairing or
+  blocked while the of-record render lands anyway. Verify the renders dir
+  before judging a run hollow.
+- Village restarts can resurrect deleted standing-card declarations from a
+  stale snapshot and mint them again; delete resurrected cards and cancel
+  their chains after pickup to avoid duplicate takes.
