@@ -193,3 +193,8 @@ telegram-media/
 
 *.blend1
 ledger/
+
+# pilot production lives in the private home (think-tank-private): ops 2026-12-07
+/library/series/pilot/
+/library/audio/
+/library/visemes/
