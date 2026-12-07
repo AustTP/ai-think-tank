@@ -95,6 +95,21 @@ class StandingTaskSweep(SimIsolation):
                 'reason': 'active window opened',
                 'agentCount': 2, 'leadRole': 'director'})])
 
+    def test_declared_priority_rides_onto_the_card(self):
+        # 2026-12-07: the tier-value throttle exempts priority >= high, but
+        # there was no way to declare one -- every operator card queued at
+        # 'normal' and sat out the 30-minute hold on a contracted band.
+        state = self._state([self._declaration(priority='high')])
+        self._sweep(state, datetime.datetime(2025, 6, 16, 9, 0))
+        self.assertEqual(sim.WORK_PRIORITY['high'],
+                         state['workQueue'][0]['priority'])
+
+    def test_undeclared_priority_stays_normal(self):
+        state = self._state([self._declaration()])
+        self._sweep(state, datetime.datetime(2025, 6, 16, 9, 0))
+        self.assertEqual(sim.WORK_PRIORITY['normal'],
+                         state['workQueue'][0]['priority'])
+
     def test_the_second_tick_continues_silently(self):
         state = self._state([self._declaration()])
         when = datetime.datetime(2025, 6, 16, 9, 0)

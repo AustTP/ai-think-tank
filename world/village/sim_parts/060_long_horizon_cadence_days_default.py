@@ -400,6 +400,12 @@ def _standing_task_sweep(state, now, now_ms):
                 # where task_tool_policy reads it (casting v9 needed this
                 # for elevenlabs_tts; live task-38654 died on the gate).
                 'approvedTools': list(declaration.get('approvedTools') or []),
+                # Operator-declared priority (2026-12-07): rides the queue
+                # round trip; _tier_throttled exempts priority >= high, so
+                # an operator-declared standing card can be delegated past
+                # a contracted band's 30-minute value hold without the sim
+                # dropping any exemption for agent-generated backlog.
+                'priority': declaration.get('priority'),
             }])
             _log_governance(state, (state.get('sim') or {}).get('owner')
                             or 'server', 'standing_task_tick', {

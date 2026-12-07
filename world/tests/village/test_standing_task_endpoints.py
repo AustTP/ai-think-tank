@@ -75,6 +75,16 @@ class StandingTaskCreate(unittest.TestCase):
                                 operator=(False, None))
         self.assertEqual(response.status_code, 401)
 
+    def test_declared_priority_is_recorded(self):
+        # 2026-12-07: operator-declared priority rides the declaration so
+        # the queued card can carry the tier-throttle's existing high+
+        # exemption; agents' own declarations stay default-normal.
+        response = self._create(
+            {'taskId': 't7', 'name': 'T', 'priority': 'high'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(sim.WORK_PRIORITY['high'],
+                         response.json()['task']['priority'])
+
     def test_create_requires_a_task_id_and_name(self):
         for body in ({}, {'taskId': 't1'}, {'name': 'T'}):
             response = self._create(body)

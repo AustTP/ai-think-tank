@@ -188,6 +188,18 @@ async def standing_tasks_create(request: Request):
         cleaned = [str(t).strip() for t in approved_tools if str(t).strip()]
         if cleaned:
             declaration['approvedTools'] = cleaned
+    priority_body = body.get('priority')
+    if priority_body not in (None, ''):
+        # Operator exemption lever (2026-12-07): the tier-value throttle
+        # (sim _tier_throttled) already exempts priority >= high items, but
+        # there was no way to SET one on a standing declaration -- every
+        # queued card was born 'normal' and held ~30 min on a contracted
+        # band. Operator-delegated production lanes are deadline-bound
+        # work with trivial model share; the throttle's economics apply to
+        # agent-generated backlog, not to these. Nothing here weakens the
+        # throttle: agents still mint cards at normal priority and wait.
+        from village.sim_helpers import normalize_priority  # noqa: E402
+        declaration['priority'] = normalize_priority(priority_body)
     fields, error = cron_scripts.declaration_fields(body)
     if error:
         return JSONResponse({'error': error}, status_code=400)
