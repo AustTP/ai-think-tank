@@ -233,3 +233,30 @@ Batch-1 incidents, recorded against future mints:
   s3-n18 take was rendered and deleted; blocked original/BUG rows
   cancelled (38878/38879/38883), consumed cards deleted immediately
   after their render landed.
+
+## Pass-2 lip-sync batches 2-3 (2026-12-07): added + failure taxonomy
+
+Published: s3-n14 Milo (stella, 27f, 90.6s, PASS C->D 5.69/D->C 5.69
+vs floor 0.43) and s3-n17 Priya (ruth, 91f, 328.8s, PASS C->D 6.28/
+D->C 6.25 vs floor 0.61; A<->B 0.066 near-identical disclosed). 7 of
+29 lines now have shots of record.
+
+Failures observed and rules adopted:
+- Three concurrent renders inflated the solo estimate so much that the
+  two long cards (s3-n12 120f, s3-n17 91f) blew their wrapper timeouts
+  and left 48-byte stubs; runs cancelled, stubs deleted.
+- Wrapper timeout errors are explicit ("render exceeded Ns and was
+  killed (raise timeoutS up to 900, or drop samples/resolution)").
+- Agents ran multi-minute exploratory sessions after failures
+  (search_library despite the card prohibition, sandbox execute calls,
+  probe/benchmark renders) and lydia continued writing files after her
+  task was cancelled (probe PNG + bench MP4, deleted; then the process
+  was ended). Contract v2 for later cards states explicitly: after ANY
+  failure or timeout, close the card immediately with findings - no
+  re-issued calls, no probe or benchmark renders, no execute tool.
+- The auto-Fix chain machinery did deliver the valid s3-n17 take while
+  I intervened - but at heavy duplicate cost. From batch 4: SERIAL
+  single-card minting only (one standing card live at a time), wrapper
+  timeout 600s; samples drop to 10 is pre-approved for the two longest
+  lines (s2-n07, s2-n08) so a solo render stays inside agent silence
+  tolerance.
