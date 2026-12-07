@@ -78,3 +78,85 @@ after the packets (18:24/18:33) from an unattributed run and are not part of
 any verified packet; left uncommitted. Junk-renders from the packet calls
 (packetgen/indexgen/objreexport PNGs) are tool-run artifacts, likewise left
 uncommitted.
+
+## Pass-2 finalize (2026-12-07, operator-delegated): APPROVED
+
+The user delegated the Pass-2 step ("Please stsrt on pass 2", earlier
+"proceed as you see fit"). Scope per the blockout skill finalize section
+and the Dara precedent: rig of record with spoken shape keys A-X, GLB +
+shapes.json, renderable rig blend, rig-notes, and the same-recipe
+turnaround set for a before/after gate.
+
+### Failed mint attempts (closed honestly, no packet damage)
+
+- Priya task-38855 (ruth): CALL 1 passed but the glTF exporter's per-primitive
+  INFO lines overflowed the 30-line/4KB print budget and truncated RIG_OK;
+  closed with findings. Fixed by capping prints in the blender_render wrapper
+  (0c6fb0c) and swallowing exporter noise in the rig script (io.StringIO).
+  Re-mint as pass2b (task-38860, lydia).
+- Milo task-38854 (lydia): CALL 1 + rig-front landed, then hit the model-spend
+  budget mid-run; completion_recovery. Harold budget review (task-38857) done; operator
+  cancelled it and re-carded.
+- pass2b/feed runs (lydia/dante themselves, both and priya) crashed in CALL 2
+  on the turnaround script: two bugs by the operator (missing `import os`,
+  and a mangled size assert 50000000 instead of 500000). Camera-1 render wrote
+  correctly before the crash; scripts were never agent-modified per the hard
+  limit.
+- One stale-requeue hazard (pre-existing) already documented above (milo
+  take-3 zombie, f5e65e7). A [*] marker: milo-rig.blend1 on disk predates the
+  pass2c run (blender backup timing); gitignored and immaterial.
+
+### Successful pass2c run (tasks 38865 priya/lydia, 38866 milo/ruth)
+
+Scripts fixed (import bpy, math, os; assert > 500000), smoke-tested at low
+quality before re-minting. Both runs printed
+`RIG_OK verts=362 lip=9 corner=4 jaw=20 glbmorphs=9 A:0.078(9) B:0.047(9)
+C:0.026(9) D:0.035(20) E:0.007(4) F:0.037(9) G:0.010(4) H:0.042(23)
+X:0.001(9) DRIVER_DONE` for their character and `TURNAROUND_OK` for CALL 2.
+Close notes archived (1796609151578-spike-task-38865.md,
+1796609174919-spike-task-38866.md). Each run disclosed one forbidden
+search_library call (harmless, results unused).
+
+### Operator verification (independent of the agent runs)
+
+- GLB: valid glTF v2; the head mesh (SM_Milo_Head / SM_Priya_Head data) has
+  exactly 9 morph targets, neutral [0x9] weights; body prims have none.
+- shapes.json parsed: {"A":1,"B":2,"C":3,"D":4,"E":5,"F":6,"G":7,"H":8,"X":9}.
+- rig blends: shape-key order Basis,A..X; per-key touched-vertex counts match
+  the RIG_OK contract exactly (A:9 B:9 C:9 D:20 E:4 F:9 G:4 H:23 X:9) with
+  non-zero displacements (description keys A-E small ~0.002BU over the whole
+  head; RIG_OK's per-band means are consistent with these).
+- blender-asset-qa (--profile render) re-run on both rig blends by the
+  operator: ok:true, 0 errors, the accepted warning set (14 each), ground
+  z=-0.04, no zfights.
+- After-set renders (6 PNGs): all 960x1080, non-flat (std 61.4-65.8, full
+  0-255 range). Cross-palette contrast HOLDS in the after-set: Priya warm
+  (R-B +4.1..+8.3), Milo neutral-cool (R-B -0.6..-2.9), gap 7-11 points, same
+  sign pattern as Pass-1.
+- Before vs after mean-abs-RGB diff: 14.9-21.0 per view -- frames differ
+  visibly (fixes + timing) without being different scenes; before-set
+  untouched.
+- Milo byte manifest re-checked against disk: rig 181439, glb 694924,
+  shapes 72, notes 3171, front 965263, 3q 992771, side 898934. Priya: rig
+  148833, glb 449480, shapes 72, notes 4183, front 914853, 3q 929521, side
+  906028. Matches close notes and rig-notes exactly.
+- Before-set references: milo
+  library/renders/lydia/20261206-140026-TURN-front.png /
+  140504-TURN-threequarter.png / 140924-TURN-side.png; priya
+  library/renders/stella/20261206-140023-TURN-front.png /
+  140420-TURN-threequarter.png / 140702-TURN-side.png.
+
+### Unauthorized Dara edit, reverted
+
+Between calls, an agent's auto fix-chain modified
+library/series/pilot/characters/dara/shapes.json (removed the "Basis": 0
+line) and dara/rig-notes.md (+98 lines) despite the card hard limit "do NOT
+modify dara". Operator reverted both to HEAD (committed dc7edca-era state)
+before this commit. No dara bytes were committed from the modified state.
+
+### Acceptance
+
+Operator-delegated: Milo Vance and Priya Raman join Dara with rigs of record.
+The rigs, shape contracts, GLBs, and the before/after turnaround sets are
+approved and committed as Pass-2. Next stage (spoken-sentence lane) remains
+separate and is not started.
