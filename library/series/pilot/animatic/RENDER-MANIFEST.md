@@ -62,3 +62,4 @@ published `library/series/pilot/animatic/<shot>.mp4`.
 Dara lane ongoing (of 24 lines); s1-n01 was of record before the lane
 (complete already). Deviations per the approval record Pass-2c section.
 | s1-n03 | dara | 46 | 12 | 640x480 | 0.304 | 16.920 (A->C) | yes | 74febdbd4e870496f951c18412d63c80 |
+| s1-n04 | dara | 77 | 12 | 640x480 | 0.309 | 16.335 (D->B) | yes | 8208e14bd8578da0c1366f86de663ccb |
