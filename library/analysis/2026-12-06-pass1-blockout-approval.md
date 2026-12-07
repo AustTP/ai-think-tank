@@ -160,3 +160,43 @@ Operator-delegated: Milo Vance and Priya Raman join Dara with rigs of record.
 The rigs, shape contracts, GLBs, and the before/after turnaround sets are
 approved and committed as Pass-2. Next stage (spoken-sentence lane) remains
 separate and is not started.
+
+## Pass-2 lip-sync shots (2026-12-07, operator-delegated): PUBLISHED
+
+First Priya + Milo viseme close-ups, sitting beside Dara's s1n01 in
+library/series/pilot/animatic/ (same layout):
+
+- viseme-shot-s4n30-milo.mp4  (640x480, 58f @12fps, 405,592 B)
+- viseme-shot-s4n26-priya.mp4 (1280x960, 57f @12fps, 681,967 B)
+
+Operator verification: ffprobe facts + per-shape-pair mouth-band MAD
+(milo D-B 1.43 with all six shapes distinct; priya B-D 0.56-0.67)
+plus same-shape adjacent-frame holds at 0-0.001. Cue timelines match
+visemes-batch.json. Audio still pairs at assembly (lane rule); no
+audio track in the shot files.
+
+### Render-cost incident and load-control lesson
+
+The first mint (1280x960, ~10 min budget) was killed twice by heartbeat
+abandonment and produced 48-byte stub MP4s. Root cause was not Blender
+speed alone: 5-9 concurrent blender children (failed/runaway fix chains
+with duplicated attempts) stacked on 4 cores, load avg 22, CPU pressure
+some=83%. Single real renders then took 70-480 s at 640x480/1280x960.
+Actions: orphan processes killed, junk chains cancelled, cards re-issued
+at 640x480/timeoutS=300 with a single-call shape (only the Priya agent
+chose 1280x960 of its own accord and it fit), empty stubs deleted, the
+of-record copies pinned. Standing practice: one blender_render call per
+run; 500-600 s is the outside fit for 12 fps / 57-58 f; concurrent
+blender children share 4 cores, so a big animation render and a second
+run collide. Records of the earlier failed variants (48-byte stubs,
+diag probes, superseded 171 KB / 177 KB / 194 KB takes) deleted after
+review; valid predecessors kept in the agent render dirs and uncommitted.
+
+### Remaining before the dialogue-shot lane
+
+- The milo close-up is 640x480 while Priya's is 1280x960 (different
+  agents chose different sizes); a uniform shot-list pass should pick
+  one recipe (amp level + resolution + samples) before minting the
+  rest of scene 4.
+- Shot notes by the agents exist at library/series/pilot/shots/
+  (s4-n30 only); the operator notes sit beside each MP4 in animatic/.
