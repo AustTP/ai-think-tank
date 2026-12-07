@@ -296,3 +296,50 @@ Session operating notes for anyone re-running a batch of these cards:
 - Village restarts can resurrect deleted standing-card declarations from a
   stale snapshot and mint them again; delete resurrected cards and cancel
   their chains after pickup to avoid duplicate takes.
+
+## Pass-2c: Dara lane extension (2026-12-07, operator-delegated): SCOPE SET
+
+Operator delegates the remaining Dara Okafor dialogue lines to the lane
+(24 lines: s1-n02, s1-n03, s1-n04, s1-n05, s1-n06, s2-n10, s3-n13,
+s3-n15, s4-n24, s5-n31, s5-n33, s5-n37, s5-n39, s6-n43, s6-n45, s6-n48,
+s7-n51, s7-n55, s7-n57, s7-n59, s8-n60, s8-n62, s8-n64, s8-n65), 1073
+frames total. s1-n01 is already of record (viseme-shot-s1n01-v3.mp4,
+1280x960) and is NOT re-rendered.
+
+Recipe of record is UNCHANGED (640x480, 16 samples, 12fps, amp 2.0, one
+blender_render call) so the lane stays uniform with the 29 published
+shots; the 2x lanczos upscale already used in the edit applies. Dara
+rig facts (operator-verified 2026-12-07 headless, read-only): the rig of
+record is library/series/pilot/characters/dara/dara-rig.blend with ONE
+whole-body mesh object `Dara_Okafor` (160 verts, rotation identity,
+shape keys Basis,A..X matching dara/shapes.json A..X -> 1..9); there is
+no separate head object. Head band contract (vertices with world z >=
+1.50): exactly 20 verts, x-span 0.190, z-span 0.290, center z 1.655.
+Close-up camera of record for Dara: target (0,-0.09,1.655), camera
+(0,-1.30,1.675), lens 85, sun energy 3 at 50/30 deg, CYCLES CPU,
+denoise off. Framing was smoke-tested operator-side (640x480 stills,
+identity camera): head fills ~40% of frame width, matching the lane
+family (milo ~38%). Gate anchoring for Dara pairs: s1n01-v3 renders same
+shape at floor MAD 0.008 and crosses C->F at MAD 11.9 with the motion
+clustered on the head slab; Dara articulate pairs are expected well
+above a same-shape floor near the lane family. Deviation analog
+(operator-approved now, live): the two longest lines by frames -
+line-s1-n05 (174 frames) and line-s5-n31 (121 frames) - render at
+SAMPLES 10 with wrapper timeoutS 900; every other Dara line keeps
+16 samples with timeoutS = min(900, max(300, ceil(frames*2.0*2.5/60)*60)).
+Notes land in series/pilot/shots/sN-nNN-viseme-shot-notes.md
+(agent-authored, library-root relative, no library/ prefix). Agents
+verify card terms against this section; a card whose render terms
+disagree will be refused by design.
+
+## Home-of-record change (2026-12-07 late, operator decision)
+
+The pilot production tree is no longer public-repo property: library/
+series/pilot, library/audio and library/visemes are untracked from
+AustTP/ai-think-tank going forward and live in the private home
+(AustTP/think-tank-private, working checkout /home/ubuntu/ai-village-
+private; production push 3e6af18). Publishes after this note land in the
+private home only. library/visemes-batch.json (schedule-only, no
+dialogue text) stays public. Public git HISTORY still contains every
+pilot commit pushed before this note; a history purge is a separate
+operator decision and has not been made.
