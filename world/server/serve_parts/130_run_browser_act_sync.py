@@ -1322,39 +1322,50 @@ def _openrouter_chat_post(body, provider=None):
             if e.code == 413 and isinstance(body.get('messages'), list) \
                     and int(body.get('_compact_413') or 0) < 3:
                 # Some free-pool endpoints cap request bytes far below what a
-                # real task card carries (live 2026-12-07: a lane card's
-                # embedded render script 413'd before any model work ran).
-                # Shrink the conversation and retry, escalating the shrink
-                # when the endpoint's cap is tighter than the first level --
-                # a bounded 3-level ladder (20k -> 8k -> 4k chars), not a
-                # loop. The card's executable block lives at the tail, so
+                # real task card carries (live 2026-12-08: groq-gpt-oss-120b
+                # 413s a ~15-20KB request while accepting ~9KB; the 413 also
+                # covers requests bloated by the TOOLS schema, so every
+                # level drops tools and answers as a plain completion).
+                # Escalating 3-level ladder, each level shrink + one retry;
+                # a level's own 413 escalates to the next level in this same
+                # handler. The card's executable block lives at the tail, so
                 # head+tail keeps it. The level marker rides the body and is
                 # stripped in _post_once, so no provider sees the flag.
-                level = int(body.get('_compact_413') or 0) + 1
-                # Groq refuses ~15KB requests while accepting ~8KB (live
-                # 01:39 diagnostics: 14,870 chars -> 413, 8KB -> 200), so the
-                # ladder's levels must sit BELOW the payload that triggered
-                # the 413, not above it.
-                limits = [(10000, 3000), (5000, 1500), (2500, 800)]
-                total_limit, msg_limit = limits[level - 1]
-                retry_messages = _degrade_fit_free_pool(
-                    body.get('messages'), total_limit=total_limit,
-                    msg_limit=msg_limit)
+                limits = [(6000, 2000), (2500, 1000), (1200, 600)]
+                base_level = int(body.get('_compact_413') or 0)
                 old_size = sum(len(str(m.get('content') or ''))
                                for m in (body.get('messages') or []))
-                new_size = sum(len(str(m.get('content') or ''))
-                               for m in (retry_messages or []))
-                if new_size >= old_size:
+                result_413 = None
+                for offset, (total_limit, msg_limit) in enumerate(limits):
+                    level = base_level + offset + 1
+                    if level > 3:
+                        break
+                    retry_messages = _degrade_fit_free_pool(
+                        body.get('messages'), total_limit=total_limit,
+                        msg_limit=msg_limit)
+                    new_size = sum(len(str(m.get('content') or ''))
+                                   for m in (retry_messages or []))
+                    if new_size >= old_size:
+                        print(f'[413-retry] {body.get("model")} level {level}: '
+                              f'compaction made no progress ({old_size} chars)',
+                              flush=True)
+                        break
+                    retry_body = dict(body)
+                    retry_body['_compact_413'] = level
+                    retry_body['messages'] = retry_messages
+                    retry_body.pop('tools', None)
+                    retry_body.pop('tool_choice', None)
                     print(f'[413-retry] {body.get("model")} level {level}: '
-                          f'compaction made no progress ({old_size} chars); '
-                          f'giving up', flush=True)
-                    raise
-                retry_body = dict(body)
-                retry_body['_compact_413'] = level
-                retry_body['messages'] = retry_messages
-                print(f'[413-retry] {body.get("model")} level {level}: '
-                      f'{old_size} -> {new_size} chars', flush=True)
-                return _post_once_tracked(retry_body)
+                          f'{old_size} -> {new_size} chars (tools dropped)',
+                          flush=True)
+                    try:
+                        return _post_once_tracked(retry_body)
+                    except urllib.error.HTTPError as e2:
+                        if e2.code != 413:
+                            raise
+                        result_413 = e2
+                        continue
+                raise
             # Availability-class failure of a SELECTED tier model queues a
             # re-pick (see _queue_tier_recheck_if_availability); transient
             # errors are ignored there and owned by retry/circuit-breaker.
