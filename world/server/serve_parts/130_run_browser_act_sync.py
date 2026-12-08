@@ -1470,12 +1470,23 @@ def _free_pool_fallback_slugs(model, _fallback_depth, _tried=None):
             out.append(paid)
         return out
     try:
-        paid_low = _raw_model_tier_slug('low')
+        with _db() as conn:
+            row_band = conn.execute(
+                'SELECT band FROM model_tiers WHERE slug = ? LIMIT 1',
+                (model,)).fetchone()
+        model_band = str(row_band[0]) if row_band else None
     except Exception:
-        paid_low = None
-    if model and paid_low and model == paid_low:
-        free = _freepool_route_for_band('low', force=True)
-        if free and free not in tried:
+        model_band = None
+    if model and model_band:
+        # Live 2026-12-08 (extends the low-band rule to every band): with
+        # OpenRouter below the $5 pivot floor, decide calls pivoted to a
+        # key-disabled Straitly model and FAILED with no free-pool hop at
+        # all -- the old rule matched the low band's pick only. A failed
+        # paid dial in ANY band degrades to its band's free route (same
+        # free-band scoping the picker already enforces); a weaker answer
+        # beats a parked card (operator directive 2026-11-05).
+        free = _freepool_route_for_band(model_band, force=True)
+        if free and free not in tried and not _low_paid_blocked():
             out.append(free)
     return out
 

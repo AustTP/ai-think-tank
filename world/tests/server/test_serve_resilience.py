@@ -1149,3 +1149,33 @@ class CreditsPauseTest(unittest.TestCase):
                          'the fallback walk must match the ORIGINAL pick, '
                          'not the pivoted slug')
         pivot_call.assert_called_once_with('test/paid-model')
+
+    def test_any_band_failed_paid_pick_falls_to_its_free_route(self):
+        # Live 2026-12-08: with OpenRouter below the pivot floor, decide
+        # calls pivoted to a dead Straitly model and the free-pool walk
+        # found nothing -- the rule matched the LOW band's pick only. A
+        # failed paid pick in ANY band degrades to its band's free route.
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()
+        try:
+            with mock.patch.object(serve, '_db', self._fake_db([
+                     ('mid', 'test/mid-pick', 'nous')])):
+                with mock.patch.object(serve, '_freepool_route_for_band',
+                                       return_value='@freepool:mid:groq-x') as route, \
+                     mock.patch.object(serve, '_low_paid_blocked',
+                                       return_value=None):
+                    out = serve._free_pool_fallback_slugs('test/mid-pick', 0)
+            self.assertEqual(out, ['@freepool:mid:groq-x'])
+            self.assertEqual(route.call_args[0][0], 'mid')
+            # A slug that is not a tier pick still gets no free hop.
+            with mock.patch.object(serve, '_db', self._fake_db([
+                     ('mid', 'test/mid-pick', 'nous')])):
+                with mock.patch.object(serve, '_freepool_route_for_band') as route2, \
+                     mock.patch.object(serve, '_low_paid_blocked',
+                                       return_value=None):
+                    self.assertEqual(
+                        serve._free_pool_fallback_slugs('some/one-off', 0), [])
+            route2.assert_not_called()
+        finally:
+            serve._TIER_RECHECK_QUEUE.clear()
+            serve._TIER_RECHECK_DRAINED.clear()
