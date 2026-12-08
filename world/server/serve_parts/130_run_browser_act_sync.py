@@ -1328,6 +1328,9 @@ def _openrouter_chat_post(body, provider=None):
             # dial this provider, so the refresh moves them to a live,
             # verified alternative. The pause latch itself stays openrouter-
             # scoped: custom providers have no balance endpoint to probe.
+            # The pick layer also soft-bans the provider so the queued
+            # re-pick cannot re-choose the same dead dial.
+            _note_provider_credits_banned(provider.get('provider'))
             _queue_tier_recheck_for_provider(provider.get('provider'),
                                              body.get('model'), source='custom_402')
         if e.code != 400 or 'reasoning is mandatory' not in detail:

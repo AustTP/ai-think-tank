@@ -485,6 +485,8 @@ def _pick_provider(per_provider):
             capped = False
         if capped:
             continue
+        if _provider_credits_banned(provider):
+            continue  # confirmed 402s: the pick waits out the soft-ban window
         try:
             broke = _provider_balance_exhausted(provider)
         except Exception:
@@ -523,7 +525,8 @@ def _annotate_cheapest_dialers(pick_models, per_provider, pick_provider):
     def _capped(provider):
         if provider not in capped:
             try:
-                capped[provider] = bool(_provider_cap_exceeded(provider))
+                capped[provider] = bool(_provider_cap_exceeded(provider)) \
+                    or bool(_provider_credits_banned(provider))
             except Exception:
                 capped[provider] = False
         return capped[provider]
@@ -574,7 +577,8 @@ def _union_dialing_catalog(per_provider, only_provider=None):
         if provider not in cap_state:
             try:
                 cap_state[provider] = bool(_provider_cap_exceeded(provider)) \
-                    or bool(_provider_balance_exhausted(provider))
+                    or bool(_provider_balance_exhausted(provider)) \
+                    or bool(_provider_credits_banned(provider))
             except Exception:
                 cap_state[provider] = False
         return cap_state[provider]
@@ -612,6 +616,42 @@ def _union_dialing_catalog(per_provider, only_provider=None):
 # reroutes decisions, never the band picks.
 _PROVIDER_CAP_STATE: dict = {}    # provider -> last observed cap-exceeded bool
 PROVIDER_CAP_WATCH_INTERVAL_S = 60
+
+# Credits-exhaustion soft ban (live 2026-12-08): a dialing provider whose
+# 402s were confirmed by real calls but that exposes no balance endpoint
+# (nous -- `_provider_balance_exhausted` fail-opens) stayed eligible at the
+# pick layer forever; every re-pick re-chose the same dead dial and the
+# bands burned task after task on it. A confirmed 402 bans the provider
+# from PICKS for a window; the in-call fallbacks still serve from the free
+# pool, and the ban expires so a topped-up provider returns on its own.
+_PROVIDER_DIAL_BAN: dict = {}     # provider -> ban-until epoch
+PROVIDER_DIAL_BAN_TTL_S = 15 * 60
+
+
+def _note_provider_credits_banned(provider, now=None):
+    """Record a provider as credits-exhausted for the pick layer's soft-ban
+    window. Fail-open: queueing or state errors never break the call path."""
+    if not provider:
+        return
+    try:
+        _PROVIDER_DIAL_BAN[str(provider)] = (
+            (now if now is not None else time.time()) + PROVIDER_DIAL_BAN_TTL_S)
+    except Exception:
+        pass
+
+
+def _provider_credits_banned(provider, now=None):
+    """True while a provider's credits-exhaustion soft ban is live."""
+    if not provider:
+        return False
+    until = _PROVIDER_DIAL_BAN.get(str(provider))
+    if until is None:
+        return False
+    now = time.time() if now is None else now
+    if now >= until:
+        _PROVIDER_DIAL_BAN.pop(str(provider), None)
+        return False
+    return True
 
 
 def _provider_cap_transitions_sync():

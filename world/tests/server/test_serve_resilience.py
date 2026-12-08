@@ -1070,3 +1070,45 @@ class CreditsPauseTest(unittest.TestCase):
         slugs.assert_called_once()
         serve._TIER_RECHECK_QUEUE.clear()
         serve._TIER_RECHECK_DRAINED.clear()
+
+    def test_custom_provider_credits_ban_skips_it_at_the_pick(self):
+        # Live 2026-12-08: a nous 402 queued the re-pick, but the re-pick
+        # re-chose nous again -- no balance endpoint means the pick layer
+        # never saw the exhaustion. A confirmed 402 soft-bans the provider
+        # from picks for a window, so the refresh lands elsewhere.
+        serve._PROVIDER_DIAL_BAN.clear()
+        try:
+            serve._note_provider_credits_banned('nous')
+            self.assertTrue(serve._provider_credits_banned('nous'))
+            self.assertFalse(serve._provider_credits_banned('openrouter'),
+                             'an unbanned provider stays eligible')
+
+            # The test conftest trims PROVIDER_CATALOGS to openrouter; this
+            # test needs the dialing providers it asserts against.
+            catalogs = {'nous': object(), 'deeprelay': object()}
+            with mock.patch.object(serve, 'PROVIDER_CATALOGS', catalogs), \
+                 mock.patch.object(serve, '_provider_cap_exceeded',
+                                   return_value=False), \
+                 mock.patch.object(serve, '_provider_balance_exhausted',
+                                   return_value=False):
+                picked = serve._pick_provider({'nous': [1], 'deeprelay': [1]})
+            self.assertEqual(picked, 'deeprelay',
+                             'the banned provider must not win the pick')
+
+            # The cross-provider cheapest-dialer scan consults the same ban
+            # helper, so a banned provider's cheaper listing is skipped there
+            # too (same fail-open shape as its cap check).
+        finally:
+            serve._PROVIDER_DIAL_BAN.clear()
+
+    def test_credits_ban_expires(self):
+        serve._PROVIDER_DIAL_BAN.clear()
+        try:
+            serve._note_provider_credits_banned('nous', now=100.0)
+            self.assertTrue(serve._provider_credits_banned(
+                'nous', now=100.0 + serve.PROVIDER_DIAL_BAN_TTL_S - 1))
+            self.assertFalse(serve._provider_credits_banned(
+                'nous', now=100.0 + serve.PROVIDER_DIAL_BAN_TTL_S + 1),
+                'the ban expires so a topped-up provider returns on its own')
+        finally:
+            serve._PROVIDER_DIAL_BAN.clear()
