@@ -1338,6 +1338,10 @@ def _openrouter_chat_post(body, provider=None):
                 retry_body['messages'] = _degrade_fit_free_pool(
                     body.get('messages'), total_limit=total_limit,
                     msg_limit=msg_limit)
+                print(f'[413-retry] {body.get("model")} level {level}: '
+                      f'{sum(len(str(m.get("content") or "")) for m in (body.get("messages") or []))} '
+                      f'-> {sum(len(str(m.get("content") or "")) for m in retry_body["messages"])} chars',
+                      flush=True)
                 return _post_once_tracked(retry_body)
             # Availability-class failure of a SELECTED tier model queues a
             # re-pick (see _queue_tier_recheck_if_availability); transient
@@ -1598,6 +1602,12 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
                 result = recovered
     except urllib.error.HTTPError as e:
         record_model_result(model, success=False)
+        if e.code == 413:
+            try:
+                size = len(json.dumps({"model": model, "messages": messages}))
+            except Exception:
+                size = -1
+            print(f"[413-retry] {model} refused: HTTP 413, request ~{size} chars, depth {_fallback_depth}", flush=True)
         if e.code in (401, 403):
             if free_route and is_custom:
                 _note_api_key_failure(_provider_key_scope(provider), e.code)
@@ -1864,6 +1874,12 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
                 result = recovered
     except urllib.error.HTTPError as e:
         record_model_result(model, success=False)
+        if e.code == 413:
+            try:
+                size = len(json.dumps({"model": model, "messages": messages}))
+            except Exception:
+                size = -1
+            print(f"[413-retry] {model} refused: HTTP 413, request ~{size} chars, depth {_fallback_depth}", flush=True)
         if e.code in (401, 403):
             if free_route and is_custom:
                 _note_api_key_failure(_provider_key_scope(provider), e.code)
