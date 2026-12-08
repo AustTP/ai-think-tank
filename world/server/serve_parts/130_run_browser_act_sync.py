@@ -1331,17 +1331,29 @@ def _openrouter_chat_post(body, provider=None):
                 # head+tail keeps it. The level marker rides the body and is
                 # stripped in _post_once, so no provider sees the flag.
                 level = int(body.get('_compact_413') or 0) + 1
-                limits = [(20000, 6000), (8000, 2000), (4000, 1200)]
+                # Groq refuses ~15KB requests while accepting ~8KB (live
+                # 01:39 diagnostics: 14,870 chars -> 413, 8KB -> 200), so the
+                # ladder's levels must sit BELOW the payload that triggered
+                # the 413, not above it.
+                limits = [(10000, 3000), (5000, 1500), (2500, 800)]
                 total_limit, msg_limit = limits[level - 1]
-                retry_body = dict(body)
-                retry_body['_compact_413'] = level
-                retry_body['messages'] = _degrade_fit_free_pool(
+                retry_messages = _degrade_fit_free_pool(
                     body.get('messages'), total_limit=total_limit,
                     msg_limit=msg_limit)
+                old_size = sum(len(str(m.get('content') or ''))
+                               for m in (body.get('messages') or []))
+                new_size = sum(len(str(m.get('content') or ''))
+                               for m in (retry_messages or []))
+                if new_size >= old_size:
+                    print(f'[413-retry] {body.get("model")} level {level}: '
+                          f'compaction made no progress ({old_size} chars); '
+                          f'giving up', flush=True)
+                    raise
+                retry_body = dict(body)
+                retry_body['_compact_413'] = level
+                retry_body['messages'] = retry_messages
                 print(f'[413-retry] {body.get("model")} level {level}: '
-                      f'{sum(len(str(m.get("content") or "")) for m in (body.get("messages") or []))} '
-                      f'-> {sum(len(str(m.get("content") or "")) for m in retry_body["messages"])} chars',
-                      flush=True)
+                      f'{old_size} -> {new_size} chars', flush=True)
                 return _post_once_tracked(retry_body)
             # Availability-class failure of a SELECTED tier model queues a
             # re-pick (see _queue_tier_recheck_if_availability); transient
