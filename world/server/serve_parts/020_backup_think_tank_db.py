@@ -941,6 +941,37 @@ def _queue_tier_recheck_if_availability(model_slug, code, detail):
             print(f'[model-tiers] queued re-pick: {band} band model {model_slug} failed with an availability error', flush=True)
 
 
+def _queue_tier_recheck_for_provider(provider_name, model_slug, source='provider'):
+    """Queue a tier re-pick for every band that dials one provider (by slug
+    or by the tier row's provider column) after that provider's credits are
+    exhausted -- the operator directive (2026-12-07) extended beyond the
+    openrouter-only pause latch (live 2026-12-08: the low band's nous slug
+    402'd on credits and nothing re-picked; custom providers expose no
+    balance endpoint, so `_provider_balance_exhausted` fail-opens and the
+    pick layer kept sending work to a dead dial). Safe to call from any
+    call thread; queueing failures never break the call path."""
+    if not provider_name and not model_slug:
+        return
+    try:
+        with _db() as conn:
+            rows = conn.execute(
+                'SELECT band FROM model_tiers '
+                'WHERE slug = ? OR provider = ?',
+                (str(model_slug or ''), str(provider_name or ''))).fetchall()
+        bands = sorted({str(r[0]) for r in rows})
+    except Exception:
+        return  # never let queueing break an in-flight error path
+    now = time.time()
+    for band in bands:
+        if now - _TIER_RECHECK_DRAINED.get(band, 0.0) < TIER_RECHECK_COOLDOWN_S:
+            continue  # this band was already re-picked recently; let it settle
+        if band not in _TIER_RECHECK_QUEUE:
+            _TIER_RECHECK_QUEUE[band] = now
+            print(f'[model-tiers] {source}: credits exhaustion queued re-pick '
+                  f'for bands {bands} (provider {provider_name}, '
+                  f'slug {model_slug})', flush=True)
+
+
 async def _tier_failure_recheck_loop():
     """Drains _TIER_RECHECK_QUEUE every TIER_RECHECK_DRAIN_INTERVAL_S (1 min):
     if a selected model was reported unavailable by a real call, run the

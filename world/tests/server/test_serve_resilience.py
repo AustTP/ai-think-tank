@@ -999,3 +999,74 @@ class CreditsPauseTest(unittest.TestCase):
         self.assertEqual(route.call_args[0][0], 'low')
         self.assertEqual(seen.get('model'), '@freepool:low:gemini-free')
         serve._CREDITS_PAUSE.update(active=False)
+
+    def test_custom_provider_402_queues_tier_repick(self):
+        # Operator directive 2026-12-07 extended (live 2026-12-08): a custom
+        # endpoint's 402 also retriggers the tier selections of every band
+        # dialing that provider -- the pause latch is openrouter-only, so
+        # without this the pick layer never learns a custom provider is dry.
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()
+        try:
+            with mock.patch.object(serve, 'log_action'), \
+                 mock.patch.object(serve, '_db', self._fake_db([
+                     ('low', 'nous/paid-pick', 'nous'),
+                     ('mid', 'nous/other-pick', 'nous')])):
+                serve._queue_tier_recheck_for_provider(
+                    'nous', 'nous/paid-pick', source='test')
+            self.assertEqual(sorted(serve._TIER_RECHECK_QUEUE), ['low', 'mid'],
+                             'every band dialing the provider must re-pick')
+        finally:
+            serve._TIER_RECHECK_QUEUE.clear()
+            serve._TIER_RECHECK_DRAINED.clear()
+
+    def test_custom_provider_402_repick_respects_the_cooldown(self):
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()
+        serve._TIER_RECHECK_DRAINED['low'] = time.time()
+        try:
+            with mock.patch.object(serve, '_db', self._fake_db([
+                     ('low', 'nous/paid-pick', 'nous')])):
+                serve._queue_tier_recheck_for_provider(
+                    'nous', None, source='test')
+            self.assertNotIn('low', serve._TIER_RECHECK_QUEUE,
+                             'a band re-picked inside the cooldown waits')
+        finally:
+            serve._TIER_RECHECK_QUEUE.clear()
+            serve._TIER_RECHECK_DRAINED.clear()
+
+    def test_circuit_broken_pick_falls_through_to_the_free_pool(self):
+        # Live 2026-12-08: a circuit-broken paid slug raised BEFORE the
+        # free-pool fallback could run, so healthy groq endpoints sat idle
+        # while spike after spike auto-closed on 'could not run'. A
+        # circuit-broken pick must walk the band's free route exactly like
+        # a failed dial.
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()
+        broken = {'openai/paid-pick'}
+
+        real_broken = serve.is_model_circuit_broken
+        real_once = serve._call_openrouter_once_sync
+
+        def fake_once(slug, msgs, mt, **kw):
+            if slug == '@freepool:low:groq-x':
+                return {'choices': [{'message': {'content': 'ok'}}]}
+            return real_once(slug, msgs, mt, **kw)
+
+        with mock.patch.object(serve, 'is_model_circuit_broken',
+                               side_effect=lambda m: m in broken), \
+             mock.patch.object(serve, '_openrouter_budget_below_pivot_floor',
+                               return_value=False), \
+             mock.patch.object(serve, '_low_paid_blocked', return_value=None), \
+             mock.patch.object(serve, '_is_low_paid_leg', return_value=False), \
+             mock.patch.object(serve, 'log_action'), \
+             mock.patch.object(serve, '_free_pool_fallback_slugs',
+                               return_value=['@freepool:low:groq-x']) as slugs, \
+             mock.patch.object(serve, '_call_openrouter_once_sync',
+                               side_effect=fake_once) as once:
+            result = serve._call_openrouter_once_sync('openai/paid-pick', [], 10)
+        self.assertEqual(result['choices'][0]['message']['content'], 'ok')
+        self.assertEqual(once.call_args_list[-1][0][0], '@freepool:low:groq-x')
+        slugs.assert_called_once()
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()

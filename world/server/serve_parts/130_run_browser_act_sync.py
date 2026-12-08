@@ -1318,6 +1318,18 @@ def _openrouter_chat_post(body, provider=None):
             return _post_once_tracked(body)
         if e.code == 402 and not is_custom:
             _set_credits_pause(True, source='openrouter_402', failed_model=body.get('model'))
+        if e.code == 402 and is_custom:
+            # A custom endpoint's credits are dry (live 2026-12-08: the low
+            # band's nous slug 402'd and nothing re-picked -- the credits
+            # pause is openrouter-only, so custom providers' exhaustion was
+            # invisible to the pick layer and the band burned task after
+            # task on the same dead dial). The operator directive extends
+            # to every provider: queue the tier re-pick for the bands that
+            # dial this provider, so the refresh moves them to a live,
+            # verified alternative. The pause latch itself stays openrouter-
+            # scoped: custom providers have no balance endpoint to probe.
+            _queue_tier_recheck_for_provider(provider.get('provider'),
+                                             body.get('model'), source='custom_402')
         if e.code != 400 or 'reasoning is mandatory' not in detail:
             if e.code == 413 and isinstance(body.get('messages'), list) \
                     and int(body.get('_compact_413') or 0) < 3:
@@ -1588,6 +1600,31 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
                            f'{paid_block} policy switch -- free pool could '
                            f'not serve this call')
     if is_model_circuit_broken(model):
+        # A circuit-broken pick must not bypass the free pool (live 2026-12-08:
+        # the low band's nous slug opened its circuit on repeated 402s, and
+        # every later attempt raised HERE -- before the HTTPError handler's
+        # free-pool walk could run -- so groq sat healthy while spike after
+        # spike auto-closed on 'could not run'). A paid slug whose breaker is
+        # open falls through to the band's free route exactly like a failed
+        # dial would; the bare raise stays for freepool hops themselves.
+        if not free_route:
+            for slug in _free_pool_fallback_slugs(model, _fallback_depth, _tried):
+                if is_model_circuit_broken(slug):
+                    continue
+                try:
+                    result = _call_openrouter_once_sync(
+                        slug, messages, max_tokens,
+                        _fallback_depth=_fallback_depth + 1,
+                        _tried=(_tried or ()) + (model,))
+                except Exception:
+                    continue
+                print(f'[free-pool] {model} circuit-broken; served the call '
+                      f'with {slug}', flush=True)
+                log_action(None, 'free_pool_fallback',
+                           {'from': model, 'to': slug,
+                            'depth': _fallback_depth, 'reason': 'circuit_broken'},
+                           authorized=False)
+                return result
         raise RuntimeError(f'{model} is temporarily circuit-broken after repeated failures')
     # Keep reasoning for the tiers that benefit from it (coding, high, and mid --
     # the JEV gate now escalates mid for judgment calls, so it earns the same
