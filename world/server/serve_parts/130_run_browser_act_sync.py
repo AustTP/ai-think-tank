@@ -1320,18 +1320,24 @@ def _openrouter_chat_post(body, provider=None):
             _set_credits_pause(True, source='openrouter_402', failed_model=body.get('model'))
         if e.code != 400 or 'reasoning is mandatory' not in detail:
             if e.code == 413 and isinstance(body.get('messages'), list) \
-                    and not body.get('_compact_413'):
+                    and int(body.get('_compact_413') or 0) < 3:
                 # Some free-pool endpoints cap request bytes far below what a
                 # real task card carries (live 2026-12-07: a lane card's
                 # embedded render script 413'd before any model work ran).
-                # Shrink the conversation hard and retry ONCE -- the card's
-                # executable block lives at the tail, so head+tail keeps it.
-                # The marker rides the body and is stripped in _post_once,
-                # so the retry cannot loop and no provider sees the flag.
+                # Shrink the conversation and retry, escalating the shrink
+                # when the endpoint's cap is tighter than the first level --
+                # a bounded 3-level ladder (20k -> 8k -> 4k chars), not a
+                # loop. The card's executable block lives at the tail, so
+                # head+tail keeps it. The level marker rides the body and is
+                # stripped in _post_once, so no provider sees the flag.
+                level = int(body.get('_compact_413') or 0) + 1
+                limits = [(20000, 6000), (8000, 2000), (4000, 1200)]
+                total_limit, msg_limit = limits[level - 1]
                 retry_body = dict(body)
-                retry_body['_compact_413'] = True
+                retry_body['_compact_413'] = level
                 retry_body['messages'] = _degrade_fit_free_pool(
-                    body.get('messages'), total_limit=20000, msg_limit=6000)
+                    body.get('messages'), total_limit=total_limit,
+                    msg_limit=msg_limit)
                 return _post_once_tracked(retry_body)
             # Availability-class failure of a SELECTED tier model queues a
             # re-pick (see _queue_tier_recheck_if_availability); transient
