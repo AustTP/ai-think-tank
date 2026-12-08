@@ -503,6 +503,10 @@ _CREDITS_PAUSE = {'active': False, 'since': 0.0}
 # pause state now lives in the settings table and is seeded on first read.
 _CREDITS_STATE_SETTING = 'credits_pause_state'
 _CREDITS_STATE_SEEDED = False
+# The only dialing provider whose credits exhaustion is detected as a 402
+# credits latch today (OpenRouter); a credits pause there re-queues the tier
+# picks for every band dialing it (see _set_credits_pause).
+_CREDITS_PAUSE_PROVIDER = 'openrouter'
 
 
 def _seed_credits_pause_state():
@@ -547,9 +551,48 @@ def _reset_model_circuits():
             state['probing'] = False
 
 
-def _set_credits_pause(active, credits=None, source='probe'):
-    """Toggle the global credit pause and send one message per transition."""
+def _set_credits_pause(active, credits=None, source='probe', failed_model=None):
+    """Toggle the global credit pause and send one message per transition.
+
+    Operator directive (2026-12-07): when a provider's credits are exhausted,
+    the tier SELECTIONS must retrigger at the tiers where that provider is
+    being used -- a 402 no longer just sets the pause latch and degrades
+    calls; it queues the tier re-pick machinery (same _TIER_RECHECK_QUEUE the
+    availability recheck drains) for every band whose current pick dials that
+    provider or IS the failing slug. The 60s drain runs the shared refresh,
+    whose _pick_provider already skips balance-drained providers, so the
+    bands move to a live, verified alternative within a minute instead of
+    burning task after task on a dead account. The per-band 15-min recheck
+    cooldown bounds stampedes; queueing failures never break the call path."""
     active = bool(active)
+    if active and not credits_pause_active() or failed_model:
+        try:
+            provider = _CREDITS_PAUSE_PROVIDER
+            with _db() as conn:
+                if failed_model:
+                    rows = conn.execute(
+                        'SELECT band FROM model_tiers '
+                        'WHERE slug = ? OR provider = ?',
+                        (str(failed_model), provider)).fetchall()
+                else:
+                    rows = conn.execute(
+                        'SELECT band FROM model_tiers WHERE provider = ?',
+                        (provider,)).fetchall()
+                bands = sorted({str(r[0]) for r in rows})
+            now = time.time()
+            queued = []
+            for band in bands:
+                if now - _TIER_RECHECK_DRAINED.get(band, 0.0) < TIER_RECHECK_COOLDOWN_S:
+                    continue  # this band was already re-picked recently
+                if band not in _TIER_RECHECK_QUEUE:
+                    _TIER_RECHECK_QUEUE[band] = now
+                    queued.append(band)
+            if queued:
+                print(f'[model-tiers] credits pause queued re-pick for bands: '
+                      f'{queued} (provider {provider}, slug {failed_model})',
+                      flush=True)
+        except Exception:
+            pass  # never let queueing break the pause transition or the call
     if active == _CREDITS_PAUSE.get('active'):
         return None
     _CREDITS_PAUSE['active'] = active

@@ -482,7 +482,10 @@ class OpenRouterPostTest(unittest.TestCase):
     def test_payment_required_marks_pause(self):
         err, pause = self._run([_http_error(402, 'no credits')])
         self.assertEqual(err.code, 402)
-        pause.assert_called_once_with(True, source='openrouter_402')
+        # The failing slug rides along so the credits pause can queue the
+        # tier re-picks of every band dialing this provider (2026-12-07).
+        pause.assert_called_once_with(True, source='openrouter_402',
+                                      failed_model='m')
 
     def test_availability_marker_sets_flag(self):
         err, _ = self._run([_http_error(500, 'model not found')])

@@ -1313,7 +1313,7 @@ def _openrouter_chat_post(body, provider=None):
             # like any other error, feeding the normal fallbacks.
             return _post_once_tracked(body)
         if e.code == 402 and not is_custom:
-            _set_credits_pause(True, source='openrouter_402')
+            _set_credits_pause(True, source='openrouter_402', failed_model=body.get('model'))
         if e.code != 400 or 'reasoning is mandatory' not in detail:
             # Availability-class failure of a SELECTED tier model queues a
             # re-pick (see _queue_tier_recheck_if_availability); transient
@@ -1340,7 +1340,7 @@ def _openrouter_chat_post(body, provider=None):
                     and e2.code in (403, 404)):
                 _freepool_note_rejected(provider)
             if e2.code == 402 and not is_custom:
-                _set_credits_pause(True, source='openrouter_402')
+                _set_credits_pause(True, source='openrouter_402', failed_model=body.get('model'))
             if not is_custom:
                 _queue_tier_recheck_if_availability(body.get('model'), e2.code, detail2)
             if any(marker in detail2 for marker in _AVAILABILITY_ERROR_MARKERS):

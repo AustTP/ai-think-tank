@@ -893,6 +893,88 @@ class CreditsPauseTest(unittest.TestCase):
             self.assertFalse(serve.credits_pause_active())
             self.assertEqual(send.call_count, 2)
 
+    @staticmethod
+    def _fake_db(bands):
+        # Stand-in for serve._db: an in-memory model_tiers table, so the
+        # re-pick queueing is tested without touching the isolated DB.
+        import sqlite3
+        conn = sqlite3.connect(':memory:')
+        conn.execute('CREATE TABLE model_tiers (band TEXT, slug TEXT, '
+                     'name TEXT, price_per_m REAL, provider TEXT, '
+                     'chosen_at REAL)')
+        for band, slug, provider in bands:
+            conn.execute('INSERT INTO model_tiers VALUES (?, ?, ?, ?, ?, 0)',
+                         (band, slug, band, 1.0, provider))
+        conn.commit()
+        import contextlib
+
+        @contextlib.contextmanager
+        def fake():
+            yield conn
+        return fake
+
+    def test_credits_pause_queues_tier_repick_for_openrouter_bands(self):
+        # Operator directive 2026-12-07: a credits-exhausted provider must
+        # retrigger the tier SELECTIONS of every band using it -- a 402
+        # queues those bands into the same recheck drain the availability
+        # loop owns, and the refresh moves them to a verified live provider.
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()
+        try:
+            with mock.patch.object(serve, 'send_player_telegram_sync'), \
+                 mock.patch.object(serve, 'log_action'), \
+                 mock.patch.object(serve, '_db', self._fake_db([
+                     ('mid', 'openai/paid-pick', 'openrouter'),
+                     ('low', 'vendor/other-leg', 'straitly')])):
+                serve._set_credits_pause(
+                    True, {'remaining': 0.0}, source='test',
+                    failed_model='openai/paid-pick')
+            self.assertIn('mid', serve._TIER_RECHECK_QUEUE,
+                          'the failing slug band must re-pick')
+            self.assertNotIn('low', serve._TIER_RECHECK_QUEUE,
+                             'a healthy-provider band must not re-pick')
+        finally:
+            serve._CREDITS_PAUSE.update(active=False, since=0.0)
+            serve._TIER_RECHECK_QUEUE.clear()
+            serve._TIER_RECHECK_DRAINED.clear()
+
+    def test_credits_pause_queues_every_openrouter_band_without_slug(self):
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()
+        try:
+            with mock.patch.object(serve, 'send_player_telegram_sync'), \
+                 mock.patch.object(serve, 'log_action'), \
+                 mock.patch.object(serve, '_db', self._fake_db([
+                     ('mid', 'openai/paid-pick', 'openrouter'),
+                     ('high', 'openai/dear-pick', 'openrouter'),
+                     ('low', 'vendor/other-leg', 'straitly')])):
+                serve._set_credits_pause(
+                    True, {'remaining': 0.0}, source='test')
+            self.assertEqual(sorted(serve._TIER_RECHECK_QUEUE), ['high', 'mid'])
+        finally:
+            serve._CREDITS_PAUSE.update(active=False, since=0.0)
+            serve._TIER_RECHECK_QUEUE.clear()
+            serve._TIER_RECHECK_DRAINED.clear()
+
+    def test_credits_pause_repick_respects_the_recheck_cooldown(self):
+        serve._TIER_RECHECK_QUEUE.clear()
+        serve._TIER_RECHECK_DRAINED.clear()
+        serve._TIER_RECHECK_DRAINED['mid'] = __import__('time').time()
+        try:
+            with mock.patch.object(serve, 'send_player_telegram_sync'), \
+                 mock.patch.object(serve, 'log_action'), \
+                 mock.patch.object(serve, '_db', self._fake_db([
+                     ('mid', 'openai/paid-pick', 'openrouter')])):
+                serve._set_credits_pause(
+                    True, {'remaining': 0.0}, source='test',
+                    failed_model='openai/paid-pick')
+            self.assertNotIn('mid', serve._TIER_RECHECK_QUEUE,
+                             'a band re-picked inside the cooldown waits')
+        finally:
+            serve._CREDITS_PAUSE.update(active=False, since=0.0)
+            serve._TIER_RECHECK_QUEUE.clear()
+            serve._TIER_RECHECK_DRAINED.clear()
+
     def test_model_call_is_refused_while_paused(self):
         # No healthy free endpoint in this test env -> the call refuses.
         serve._CREDITS_PAUSE.update(active=True)
