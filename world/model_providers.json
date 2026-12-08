@@ -1,214 +1,238 @@
 {
-  "comment": "Operator overrides for model tiers. \"default\" applies to every band without its own entry. Each entry may set base_url (OpenAI-compatible chat-completions URL), model (actual slug sent to the endpoint), api_key_env (env var holding the key), price_per_m (USD per million tokens), and send_reasoning (true only for endpoints that accept the OpenRouter reasoning field). Leave base_url empty to keep OpenRouter as the transport. A positive price_per_m also keeps the global spend cap; a zero price is treated as local/free. free_pool is NOT a pin: it is a free-first augmentation layer for the listed bands -- the tier pick underneath stays live, and when every free endpoint is quota-exhausted or failing, the paid pick serves. Each endpoint: name (unique, [a-z0-9._-]), service (key-health group), base_url + model + api_key_env for custom OpenAI-compatible endpoints, openrouter_free=true for a zero-price catalog model picked automatically, extra (body fields merged into every POST, e.g. Gemini's reasoning_effort), rpm/rpd/tpm limits (0 = unlimited), pool_key (endpoints sharing one provider rate pool, e.g. all Groq models share the org-wide RPM bucket, share one pool_key so their RPM windows are counted together; defaults to name). A gemini endpoint may set model to \"auto\": the concrete model is never pinned -- the key's live models list is gathered hourly and the per-band score floor picks the strongest free model (weakest for sublow) with a benchmark score on file. A gemini endpoint's rpd is an endpoint-level daily cap shared by all its models; set it to 0 to ride Google's true per-model-per-key free allowance -- the rotation then only skips a model once Google itself answers with a daily-limit 429, so one key can serve each model's full daily budget. model_rpd (a gemini endpoint may set it) is a per-model cap map: keys match model names by substring with longest-key-wins (so 'flash-lite' is not shadowed by 'flash'); a matching key's value caps that model's daily calls locally, while models matching no key stay uncapped (riding rpd).",
-  "default": null,
-  "tiers": {
-    "bounty": {
-      "comment": "Bug-bounty band: DeepSeek V4.1 Flash 1017 via OpenRouter. Empty base_url keeps the OpenRouter transport; price_per_m is the operator's blended estimate ($0.006/M prompt, $0.50/M completion, cache-read $0.005/M -- re-tune as OpenRouter reprices). send_reasoning stays false: the tier pin rides the default OpenRouter body.",
-      "model": "deepseek/deepseek-v4.1-flash-1017",
-      "api_key_env": "OPENROUTER_API_KEY",
-      "price_per_m": 0.25,
-      "send_reasoning": false
-    }
-  },
-  "free_pool": {
-    "enabled": true,
-    "bands": [
-      "low",
-      "sublow",
-      "mid",
-      "coding",
-      "high",
-      "bounty"
-    ],
-    "mode": "free-first",
-    "endpoints": [
-      {
-        "name": "gemini-free",
-        "service": "gemini",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "model": "auto",
-        "api_key_env": "GEMINI_API_KEY",
-        "price_per_m": 0,
-        "rpm": 10,
-        "rpd": 0,
-        "model_rpd": {
-          "flash-lite": 1000,
-          "flash": 250
-        },
-        "tpm": 250000
-      },
-      {
-        "name": "gemini-free-key3",
-        "service": "gemini",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "model": "auto",
-        "api_key_env": "GEMINI_API_KEY_3",
-        "price_per_m": 0,
-        "rpm": 10,
-        "rpd": 0,
-        "model_rpd": {
-          "flash-lite": 1000,
-          "flash": 250
-        },
-        "tpm": 250000,
-        "allowed_kinds": [
-          "ask"
-        ]
-      },
-      {
-        "name": "groq-qwen3.8-27b",
-        "service": "groq",
-        "base_url": "https://api.groq.com/openai/v1/chat/completions",
-        "model": "qwen/qwen3.8-27b",
-        "api_key_env": "GROQ_API_KEY",
-        "price_per_m": 0,
-        "pool_key": "groq",
-        "rpm": 30,
-        "rpd": 1000,
-        "tpm": 6000
-      },
-      {
-        "name": "openrouter-free",
-        "service": "openrouter",
-        "openrouter_free": true,
-        "price_per_m": 0,
-        "rpm": 20,
-        "rpd": 1000,
-        "tpm": 0
-      },
-      {
-        "name": "groq-gpt-oss-120b",
-        "service": "groq",
-        "base_url": "https://api.groq.com/openai/v1/chat/completions",
-        "model": "openai/gpt-oss-120b",
-        "api_key_env": "GROQ_API_KEY",
-        "price_per_m": 0,
-        "pool_key": "groq",
-        "rpm": 30,
-        "rpd": 1000,
-        "tpm": 12000
-      },
-      {
-        "name": "numes-deepseek-v4.1-flash",
-        "service": "numes",
-        "base_url": "https://api.numes.ai/api/v1/chat/completions",
-        "model": "deepseek/deepseek-v4.1-flash",
-        "bands": [
-          "bounty"
-        ],
-        "api_key_env": "NUMES_API_KEY",
-        "price_per_m": 0,
-        "pool_key": "numes",
-        "rpm": 10,
-        "rpd": 300,
-        "tpm": 0,
-        "comment": "Numes marketplace free tier (verified 2026-11-13: usage.cost 0). No published rate limits -- 429+Retry-After server-side (limits are per key/account/creator, never per model), so these client caps are deliberately conservative. provider.data_collection=deny pins Numes' no-collection routing so request bodies are contractually excluded from provider training/logging; outbound masking (130) is the second layer. OPERATOR DIRECTIVE 2026-11-14: the capable Numes models are scoped OUT of low/sublow and reserved for the coding and bounty bands -- deepseek-v4.1-flash's 1M context takes bounty, z-ai/glm-5.3 takes coding -- via the per-endpoint 'bands' key (endpoints without the key keep serving every pool band).",
-        "extra": {
-          "provider": {
-            "data_collection": "deny"
-          }
-        }
-      },
-      {
-        "name": "numes-glm-5.3",
-        "service": "numes",
-        "base_url": "https://api.numes.ai/api/v1/chat/completions",
-        "model": "z-ai/glm-5.3",
-        "bands": [
-          "coding"
-        ],
-        "api_key_env": "NUMES_API_KEY",
-        "price_per_m": 0,
-        "pool_key": "numes",
-        "rpm": 10,
-        "rpd": 300,
-        "tpm": 0,
-        "comment": "Coding band's free fallback leg since 2026-12-03 (operator paid-first directive): full-strength GLM at $0, served via the declared route only when the coding paid pick is unavailable (refresh outage). Was the coding band's primary leg 2026-11-14 to 2026-12-03.",
-        "extra": {
-          "provider": {
-            "data_collection": "deny"
-          }
-        }
-      },
-      {
-        "name": "numes-glm-5.3-flash-uncensored",
-        "service": "numes",
-        "base_url": "https://api.numes.ai/api/v1/chat/completions",
-        "model": "dealignai/glm-5.3-flash-uncensored-fp8",
-        "bands": [
-          "coding"
-        ],
-        "api_key_env": "NUMES_API_KEY",
-        "price_per_m": 0,
-        "pool_key": "numes",
-        "rpm": 10,
-        "rpd": 300,
-        "tpm": 0,
-        "comment": "Aligned free variation of the coding band's paid pick (z-ai/glm-5.3-flash): _freepool_aligned_route matches the normalized family (uncensored/fp8 are noise tokens). Coding flipped PAID-FIRST 2026-12-03 (operator; free-first cost 1,884 fallbacks + 552 circuit breaks over 7 days for 579 free calls), so this relay serves only via the declared bands=['coding'] route when the paid pick is unavailable; the aligned family match no longer outranks the paid leg. fp8 quantization costs a little fidelity vs the paid bf16 pick; operator accepted that trade explicitly (2026-11-14).",
-        "extra": {
-          "provider": {
-            "data_collection": "deny"
-          }
-        }
-      },
-      {
-        "name": "nous-longcat-2.5",
-        "service": "nous",
-        "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
-        "model": "meituan/longcat-2.5:free",
-        "api_key_env": "NOUS_API_KEY",
-        "price_per_m": 0,
-        "pool_key": "nous",
-        "rpm": 10,
-        "rpd": 0,
-        "tpm": 0,
-        "comment": "Nous Portal free lane (operator key 2026-11-24, pong-verified). Portal publishes no rate limits or evals for the free tier; conservative rpm cap, rpd 0 (untracked). Step 3.7 Flash and Solar Mini 4 rejected as nonstandard ('missing tags' 400).",
-        "extra": {
-          "provider": {
-            "data_collection": "deny"
-          }
-        }
-      },
-      {
-        "name": "nous-hy4-flash",
-        "service": "nous",
-        "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
-        "model": "tencent/hy4-flash:free",
-        "api_key_env": "NOUS_API_KEY",
-        "price_per_m": 0,
-        "pool_key": "nous",
-        "rpm": 10,
-        "rpd": 0,
-        "tpm": 0,
-        "comment": "Nous Portal free lane #2. Parent Tencent Hy4 scored 35 on the AA Intelligence Index (#2 open weights); the flash variant is unbenchmarked but same family.",
-        "extra": {
-          "provider": {
-            "data_collection": "deny"
-          }
-        }
-      },
-      {
-        "name": "gemini-free-key4",
-        "service": "gemini",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "model": "auto",
-        "api_key_env": "GEMINI_API_KEY_4",
-        "price_per_m": 0,
-        "rpm": 10,
-        "rpd": 0,
-        "model_rpd": {
-          "flash-lite": 1000,
-          "flash": 250
-        },
-        "tpm": 250000
-      }
-    ],
-    "or_free_min_score": 20,
-    "budget_bands": [
-      "mid",
-      "coding",
-      "high"
-    ],
-    "comment": " budget_bands (2026-11-10): bands listed here engage the pool ONLY when credits are paused/exhausted or the spend cap is hit -- they stay on the paid pick otherwise. mid is a budget band: paid mid when credits exist, free mid when they do not. budget_bands semantics (2026-11-10): a listed band must ALSO be in bands for the pool to reach it at all; budget_bands then suppresses it whenever credits are healthy (paid pick serves) and releases it only on credits pause/exhaustion or spend cap."
+ "comment": "Operator overrides for model tiers. \"default\" applies to every band without its own entry. Each entry may set base_url (OpenAI-compatible chat-completions URL), model (actual slug sent to the endpoint), api_key_env (env var holding the key), price_per_m (USD per million tokens), and send_reasoning (true only for endpoints that accept the OpenRouter reasoning field). Leave base_url empty to keep OpenRouter as the transport. A positive price_per_m also keeps the global spend cap; a zero price is treated as local/free. free_pool is NOT a pin: it is a free-first augmentation layer for the listed bands -- the tier pick underneath stays live, and when every free endpoint is quota-exhausted or failing, the paid pick serves. Each endpoint: name (unique, [a-z0-9._-]), service (key-health group), base_url + model + api_key_env for custom OpenAI-compatible endpoints, openrouter_free=true for a zero-price catalog model picked automatically, extra (body fields merged into every POST, e.g. Gemini's reasoning_effort), rpm/rpd/tpm limits (0 = unlimited), pool_key (endpoints sharing one provider rate pool, e.g. all Groq models share the org-wide RPM bucket, share one pool_key so their RPM windows are counted together; defaults to name). A gemini endpoint may set model to \"auto\": the concrete model is never pinned -- the key's live models list is gathered hourly and the per-band score floor picks the strongest free model (weakest for sublow) with a benchmark score on file. A gemini endpoint's rpd is an endpoint-level daily cap shared by all its models; set it to 0 to ride Google's true per-model-per-key free allowance -- the rotation then only skips a model once Google itself answers with a daily-limit 429, so one key can serve each model's full daily budget. model_rpd (a gemini endpoint may set it) is a per-model cap map: keys match model names by substring with longest-key-wins (so 'flash-lite' is not shadowed by 'flash'); a matching key's value caps that model's daily calls locally, while models matching no key stay uncapped (riding rpd).",
+ "default": null,
+ "tiers": {
+  "bounty": {
+   "comment": "Bug-bounty band: DeepSeek V4.1 Flash 1017 via OpenRouter. Empty base_url keeps the OpenRouter transport; price_per_m is the operator's blended estimate ($0.006/M prompt, $0.50/M completion, cache-read $0.005/M -- re-tune as OpenRouter reprices). send_reasoning stays false: the tier pin rides the default OpenRouter body.",
+   "model": "deepseek/deepseek-v4.1-flash-1017",
+   "api_key_env": "OPENROUTER_API_KEY",
+   "price_per_m": 0.25,
+   "send_reasoning": false
   }
+ },
+ "free_pool": {
+  "enabled": true,
+  "bands": [
+   "low",
+   "sublow",
+   "mid",
+   "coding",
+   "high",
+   "bounty"
+  ],
+  "mode": "free-first",
+  "endpoints": [
+   {
+    "name": "gemini-free",
+    "service": "gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "model": "auto",
+    "api_key_env": "GEMINI_API_KEY",
+    "price_per_m": 0,
+    "rpm": 10,
+    "rpd": 0,
+    "model_rpd": {
+     "flash-lite": 1000,
+     "flash": 250
+    },
+    "tpm": 250000
+   },
+   {
+    "name": "gemini-free-key3",
+    "service": "gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "model": "auto",
+    "api_key_env": "GEMINI_API_KEY_3",
+    "price_per_m": 0,
+    "rpm": 10,
+    "rpd": 0,
+    "model_rpd": {
+     "flash-lite": 1000,
+     "flash": 250
+    },
+    "tpm": 250000,
+    "allowed_kinds": [
+     "ask"
+    ]
+   },
+   {
+    "name": "groq-qwen3.8-27b",
+    "service": "groq",
+    "base_url": "https://api.groq.com/openai/v1/chat/completions",
+    "model": "qwen/qwen3.8-27b",
+    "api_key_env": "GROQ_API_KEY",
+    "price_per_m": 0,
+    "pool_key": "groq",
+    "rpm": 30,
+    "rpd": 1000,
+    "tpm": 6000
+   },
+   {
+    "name": "openrouter-free",
+    "service": "openrouter",
+    "openrouter_free": true,
+    "price_per_m": 0,
+    "rpm": 20,
+    "rpd": 1000,
+    "tpm": 0
+   },
+   {
+    "name": "groq2-qwen3.8-27b",
+    "service": "groq",
+    "base_url": "https://api.groq.com/openai/v1/chat/completions",
+    "model": "qwen/qwen3.8-27b",
+    "api_key_env": "GROQ_API_KEY_2",
+    "price_per_m": 0,
+    "pool_key": "groq",
+    "rpm": 30,
+    "rpd": 1000,
+    "tpm": 6000
+   },
+   {
+    "name": "groq2-gpt-oss-120b",
+    "service": "groq",
+    "base_url": "https://api.groq.com/openai/v1/chat/completions",
+    "model": "openai/gpt-oss-120b",
+    "api_key_env": "GROQ_API_KEY_2",
+    "price_per_m": 0,
+    "pool_key": "groq",
+    "rpm": 30,
+    "rpd": 1000,
+    "tpm": 12000
+   },
+   {
+    "name": "groq-gpt-oss-120b",
+    "service": "groq",
+    "base_url": "https://api.groq.com/openai/v1/chat/completions",
+    "model": "openai/gpt-oss-120b",
+    "api_key_env": "GROQ_API_KEY",
+    "price_per_m": 0,
+    "pool_key": "groq",
+    "rpm": 30,
+    "rpd": 1000,
+    "tpm": 12000
+   },
+   {
+    "name": "numes-deepseek-v4.1-flash",
+    "service": "numes",
+    "base_url": "https://api.numes.ai/api/v1/chat/completions",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "bands": [
+     "bounty"
+    ],
+    "api_key_env": "NUMES_API_KEY",
+    "price_per_m": 0,
+    "pool_key": "numes",
+    "rpm": 10,
+    "rpd": 300,
+    "tpm": 0,
+    "comment": "Numes marketplace free tier (verified 2026-11-13: usage.cost 0). No published rate limits -- 429+Retry-After server-side (limits are per key/account/creator, never per model), so these client caps are deliberately conservative. provider.data_collection=deny pins Numes' no-collection routing so request bodies are contractually excluded from provider training/logging; outbound masking (130) is the second layer. OPERATOR DIRECTIVE 2026-11-14: the capable Numes models are scoped OUT of low/sublow and reserved for the coding and bounty bands -- deepseek-v4.1-flash's 1M context takes bounty, z-ai/glm-5.3 takes coding -- via the per-endpoint 'bands' key (endpoints without the key keep serving every pool band).",
+    "extra": {
+     "provider": {
+      "data_collection": "deny"
+     }
+    }
+   },
+   {
+    "name": "numes-glm-5.3",
+    "service": "numes",
+    "base_url": "https://api.numes.ai/api/v1/chat/completions",
+    "model": "z-ai/glm-5.3",
+    "bands": [
+     "coding"
+    ],
+    "api_key_env": "NUMES_API_KEY",
+    "price_per_m": 0,
+    "pool_key": "numes",
+    "rpm": 10,
+    "rpd": 300,
+    "tpm": 0,
+    "comment": "Coding band's free fallback leg since 2026-12-03 (operator paid-first directive): full-strength GLM at $0, served via the declared route only when the coding paid pick is unavailable (refresh outage). Was the coding band's primary leg 2026-11-14 to 2026-12-03.",
+    "extra": {
+     "provider": {
+      "data_collection": "deny"
+     }
+    }
+   },
+   {
+    "name": "numes-glm-5.3-flash-uncensored",
+    "service": "numes",
+    "base_url": "https://api.numes.ai/api/v1/chat/completions",
+    "model": "dealignai/glm-5.3-flash-uncensored-fp8",
+    "bands": [
+     "coding"
+    ],
+    "api_key_env": "NUMES_API_KEY",
+    "price_per_m": 0,
+    "pool_key": "numes",
+    "rpm": 10,
+    "rpd": 300,
+    "tpm": 0,
+    "comment": "Aligned free variation of the coding band's paid pick (z-ai/glm-5.3-flash): _freepool_aligned_route matches the normalized family (uncensored/fp8 are noise tokens). Coding flipped PAID-FIRST 2026-12-03 (operator; free-first cost 1,884 fallbacks + 552 circuit breaks over 7 days for 579 free calls), so this relay serves only via the declared bands=['coding'] route when the paid pick is unavailable; the aligned family match no longer outranks the paid leg. fp8 quantization costs a little fidelity vs the paid bf16 pick; operator accepted that trade explicitly (2026-11-14).",
+    "extra": {
+     "provider": {
+      "data_collection": "deny"
+     }
+    }
+   },
+   {
+    "name": "nous-longcat-2.5",
+    "service": "nous",
+    "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
+    "model": "meituan/longcat-2.5:free",
+    "api_key_env": "NOUS_API_KEY",
+    "price_per_m": 0,
+    "pool_key": "nous",
+    "rpm": 10,
+    "rpd": 0,
+    "tpm": 0,
+    "comment": "Nous Portal free lane (operator key 2026-11-24, pong-verified). Portal publishes no rate limits or evals for the free tier; conservative rpm cap, rpd 0 (untracked). Step 3.7 Flash and Solar Mini 4 rejected as nonstandard ('missing tags' 400).",
+    "extra": {
+     "provider": {
+      "data_collection": "deny"
+     }
+    }
+   },
+   {
+    "name": "nous-hy4-flash",
+    "service": "nous",
+    "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
+    "model": "tencent/hy4-flash:free",
+    "api_key_env": "NOUS_API_KEY",
+    "price_per_m": 0,
+    "pool_key": "nous",
+    "rpm": 10,
+    "rpd": 0,
+    "tpm": 0,
+    "comment": "Nous Portal free lane #2. Parent Tencent Hy4 scored 35 on the AA Intelligence Index (#2 open weights); the flash variant is unbenchmarked but same family.",
+    "extra": {
+     "provider": {
+      "data_collection": "deny"
+     }
+    }
+   },
+   {
+    "name": "gemini-free-key4",
+    "service": "gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "model": "auto",
+    "api_key_env": "GEMINI_API_KEY_4",
+    "price_per_m": 0,
+    "rpm": 10,
+    "rpd": 0,
+    "model_rpd": {
+     "flash-lite": 1000,
+     "flash": 250
+    },
+    "tpm": 250000
+   }
+  ],
+  "or_free_min_score": 20,
+  "budget_bands": [
+   "mid",
+   "coding",
+   "high"
+  ],
+  "comment": " budget_bands (2026-11-10): bands listed here engage the pool ONLY when credits are paused/exhausted or the spend cap is hit -- they stay on the paid pick otherwise. mid is a budget band: paid mid when credits exist, free mid when they do not. budget_bands semantics (2026-11-10): a listed band must ALSO be in bands for the pool to reach it at all; budget_bands then suppresses it whenever credits are healthy (paid pick serves) and releases it only on credits pause/exhaustion or spend cap."
+ }
 }
