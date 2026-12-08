@@ -1546,6 +1546,7 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
         provider = _provider_dialing_spec(model, provider_name)
     is_custom = bool(provider and provider.get('is_custom'))
     free_route = bool(provider and provider.get('free'))
+    _pre_pivot_model = None
     # Budget-aware provider pivot (operator, 2026-11-14): a paid pick whose
     # OpenRouter account is at/below the pivot floor dials Straitly instead.
     # Runs BEFORE the free-pool degrade: band-quality work continues on the
@@ -1563,6 +1564,15 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
                             'provider': 'straitly'}, authorized=True)
             except Exception:
                 pass  # the pivot itself must not fail the call
+            # The free-pool safety net matches the ORIGINAL band's pick
+            # (`_free_pool_fallback_slugs` serves only freepool slugs and the
+            # low band's paid pick). Once the pivot rewrites `model`, the
+            # pivoted slug is neither, so a Straitly failure had NO fallback
+            # at all (live 2026-12-08: OpenRouter crossed the $5 pivot floor,
+            # every decide pivoted to a key-disabled Straitly model, and the
+            # plan phase latent-failed with zero free-pool hops). Keep the
+            # original pick for the except handlers.
+            _pre_pivot_model = model
             model = pivot['model']
             provider = pivot
             is_custom = True
@@ -1611,7 +1621,8 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
         # open falls through to the band's free route exactly like a failed
         # dial would; the bare raise stays for freepool hops themselves.
         if not free_route:
-            for slug in _free_pool_fallback_slugs(model, _fallback_depth, _tried):
+            for slug in _free_pool_fallback_slugs(_pre_pivot_model or model,
+                                                  _fallback_depth, _tried):
                 if is_model_circuit_broken(slug):
                     continue
                 try:
@@ -1676,7 +1687,8 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
                 _note_api_key_failure(_provider_key_scope(provider), e.code)
             elif not is_custom and not free_route:
                 _note_api_key_failure('openrouter', e.code)
-        for slug in _free_pool_fallback_slugs(model, _fallback_depth, _tried):
+        for slug in _free_pool_fallback_slugs(_pre_pivot_model or model,
+                                              _fallback_depth, _tried):
             if is_model_circuit_broken(slug):
                 continue
             try:
@@ -1704,7 +1716,8 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
         raise
     except Exception:
         record_model_result(model, success=False)
-        for slug in _free_pool_fallback_slugs(model, _fallback_depth, _tried):
+        for slug in _free_pool_fallback_slugs(_pre_pivot_model or model,
+                                              _fallback_depth, _tried):
             if is_model_circuit_broken(slug):
                 continue
             try:

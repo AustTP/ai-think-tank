@@ -1,6 +1,8 @@
 """Split part of test_cov_gap_serve.py (hermetic serve.py coverage tests)."""
 import asyncio
 import collections
+import io
+import urllib.error
 import datetime
 import shutil
 import tempfile
@@ -1112,3 +1114,38 @@ class CreditsPauseTest(unittest.TestCase):
                 'the ban expires so a topped-up provider returns on its own')
         finally:
             serve._PROVIDER_DIAL_BAN.clear()
+
+    def test_pivot_failure_keeps_the_free_pool_safety_net(self):
+        # Live 2026-12-08: OpenRouter crossed the $5 pivot floor, every
+        # decide pivoted to a Straitly model the API key could not serve
+        # (403 'turned off for this API key'), and the free-pool walk found
+        # NOTHING -- the pivoted slug is neither a freepool slug nor the low
+        # band's paid pick, so `_free_pool_fallback_slugs` returned empty and
+        # the plan phase latent-failed with zero hops. The pivot must keep
+        # the ORIGINAL pick for the fallback walk.
+        real_once = serve._call_openrouter_once_sync
+
+        def fake_once(slug, msgs, mt, **kw):
+            if slug == '@freepool:low:groq-x':
+                return {'choices': [{'message': {'content': 'ok'}}]}
+            return real_once(slug, msgs, mt, **kw)
+
+        pivot = {'model': 'straitly/broken-model',
+                 'provider': 'straitly', 'is_custom': True, 'free': False}
+        with mock.patch.object(serve, '_openrouter_budget_below_pivot_floor',
+                               return_value=True), \
+             mock.patch.object(serve, '_straitly_pivot_provider',
+                               return_value=pivot) as pivot_call, \
+             mock.patch.object(serve, '_openrouter_chat_post',
+                               side_effect=urllib.error.HTTPError(
+                                   'x', 403, 'forbidden', {}, io.BytesIO(b''))), \
+             mock.patch.object(serve, '_free_pool_fallback_slugs',
+                               return_value=['@freepool:low:groq-x']) as slugs, \
+             mock.patch.object(serve, '_call_openrouter_once_sync',
+                               side_effect=fake_once):
+            result = serve._call_openrouter_once_sync('test/paid-model', [], 10)
+        self.assertEqual(result['choices'][0]['message']['content'], 'ok')
+        self.assertEqual(slugs.call_args[0][0], 'test/paid-model',
+                         'the fallback walk must match the ORIGINAL pick, '
+                         'not the pivoted slug')
+        pivot_call.assert_called_once_with('test/paid-model')
