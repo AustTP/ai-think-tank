@@ -1236,6 +1236,10 @@ def _openrouter_chat_post(body, provider=None):
         # Python-urllib signature with a Cloudflare 403 (error 1010) before
         # auth is even considered -- confirmed live against api.groq.com.
         payload = _mask_model_secrets(payload)
+        # Internal retry marker never leaves the process: a strict provider
+        # would 400 on the unknown field (413 compact-retry flag, see the
+        # except handler in this request's caller).
+        payload = {k: v for k, v in payload.items() if k != '_compact_413'}
         headers = {'Content-Type': 'application/json', 'User-Agent': 'AIThinkTankAgent/1.0'}
         if api_key:
             headers['Authorization'] = f'Bearer {api_key}'
@@ -1315,6 +1319,20 @@ def _openrouter_chat_post(body, provider=None):
         if e.code == 402 and not is_custom:
             _set_credits_pause(True, source='openrouter_402', failed_model=body.get('model'))
         if e.code != 400 or 'reasoning is mandatory' not in detail:
+            if e.code == 413 and isinstance(body.get('messages'), list) \
+                    and not body.get('_compact_413'):
+                # Some free-pool endpoints cap request bytes far below what a
+                # real task card carries (live 2026-12-07: a lane card's
+                # embedded render script 413'd before any model work ran).
+                # Shrink the conversation hard and retry ONCE -- the card's
+                # executable block lives at the tail, so head+tail keeps it.
+                # The marker rides the body and is stripped in _post_once,
+                # so the retry cannot loop and no provider sees the flag.
+                retry_body = dict(body)
+                retry_body['_compact_413'] = True
+                retry_body['messages'] = _degrade_fit_free_pool(
+                    body.get('messages'), total_limit=20000, msg_limit=6000)
+                return _post_once_tracked(retry_body)
             # Availability-class failure of a SELECTED tier model queues a
             # re-pick (see _queue_tier_recheck_if_availability); transient
             # errors are ignored there and owned by retry/circuit-breaker.
@@ -1414,14 +1432,16 @@ def _free_pool_fallback_slugs(model, _fallback_depth, _tried=None):
     return out
 
 
-def _degrade_fit_free_pool(messages):
+def _degrade_fit_free_pool(messages, total_limit=80000, msg_limit=12000):
     """Shrink a conversation so a free-pool endpoint's request-size limit can
     take it. The paid tiers accepted bodies the free proxies reject with
     HTTP 413 (live 2026-11-05: a spike's research context degraded to the
     pool and died instantly). Keep the system message and the LAST few turns
     (where the actual question lives), and head+tail-truncate any single
-    message larger than _FREE_MSG_MAX_CHARS."""
-    _FREE_MSG_MAX_CHARS = 12000
+    message larger than msg_limit. 2026-12-07: parameterized so the in-call
+    413 retry can shrink HARDER (total_limit 20000 / msg_limit 6000) --
+    some free endpoints cap far below the paid tiers."""
+    _FREE_MSG_MAX_CHARS = msg_limit
     try:
         msgs = [m for m in (messages or []) if isinstance(m, dict)]
     except Exception:
@@ -1429,7 +1449,7 @@ def _degrade_fit_free_pool(messages):
     if not msgs:
         return messages
     body_chars = sum(len(str(m.get('content') or '')) for m in msgs)
-    if body_chars <= 80000:
+    if body_chars <= total_limit:
         return messages
 
     def _trim(m):
@@ -1445,8 +1465,11 @@ def _degrade_fit_free_pool(messages):
     keep_head = msgs[:1] if str(msgs[0].get('role')) == 'system' else []
     rest = msgs[len(keep_head):]
     kept = rest[-4:]
+    # The head is trimmed too: a 413-hard shrink must bound EVERY message --
+    # a bloated system block alone can blow a small endpoint's cap.
+    kept_head = [_trim(m) for m in keep_head]
     kept = [_trim(m) for m in kept]
-    return keep_head + kept
+    return kept_head + kept
 
 
 def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,

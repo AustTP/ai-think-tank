@@ -2,6 +2,7 @@
 
 import os
 import sys
+import json
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import os
 import shutil
@@ -486,6 +487,44 @@ class OpenRouterPostTest(unittest.TestCase):
         # tier re-picks of every band dialing this provider (2026-12-07).
         pause.assert_called_once_with(True, source='openrouter_402',
                                       failed_model='m')
+
+    def test_payload_too_large_shrinks_and_retries_once(self):
+        # Live 2026-12-07: a lane card's embedded render script 413'd on a
+        # small-cap free endpoint before any model work ran; the auto-close
+        # burned two lane takes. A 413 now shrinks the conversation hard and
+        # retries once; the retry marker never leaves the process.
+        sizes = {}
+
+        def post_effect(req, *args, **kwargs):
+            # The transport sees the STRIPPED payload (_post_once removes the
+            # marker), so size is the only retry signal -- as in production.
+            if len(req.data) > 30000:
+                raise _http_error(413, 'payload too large')
+            sizes[len(req.data)] = sizes.get(len(req.data), 0) + 1
+            return json.dumps({'choices': []})
+
+        with mock.patch.object(serve, '_urlopen_with_resilience',
+                               side_effect=post_effect), \
+             mock.patch.object(serve.constitution, 'with_rules',
+                               side_effect=lambda body: body), \
+             mock.patch.object(serve.training_capture, 'record'), \
+             mock.patch.object(serve, '_record_model_latency'), \
+             mock.patch.object(serve, '_queue_tier_recheck_if_availability'), \
+             mock.patch.object(serve, '_set_credits_pause'):
+            big = 'y' * 40000
+            result = serve._openrouter_chat_post({
+                'model': 'm', 'max_tokens': 100,
+                'messages': [
+                    {'role': 'system', 'content': 'sys ' + big},
+                    {'role': 'user', 'content': 'do the render ' + big},
+                    {'role': 'user', 'content': 'final: run it now'},
+                ]})
+        self.assertEqual(result, {'choices': []})
+        # Only the compacted retry ever succeeds, so exactly one POST is
+        # recorded, and it is small.
+        self.assertEqual(list(sizes.values()), [1])
+        small = min(sizes)
+        self.assertLess(small, 30000, 'the retried body must be small')
 
     def test_availability_marker_sets_flag(self):
         err, _ = self._run([_http_error(500, 'model not found')])
