@@ -110,6 +110,21 @@ class StandingTaskSweep(SimIsolation):
         self.assertEqual(sim.WORK_PRIORITY['normal'],
                          state['workQueue'][0]['priority'])
 
+    def test_declared_budget_rides_onto_the_card(self):
+        # 2026-12-08: the default stamped budgetUsd starved long line items
+        # whose plan phase dialed a paid reasoning tier once (s5-n33 spent
+        # $0.46 in 3 calls and the budget gate refused the render before it
+        # ran). An operator-declared budgetUsd rides the queue round trip
+        # like priority does and wins at assign_task.
+        state = self._state([self._declaration(budgetUsd=1.5)])
+        self._sweep(state, datetime.datetime(2025, 6, 16, 9, 0))
+        self.assertEqual(1.5, state['workQueue'][0]['budgetUsd'])
+
+    def test_undeclared_budget_leaves_none(self):
+        state = self._state([self._declaration()])
+        self._sweep(state, datetime.datetime(2025, 6, 16, 9, 0))
+        self.assertIsNone(state['workQueue'][0]['budgetUsd'])
+
     def test_the_second_tick_continues_silently(self):
         state = self._state([self._declaration()])
         when = datetime.datetime(2025, 6, 16, 9, 0)

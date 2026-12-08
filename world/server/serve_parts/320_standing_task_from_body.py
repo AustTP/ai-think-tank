@@ -200,6 +200,18 @@ async def standing_tasks_create(request: Request):
         # throttle: agents still mint cards at normal priority and wait.
         from village.sim_helpers import normalize_priority  # noqa: E402
         declaration['priority'] = normalize_priority(priority_body)
+    budget_body = body.get('budgetUsd')
+    if budget_body not in (None, ''):
+        # Operator-declared per-card spend ceiling (2026-12-08): rides the
+        # queue round trip exactly like priority. The default stamped budget
+        # starved long line items whose plan phase dialed a paid reasoning
+        # tier once (live 2026-12-08: s5-n33 spent $0.46 in 3 calls and the
+        # budget gate refused the render before it ran). Positive float
+        # wins at assign_task; 0.0 disables the ceiling.
+        try:
+            declaration['budgetUsd'] = max(0.0, float(budget_body))
+        except (TypeError, ValueError):
+            pass
     fields, error = cron_scripts.declaration_fields(body)
     if error:
         return JSONResponse({'error': error}, status_code=400)

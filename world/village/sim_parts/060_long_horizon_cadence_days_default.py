@@ -406,6 +406,14 @@ def _standing_task_sweep(state, now, now_ms):
                 # a contracted band's 30-minute value hold without the sim
                 # dropping any exemption for agent-generated backlog.
                 'priority': declaration.get('priority'),
+                # Operator-declared per-card budget (2026-12-08): rides the
+                # queue round trip like priority. The default stamped
+                # budgetUsd starves long line items whose plan phase dials a
+                # paid reasoning tier once (live 2026-12-08: s5-n33 spent
+                # $0.46 in 3 calls on one astra-pro best_of-2 plan and the
+                # budget gate refused the render); an explicit per-card
+                # budgetUsd always wins at assign_task.
+                'budgetUsd': declaration.get('budgetUsd'),
             }])
             _log_governance(state, (state.get('sim') or {}).get('owner')
                             or 'server', 'standing_task_tick', {
