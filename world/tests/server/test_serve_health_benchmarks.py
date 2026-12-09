@@ -593,9 +593,11 @@ class CatalogBenchmarkIngest(unittest.TestCase):
         self.assertEqual(serve.BAND_BENCHMARK['sublow'], ('intelligence_index', 'MMLU-Pro'))
         self.assertEqual(serve.BAND_BENCHMARK['mid'], ('intelligence_index', 'MMLU-Pro'))
         self.assertEqual(serve.BAND_BENCHMARK['high'], ('agentic_index', 'intelligence_index'))
-        # coding leads with the KingBench 4 video-description ranking
-        # (0-100 scaled, nightly ingest); coding_index is the AA fallback.
-        self.assertEqual(serve.BAND_BENCHMARK['coding'], ('kingbench4', 'coding_index', 'intelligence_index'))
+        # 2026-12-09 (operator): coding leads with AA coding_index so the
+        # free-pool DeepSeek models (unscored there) can never hold the
+        # coding tier; kingbench4 is the nightly-ingest fallback and
+        # intelligence_index the last resort.
+        self.assertEqual(serve.BAND_BENCHMARK['coding'], ('coding_index', 'kingbench4', 'intelligence_index'))
         self.assertEqual(serve.BAND_BENCHMARK['vision'], ('MMMU',))
 
     def test_ingest_scores_then_sync_carries_into_catalog_row(self):

@@ -180,7 +180,12 @@ class RefreshModelTiers(unittest.TestCase):
         # scale, so fixtures use it.
         serve.set_model_benchmark_score('low/m1', 'intelligence_index', 70.0, 'u')
         serve.set_model_benchmark_score('mid/m1', 'intelligence_index', 75.0, 'u')
-        serve.set_model_benchmark_score('mid/c1', 'coding_index', 0.65, 'u')
+        # coding_index is a 0-100 scale in the real catalog and the coding
+        # band carries a BAND_MIN_SCORE floor (2026-12-09, operator): the
+        # fixture must hold the floor on the primary or the coding band
+        # falls through the chain to intelligence_index and its best-value
+        # pick steals low/m1 (the tier-distinct rule then starves 'low').
+        serve.set_model_benchmark_score('mid/c1', 'coding_index', 65.0, 'u')
         serve.set_model_benchmark_score('high/h1', 'agentic_index', 0.55, 'u')
         serve.set_model_benchmark_score('mid/v1', 'MMMU', 0.6, 'u')
         # The *_TIER_MAX_PRICE_USD caps load from the operator's real .env at
