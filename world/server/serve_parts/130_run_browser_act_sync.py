@@ -1350,7 +1350,6 @@ def _openrouter_chat_post(body, provider=None):
                 base_level = int(body.get('_compact_413') or 0)
                 old_size = sum(len(str(m.get('content') or ''))
                                for m in (body.get('messages') or []))
-                result_413 = None
                 for offset, (total_limit, msg_limit) in enumerate(limits):
                     level = base_level + offset + 1
                     if level > 3:
@@ -1378,7 +1377,6 @@ def _openrouter_chat_post(body, provider=None):
                     except urllib.error.HTTPError as e2:
                         if e2.code != 413:
                             raise
-                        result_413 = e2
                         continue
                 raise
             # Availability-class failure of a SELECTED tier model queues a
