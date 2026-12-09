@@ -203,6 +203,19 @@ def _run_review_content(snapshot, agent_id, task, base_ctx=None):
             prose = (prose + '\n\n' + doc).strip()
         context = ('DELIVERABLE TEXT:\n' + (prose or '(no deliverable text attached)')
                    + '\n\nOTHER CONTEXT:\n' + context)
+    else:
+        # A CODE parent's verifiable evidence lives in its Library delivery
+        # record: the capped unified diff of what actually published. The
+        # changed file itself may be too big for any context budget (a
+        # 103KB serve_parts fragment, live task-39380), so without this the
+        # reviewer correctly reported "omitted from the supplied context"
+        # on every pass of a change that was real and green.
+        doc = _read_library_document(review_parent.get('libraryPath'))
+        if doc:
+            context = ('AUTHOR\'S DELIVERY REPORT (Library record of the '
+                       'published change; includes the capped unified diff '
+                       'the executor validated):\n\n' + doc + '\n\n'
+                       'OTHER CONTEXT:\n' + context)
     # Real review work (quality pipeline + up to 2 probe-round model calls + a
     # screenshot pass + the Jev verdict) can genuinely take longer than the
     # generic 120s content ceiling _dispatch_content_work installs -- widen it
@@ -308,6 +321,17 @@ def _run_review_content(snapshot, agent_id, task, base_ctx=None):
                 f'Be a genuine, skeptical reviewer, not a rubber stamp. Current code:\n{context}\n\nTask: {backlog_item}\n\n'
                 'List real, specific problems you actually see (bugs, broken logic, missing pieces), or say plainly if it genuinely '
                 'looks solid. Be honest either way.')
+        # Operator standing rule (2026-12-09): a repo's CI pipeline must be
+        # green before that repo's work receives an approval. A reviewer
+        # therefore refuses approval while the context shows repo CI red --
+        # except for a card whose whole purpose is turning that CI green,
+        # where the author's own delivery record (diff + green local
+        # pipeline + shipped test) is the approvable evidence and the
+        # approval is exactly what unblocks the PR that runs repo CI.
+        lead += ('\n\nStanding rule (operator): approvals require a green pipeline. If the task or context shows the repo\'s '
+                 'CI still red, do NOT approve -- send_back and name the red check as the blocker. The only exception: a card '
+                 'whose explicit purpose is fixing that red CI, where the author\'s delivery record shows the exact fix, a green '
+                 'author-side pipeline, and a shipped regression test; approving that card is what opens the PR that runs repo CI.')
     # Cheap-critic scaffold (2026-11-26): the code-lane critic runs on the LOW
     # tier, and a cheap model approves most reliably when it is told exactly
     # which narrow, checkable questions to answer rather than "be skeptical".

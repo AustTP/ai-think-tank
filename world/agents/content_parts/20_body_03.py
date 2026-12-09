@@ -213,9 +213,26 @@ def _quality_pipeline_steps(scope_files=None, style_lenient=False):
         _test_files = [f for f in _py_scope
                        if f.split('/')[-1].startswith('test_')]
         if _test_files:
+            # Tests under world/tests/ chain that directory's conftest into
+            # `import serve`, which exec's every serve_parts fragment and
+            # imports fastapi -- unavailable in the network-disabled sandbox
+            # container (live 2026-12-09, task-39395: the F841 fix shipped a
+            # world/tests regression test and the pytest-cov step died
+            # loading the conftest before running it). --noconftest drops
+            # conftest loading for the scoped run; the author's test files
+            # are self-contained by the python delivery contract.
+            _pytest_flags = ' --noconftest' if any(
+                f.startswith('world/tests/') for f in _test_files) else ''
             _pytest_step = {'name': 'pytest-cov',
-                            'command': (f'python -m pytest {" ".join(_test_files)} '
-                                        f'{_cov_flags} --cov-fail-under=90 -q')}
+                            'command': (f'python -m pytest{_pytest_flags} {" ".join(_test_files)} '
+                                        f'{_cov_flags} --cov-fail-under=90 -q ; '
+                                        # A pytest run drops .coverage into the
+                                        # stage root; the publish then carried it
+                                        # into the change set and reviewers
+                                        # bounced a generated binary as a code
+                                        # artifact (live 2026-12-09, task-39399).
+                                        # Sweep it, preserving pytest's exit.
+                                        'rc=$?; rm -f .coverage .coverage.*; exit $rc')}
         else:
             _pytest_step = {'name': 'pytest-cov',
                             'command': "echo 'no test_*.py written -- skipping pytest-cov'"}
@@ -229,13 +246,26 @@ def _quality_pipeline_steps(scope_files=None, style_lenient=False):
         # the author's own implementation still fail the step.
         _mypy_files = [f for f in _py_scope
                        if not f.split('/')[-1].startswith('test_')]
+        # A stitched fragment (any *_parts/*.py: sim_parts, serve_parts, ...)
+        # is NOT a valid standalone mypy target: it has no import section and
+        # runs inside the stitched parent's namespace (serve.py's imports),
+        # which is why the repo's own flake8 per-file-ignores drop F821 for
+        # exactly these paths. mypy on a fragment-only scope fails instantly
+        # with name-defined false positives (live 2026-12-09: the F841 CI fix
+        # on world/server/serve_parts/130_run_browser_act_sync.py died at
+        # mypy "Name os is not defined" before bandit could even run) -- the
+        # real gate (world/tests/run_all.sh + CI) never runs mypy at all.
+        _mypy_files = [f for f in _mypy_files
+                       if not any(seg.endswith('_parts')
+                                  for seg in f.split('/'))]
         if _mypy_files:
             _mypy_step = {'name': 'mypy',
                           'command': ('python -m mypy --follow-imports=silent '
                                       '--ignore-missing-imports ' + ' '.join(_mypy_files))}
         else:
             _mypy_step = {'name': 'mypy',
-                          'command': "echo 'only test files written -- skipping mypy'"}
+                          'command': "echo 'no standalone mypy targets "
+                                     "(test/fragment files only) -- skipping mypy'"}
         # bandit mirrors mypy's exclusion: test files legitimately `assert`
         # (B101 assert_used is Medium-severity, live on task-5846's gate), and
         # security scanning is for the delivered implementation.
@@ -554,6 +584,36 @@ def _deliverable_problem(before, candidate):
     return 'the candidate change is empty: no file was added or modified'
 
 
+def _change_diff(base_dir, work_dir, paths, cap=6000):
+    """Capped unified diff (difflib) of the published changes against the
+    stage's pristine original. The Library record and the reviewer verify
+    the EXACT edit from this, without reading a 100KB+ fragment whole
+    (live 2026-12-09: the F841 fix's changed serve_parts fragment was too
+    big for any context budget, so reviewers bounced "omitted from the
+    supplied context" on every pass even though the change was published)."""
+    import difflib
+    parts = []
+    used = 0
+    for rel in paths[:12]:
+        try:
+            with open(os.path.join(base_dir, rel), encoding='utf-8',
+                      errors='replace') as f:
+                old_lines = f.readlines()
+            with open(os.path.join(work_dir, rel), encoding='utf-8',
+                      errors='replace') as f:
+                new_lines = f.readlines()
+        except OSError:
+            continue
+        block = '\n'.join(difflib.unified_diff(
+            old_lines, new_lines, fromfile='a/' + rel, tofile='b/' + rel,
+            lineterm=''))[:3000]
+        parts.append(block)
+        used += len(block)
+        if used >= cap:
+            break
+    return '\n'.join(parts)[:cap]
+
+
 def _save_code_library_report(agent_id, task, result, key=None):
     """A validated code publish leaves a real Library record of what changed.
 
@@ -574,6 +634,10 @@ def _save_code_library_report(agent_id, task, result, key=None):
             f"Source digest: {result.get('sourceDigest') or 'n/a'}\n"
             f"Result: {(result.get('note') or '').strip()}\n"
         )
+        diff_text = str(result.get('changeDiff') or '').strip()
+        if diff_text:
+            body += ('\n\n## Unified diff of published changes (capped)\n\n'
+                     '```diff\n' + diff_text + '\n```\n')
         import sim as _sim_module
         with _sim_module.content_heartbeat_keepalive(task.get('id')):
             resp = _serve._http_json('POST', _serve.SELF_BASE_URL, '/api/library/file',
@@ -686,24 +750,27 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
                     result['note'] = ('No deliverable was published: ' + problem
                                       + '. Existing workspace preserved.')
                 else:
+                    # The diff must be computed BEFORE stage.publish(): publish
+                    # consumes the staged tree, and diffing against the gone
+                    # directory silently produced an empty changeDiff (live
+                    # 2026-12-09, task-39385: the delivery record shipped
+                    # without the diff and reviewers bounced "no diff" again).
+                    changed = sorted(
+                        p for p in set(before_manifest) | set(after_manifest)
+                        if before_manifest.get(p) != after_manifest.get(p)) \
+                        if after_manifest is not None else []
+                    _pre_diff = _change_diff(
+                        str(stage.original), str(stage.directory), changed)
                     result['previousWorkspace'] = stage.publish()
                     result['codePublished'] = True
                     _commit_story_workspace(workspace, task.get('id'))
                     result['sourceDigest'] = work_reuse.tree_digest(str(stage.original))
                     result['note'] = str(result.get('note') or '') + ' | validated staged changes published'
-                    if after_manifest is not None:
-                        # The reviewer must be able to see what this turn changed
-                        # without re-walking the workspace: the DEV-31 probe
-                        # (2026-10-28) published its artifact but the completion
-                        # carried no file list, so the reviewer could not verify
-                        # the deliverable and sent the story back.
-                        changed = sorted(
-                            p for p in set(before_manifest) | set(after_manifest)
-                            if before_manifest.get(p) != after_manifest.get(p))
-                        if changed:
-                            result['changedPaths'] = changed[:60]
-                            more = '' if len(changed) <= 8 else f' (+{len(changed) - 8} more)'
-                            result['note'] += ' | changed: ' + ', '.join(changed[:8]) + more
+                    if changed:
+                        result['changedPaths'] = changed[:60]
+                        result['changeDiff'] = _pre_diff
+                        more = '' if len(changed) <= 8 else f' (+{len(changed) - 8} more)'
+                        result['note'] += ' | changed: ' + ', '.join(changed[:8]) + more
                     _save_code_library_report(agent_id, task, result)
             else:
                 stage.checkpoint()
@@ -728,6 +795,27 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
                 result['resumedFromWorkspace'] = stage.resumed_from
         sim._store_content_result(task.get('id'), result)
         return bool(result.get('ok'))
+
+
+_CODING_DEBUG_PATH = '/tmp/opencode/coding-run-debug.log'
+
+
+def _coding_debug(tag, task, tier, **fields):
+    try:
+        import json as _dbg_json
+        import threading as _dbg_threading
+        lock = getattr(_coding_debug, '_lock', None)
+        if lock is None:
+            lock = _dbg_threading.Lock()
+            _coding_debug._lock = lock
+        entry = {'at': time.strftime('%H:%M:%S'), 'tag': tag,
+                 'task': (task or {}).get('id'), 'tier': tier}
+        entry.update(fields)
+        with lock:
+            with open(_CODING_DEBUG_PATH, 'a') as f:
+                f.write(_dbg_json.dumps(entry, default=str)[:2200] + '\n')
+    except Exception:
+        pass
 
 
 def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_override=None, result_sink=None):
@@ -872,6 +960,8 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                                                'ok': False, 'tier': tier_slug, 'infra': True})
             return False
         reply = r['reply']
+        _coding_debug('reply', task, tier_slug, attempt=attempts,
+                      chars=len(reply), head=reply[:700])
 
         import agents.coding_library as coding_library
         library_req = coding_library.parse(reply)
@@ -931,16 +1021,19 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                 # green gate blesses unverified code (live: task-5858).
                 structured_paths = [e['path'] for e in (_sed_data.get('edits') or [])
                                     if isinstance(e, dict) and isinstance(e.get('path'), str)]
+                _coding_debug('structured-ok', task, tier_slug, paths=structured_paths[:8])
             except Exception:
                 command = reply.strip().replace('```bash', '').replace('```sh', '').replace('```', '').strip()
         else:
             command += reply
         if not command:
+            _coding_debug('empty-command', task, tier_slug, head=(reply or '')[:400])
             store_result(task.get('id'),
                                               {'note': 'the model returned an empty command', 'ok': False, 'tier': tier_slug})
             return False
 
         if not _looks_like_shell(command):
+            _coding_debug('not-shell', task, tier_slug, rounds=repair_rounds, head=command[:700])
             if repair_rounds < MAX_CODE_REPAIR_ROUNDS:
                 repair_rounds += 1
                 attempts = 0
@@ -973,6 +1066,7 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
         # written -- the model never saw its own stderr).
 
         _hb()
+        _coding_debug('execute', task, tier_slug, chars=len(command), head=command[:700])
         exec_data = _serve._http_json('POST', base, '/api/execute',
                                {'agentId': agent_id, 'command': command,
                                 'purpose': f'Coding task: {backlog_item}', 'sandboxId': sandbox_id}, key)

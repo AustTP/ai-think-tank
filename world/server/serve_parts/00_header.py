@@ -1046,6 +1046,12 @@ def _db():
     else:
         conn = sqlite3.connect(DB_PATH)
     conn.execute('PRAGMA journal_mode=WAL')
+    # Default sqlite busy timeout is 5s; under the CI coverage run the suite
+    # is slow enough that short cross-test write contention spilled past it
+    # (live 2026-12-09 PR #7 coverage gate: 'database is locked' in
+    # init_db() during village setUp, cascading 'no such table' after).
+    # 15s absorbs the contention instead of failing the whole step.
+    conn.execute('PRAGMA busy_timeout=15000')
     try:
         yield conn
         conn.commit()

@@ -414,6 +414,20 @@ def _standing_task_sweep(state, now, now_ms):
                 # budget gate refused the render); an explicit per-card
                 # budgetUsd always wins at assign_task.
                 'budgetUsd': declaration.get('budgetUsd'),
+                # Operator-declared per-card run window (2026-12-08): rides
+                # the queue round trip like budgetUsd. TASK_CONTENT_TIMEOUT_S
+                # defaults every content run to 120s, which abandons code
+                # runs mid-work before the executor can emit its edit (the
+                # F841 CI-fix crews all died claim->silence in 30-90s); an
+                # explicit budgetMs raises the window up to the 600s cap.
+                'budgetMs': declaration.get('budgetMs'),
+                # Operator-declared project label (2026-12-08): rides the
+                # queue round trip like budgetUsd. A taskType-code card in
+                # pressoffice without one fell to _run_workroom_content's
+                # bare-ambient health-check stub (the F841 CI-fix crews all
+                # "completed" without a single coding model call); with one
+                # it takes the project path into _run_coding_content.
+                'projectLabel': declaration.get('projectLabel'),
             }])
             _log_governance(state, (state.get('sim') or {}).get('owner')
                             or 'server', 'standing_task_tick', {

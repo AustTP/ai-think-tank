@@ -867,10 +867,24 @@ def _get_sandbox_context(base, key, agent_id, sandbox_id, priority_files=None):
             and '..' not in p.split('/') and len(p) <= 200]
     if prio:
         listed = ' '.join('"%s"' % p for p in prio)
+        # An oversized priority file was SKIPPED whole (never truncate
+        # mid-file), so a changed file bigger than the context budget
+        # (real case: a 103KB serve_parts fragment, live task-39377) never
+        # reached the reviewer at all -- "the target file was omitted from
+        # the supplied context" on every pass. Read head+tail excerpts
+        # instead: the reviewer still sees the file identity, its size,
+        # and both ends (where recent edits on a long file typically
+        # live), under the same /api/execute output cap. Mid-file content
+        # stays readable through a targeted follow-up read.
         prio_cmd = ('for f in %s; do [ -f "$f" ] || continue; '
                     'sz=$(wc -c < "$f"); '
-                    'if [ $((total + sz)) -gt $budget ]; then echo "--- $f --- (skipped, over context budget)"; continue; fi; '
-                    'echo "--- $f ---"; cat "$f"; total=$((total + sz)); done; ' % listed)
+                    'if [ $((total + sz)) -le $budget ]; then '
+                    'echo "--- $f ---"; cat "$f"; total=$((total + sz)); '
+                    'elif [ "$sz" -gt 24000 ]; then '
+                    'echo "--- $f --- (oversize: $sz bytes; head+tail excerpts, middle omitted)"; '
+                    'head -c 6000 "$f"; echo; echo "[... $((sz - 12000)) bytes omitted ...]"; echo; tail -c 6000 "$f"; '
+                    'total=$((total + 12000)); '
+                    'else echo "--- $f --- (skipped, over context budget)"; fi; done; ' % listed)
     command = ("budget=15000; total=0; " + prio_cmd +
                "for f in *.html *.js *.css *.py *.md; do [ -f \"$f\" ] || continue; "
                "sz=$(wc -c < \"$f\"); if [ $((total + sz)) -gt $budget ]; then echo \"--- $f --- (skipped, over context budget)\"; continue; fi; "

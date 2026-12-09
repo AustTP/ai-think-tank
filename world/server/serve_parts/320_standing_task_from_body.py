@@ -212,6 +212,27 @@ async def standing_tasks_create(request: Request):
             declaration['budgetUsd'] = max(0.0, float(budget_body))
         except (TypeError, ValueError):
             pass
+    budget_ms_body = body.get('budgetMs')
+    if budget_ms_body not in (None, ''):
+        # Operator-declared per-card run window (2026-12-08): rides the queue
+        # round trip exactly like budgetUsd. TASK_CONTENT_TIMEOUT_S defaults
+        # every content run to 120s, which abandons code runs mid-work before
+        # the executor can emit its edit (the F841 CI-fix crews all died
+        # claim->silence in 30-90s); an explicit budgetMs raises the window up
+        # to the 600s cap enforced by the dispatch (030__dispatch: min(max(
+        # 120, budgetMs/1000), 600)).
+        try:
+            declaration['budgetMs'] = max(0, int(float(budget_ms_body)))
+        except (TypeError, ValueError):
+            pass
+    project_label_body = (body.get('projectLabel') or '').strip() \
+        if isinstance(body.get('projectLabel'), str) else ''
+    if project_label_body:
+        # Operator-declared project label (2026-12-08): routes the queued
+        # pressoffice code card through _run_workroom_content's project
+        # path into the coding executor, instead of the bare-ambient
+        # health-check stub every previous F841 CI-fix crew died on.
+        declaration['projectLabel'] = project_label_body[:80]
     fields, error = cron_scripts.declaration_fields(body)
     if error:
         return JSONResponse({'error': error}, status_code=400)
