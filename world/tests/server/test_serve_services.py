@@ -657,7 +657,10 @@ class EnsureStoryWorktreeTest(unittest.TestCase):
             calls.append(args)
             if args[:3] == ['rev-parse', '--verify', 'HEAD']:
                 return mock.Mock(returncode=head)
-            if args[:3] == ['rev-parse', '--verify', 'story/x']:
+            # 2026-12-09: the existence probe is now `show-ref --verify
+            # --quiet` (retry-hardened against lock contention); the mock
+            # answers both the probe and its retry identically.
+            if args[:4] == ['show-ref', '--verify', '--quiet', 'refs/heads/story/x']:
                 return mock.Mock(returncode=branch)
             if args[:2] == ['worktree', 'add']:
                 if add_codes:

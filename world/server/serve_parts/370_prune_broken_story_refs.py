@@ -192,7 +192,8 @@ def ensure_story_worktree(sandbox_id, base_sandbox_id=None):
         # 2026-12-09 Tier-2: if the -b path lost the branch-exists race
         # ("fatal: a branch named ... already exists"), the branch is real;
         # re-check and attach to it once instead of failing the task.
-        if 'already exists' in (result.stderr or '') and _branch_exists():
+        stderr_text = str(getattr(result, 'stderr', '') or '')
+        if 'already exists' in stderr_text and _branch_exists():
             result = _run_git_sync(base_dir, ['worktree', 'add', worktree_dir, branch])
     if result.returncode != 0:
         raise ValueError(f'failed to create story worktree {sandbox_id}: {(result.stderr or result.stdout or "").strip()}')
