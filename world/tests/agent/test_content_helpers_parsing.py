@@ -428,3 +428,36 @@ class JsFileIntegrity(unittest.TestCase):
                 '--- app.js ---\ndocument.querySelector(".ok")\n'
                 '--- notes.md ---\n# just notes\n')
         self.assertEqual(self._dangling(blob), [])
+
+
+class UnifiedContextPriorityFiles(unittest.TestCase):
+    """The sandbox-context builder's priority-file command (2026-12-09)."""
+
+    def _captured_command(self, priority_files):
+        captured = {}
+
+        def fake_http(method, base, path, body=None, key=None, timeout=None, **kw):
+            if path == '/api/execute':
+                captured['command'] = (body or {}).get('command')
+                return {'output': 'x'}
+            return {'output': ''}
+
+        with mock.patch.object(content._serve, '_http_json',
+                               side_effect=fake_http):
+            content._gather_unified_context(
+                {}, 'http://b', 'k', 'ada', 'sb', 'topic',
+                priority_files=priority_files)
+        return captured.get('command') or ''
+
+    def test_oversize_priority_file_gets_head_and_tail_excerpts(self):
+        command = self._captured_command(['world/big.py'])
+        # The oversize branch must exist in the built command: a changed file
+        # bigger than the context budget is read head+tail instead of being
+        # skipped whole (the 103KB serve_parts fragment reviewers never saw).
+        self.assertIn('oversize', command)
+        self.assertIn('head -c 6000', command)
+        self.assertIn('tail -c 6000', command)
+
+    def test_no_priority_files_keeps_the_plain_listing(self):
+        command = self._captured_command([])
+        self.assertNotIn('oversize', command)

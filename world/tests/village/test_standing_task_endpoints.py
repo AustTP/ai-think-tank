@@ -85,6 +85,20 @@ class StandingTaskCreate(unittest.TestCase):
         self.assertEqual(sim.WORK_PRIORITY['high'],
                          response.json()['task']['priority'])
 
+    def test_declared_project_label_is_recorded_and_capped(self):
+        # 2026-12-09: a declared projectLabel is the routing key that sends a
+        # pressoffice workroom card into the real coding executor instead of
+        # the bare-ambient health-check stub (the F841 CI-fix cards all died
+        # in the stub until it was plumbed). It must survive the queue round
+        # trip and stay bounded.
+        response = self._create(
+            {'taskId': 't8', 'name': 'T', 'projectLabel': 'x' * 300})
+        self.assertEqual(response.status_code, 200)
+        declaration = response.json()['task']
+        self.assertEqual('x' * 80, declaration['projectLabel'])
+        self.assertIn(declaration,
+                      serve.get_state_from_db()['standingTasks'])
+
     def test_create_requires_a_task_id_and_name(self):
         for body in ({}, {'taskId': 't1'}, {'name': 'T'}):
             response = self._create(body)

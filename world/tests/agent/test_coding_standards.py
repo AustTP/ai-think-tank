@@ -354,6 +354,21 @@ class RunQualityPipeline(unittest.TestCase):
         self.assertNotIn('--cov=app.py', pytest_cmd2)
         self.assertTrue(pytest_cmd2.startswith('python -m pytest tests/test_app.py '))
 
+    def test_scoped_pytest_skips_the_world_tests_conftest(self):
+        # 2026-12-09: world/tests/ chains its conftest into `import serve`,
+        # which exec's every serve_parts fragment and imports fastapi --
+        # unavailable in the network-disabled sandbox container (the F841
+        # fix's shipped test died loading the conftest before running).
+        # A scoped pytest step whose test files live under world/tests/
+        # drops conftest loading; scoped tests elsewhere keep their own.
+        steps = content._quality_pipeline_steps(
+            ['app.py', 'world/tests/test_guard.py'])
+        pytest_cmd = next(s['command'] for s in steps if s['name'] == 'pytest-cov')
+        self.assertIn('--noconftest', pytest_cmd)
+        steps2 = content._quality_pipeline_steps(['app.py', 'tests/test_app.py'])
+        pytest_cmd2 = next(s['command'] for s in steps2 if s['name'] == 'pytest-cov')
+        self.assertNotIn('--noconftest', pytest_cmd2)
+
     def test_unscoped_pipeline_runs_on_whole_sandbox(self):
         steps = content._quality_pipeline_steps(None)
         flake8_cmd = next(s['command'] for s in steps if s['name'] == 'flake8')
