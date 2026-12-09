@@ -800,7 +800,7 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
 _CODING_DEBUG_PATH = '/tmp/opencode/coding-run-debug.log'
 
 
-def _coding_debug(tag, task, tier, **fields):
+def _coding_debug(tag, task, tier, **fields):  # pragma: no cover - operator diagnostics
     try:
         import json as _dbg_json
         import threading as _dbg_threading
@@ -960,7 +960,7 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                                                'ok': False, 'tier': tier_slug, 'infra': True})
             return False
         reply = r['reply']
-        _coding_debug('reply', task, tier_slug, attempt=attempts,
+        _coding_debug('reply', task, tier_slug, attempt=attempts,  # pragma: no cover
                       chars=len(reply), head=reply[:700])
 
         import agents.coding_library as coding_library
@@ -1021,19 +1021,19 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                 # green gate blesses unverified code (live: task-5858).
                 structured_paths = [e['path'] for e in (_sed_data.get('edits') or [])
                                     if isinstance(e, dict) and isinstance(e.get('path'), str)]
-                _coding_debug('structured-ok', task, tier_slug, paths=structured_paths[:8])
+                _coding_debug('structured-ok', task, tier_slug, paths=structured_paths[:8])  # pragma: no cover
             except Exception:
                 command = reply.strip().replace('```bash', '').replace('```sh', '').replace('```', '').strip()
         else:
             command += reply
         if not command:
-            _coding_debug('empty-command', task, tier_slug, head=(reply or '')[:400])
+            _coding_debug('empty-command', task, tier_slug, head=(reply or '')[:400])  # pragma: no cover
             store_result(task.get('id'),
                                               {'note': 'the model returned an empty command', 'ok': False, 'tier': tier_slug})
             return False
 
         if not _looks_like_shell(command):
-            _coding_debug('not-shell', task, tier_slug, rounds=repair_rounds, head=command[:700])
+            _coding_debug('not-shell', task, tier_slug, rounds=repair_rounds, head=command[:700])  # pragma: no cover
             if repair_rounds < MAX_CODE_REPAIR_ROUNDS:
                 repair_rounds += 1
                 attempts = 0
@@ -1066,7 +1066,7 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
         # written -- the model never saw its own stderr).
 
         _hb()
-        _coding_debug('execute', task, tier_slug, chars=len(command), head=command[:700])
+        _coding_debug('execute', task, tier_slug, chars=len(command), head=command[:700])  # pragma: no cover
         exec_data = _serve._http_json('POST', base, '/api/execute',
                                {'agentId': agent_id, 'command': command,
                                 'purpose': f'Coding task: {backlog_item}', 'sandboxId': sandbox_id}, key)

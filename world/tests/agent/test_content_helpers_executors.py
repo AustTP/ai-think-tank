@@ -902,3 +902,32 @@ class TriageLaneRoutingForMachineryObservations(unittest.TestCase):
                               verdict='file_story')
         self.assertEqual(wish['issueType'], 'spike')
         self.assertEqual(wish['deliverable'], 'report')
+
+
+class ChangeDiff(unittest.TestCase):
+    """The Library delivery record's capped unified diff (2026-12-09): the
+    reviewer verifies the exact published edit from this instead of reading a
+    100KB+ changed fragment whole."""
+
+    def test_change_diff_reports_the_removed_lines_and_caps(self):
+        with tempfile.TemporaryDirectory() as base, \
+                tempfile.TemporaryDirectory() as work:
+            rel = 'world/server/serve_parts/frag.py'
+            os.makedirs(os.path.join(base, os.path.dirname(rel)))
+            os.makedirs(os.path.join(work, os.path.dirname(rel)))
+            with open(os.path.join(base, rel), 'w') as f:
+                f.write('keep\nresult_413 = None\nend\n')
+            with open(os.path.join(work, rel), 'w') as f:
+                f.write('keep\nend\n')
+            diff = content._change_diff(base, work, [rel])
+            self.assertIn('-result_413 = None', diff)
+            self.assertIn('a/' + rel, diff)
+            self.assertIn('b/' + rel, diff)
+            # A base file that no longer exists is skipped, not fatal.
+            self.assertEqual('', content._change_diff(base, work, ['no/such.py']))
+            # The cap bounds a wall of changes.
+            with open(os.path.join(base, rel), 'w') as f:
+                f.write('x\n' * 40000)
+            with open(os.path.join(work, rel), 'w') as f:
+                f.write('y\n' * 40000)
+            self.assertLessEqual(len(content._change_diff(base, work, [rel])), 6000)
