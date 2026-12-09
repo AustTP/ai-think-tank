@@ -266,6 +266,26 @@ class TelegramPollLoop(unittest.TestCase):
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(serve._telegram_poll_loop())
 
+    def test_failed_poll_backs_off_before_retrying(self):
+        # 2026-12-09: a failed getUpdates call (the API wrapper swallows
+        # 429/5xx/network errors into a None return) must back off with an
+        # escalating sleep instead of spinning with no delay at all. The
+        # 01:11 upstream outage produced one 429 then 8 straight 502 calls
+        # in 3 seconds because the old loop only slept on raised exceptions.
+        with unittest.mock.patch.object(
+                serve.asyncio, 'to_thread',
+                side_effect=[{'ok': True}, None, None,
+                             serve._TelegramConflictError('another poller')]), \
+             unittest.mock.patch.object(
+                serve.asyncio, 'sleep',
+                side_effect=[5, 10, asyncio.CancelledError()]) as sleep_mock:
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(serve._telegram_poll_loop())
+        # Two failed polls: 5s then 10s (doubling), then the 409 handler's
+        # own full-window 60s backoff. No zero-delay spin.
+        self.assertEqual([c.args[0] for c in sleep_mock.call_args_list],
+                         [5, 10, 60])
+
 
 class HealthCheckLoop(unittest.TestCase):
     def test_runs_pipeline(self):
