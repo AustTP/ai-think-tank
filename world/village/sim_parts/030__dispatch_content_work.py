@@ -637,7 +637,11 @@ def queue_work(state, items):
             'distillSince': item.get('distillSince') or 0,
             # Phase E2b: a SPIKE's work-cycle time budget (ms). A spike has no
             # deliverable -- it completes when the budget elapses, landing a
-            # findings artifact instead of a peer-reviewed story.
+            # findings artifact instead of a peer-reviewed story. Same value
+            # the dispatch reads at 030:162 with a 600s cap: an operator card
+            # without it falls back to the 120s TASK_CONTENT_TIMEOUT_S and
+            # abandons code runs mid-work (the F841 CI-fix crews all died
+            # claim->silence in 30-90s).
             'budgetMs': item.get('budgetMs') or None,
             # Deterministic report lane: the executor reads these local sources
             # itself instead of asking the model to choose a Library tool.
@@ -785,13 +789,6 @@ def queue_work(state, items):
             # would leave the task without the budget the groomer judged it worth.
             'budgetUsd': item.get('budgetUsd') or None,
             'budgetBand': item.get('budgetBand') or None,
-            # Operator-declared per-card run window (2026-12-08): must survive
-            # the queue round trip like budgetUsd or the dispatch falls back
-            # to the 120s TASK_CONTENT_TIMEOUT_S and abandons code runs
-            # mid-work (the F841 CI-fix crews all died claim->silence in
-            # 30-90s). The dispatch reads task.budgetMs at 030:162 with a
-            # 600s cap.
-            'budgetMs': item.get('budgetMs') or None,
             # Bell-style spare-time lane: a MOONSHOT item is a protected
             # exploration lane -- never enters the peer gate (spikes are already
             # non-gated) and its failures are NOT mined into operator rules
