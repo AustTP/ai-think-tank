@@ -15,6 +15,11 @@
       "topic": "CLaRa continuous latent reasoning for RAG: retrieval-generation joint optimization and key-preserving synthesis (apple/ml-clara)",
       "startUrl": "https://github.com/apple/ml-clara",
       "cadenceMs": 604800000
+    },
+    {
+      "topic": "Neuralese monitorability: RVQ-externalized latent reasoning for inspectable embedding side channels (NullLabTests/Neuralese v0.2.1, MIT)",
+      "startUrl": "https://github.com/NullLabTests/Neuralese",
+      "cadenceMs": 604800000
     }
   ]
 }
