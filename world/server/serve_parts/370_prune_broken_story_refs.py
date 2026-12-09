@@ -148,7 +148,25 @@ def ensure_story_worktree(sandbox_id, base_sandbox_id=None):
     os.makedirs(os.path.dirname(worktree_dir), exist_ok=True)
     # A NEW story starts from the live project's committed HEAD. An existing
     # story branch is a resume and keeps its own tree untouched.
-    branch_exists = _run_git_sync(base_dir, ['rev-parse', '--verify', branch]).returncode == 0
+    # Branch existence check (2026-12-09): `rev-parse --verify` transiently
+    # fails under concurrent git access (index/packed-refs lock contention --
+    # an operator or another sandbox working in the same base repo). A false
+    # negative sends the -b path and dies with "a branch named ... already
+    # exists". show-ref --verify --quiet is the cheap existence check, and a
+    # transient miss is retried once before concluding the branch is new.
+    def _branch_exists():
+        for _ in range(2):
+            r = _run_git_sync(base_dir, ['show-ref', '--verify', '--quiet',
+                                         'refs/heads/' + branch])
+            if r.returncode == 0:
+                return True
+            if r.returncode not in (1,):
+                # Non-1 exit is an error (lock contention, corrupt refs), not
+                # a clean "ref absent" answer; wait briefly and re-check.
+                time.sleep(1.0)
+        return False
+
+    branch_exists = _branch_exists()
     if not branch_exists:
         _sync_base_workroom_to_live(base_dir)
     # Branch from the base's current HEAD so the story starts with the shared
@@ -170,6 +188,12 @@ def ensure_story_worktree(sandbox_id, base_sandbox_id=None):
                 result = _run_git_sync(base_dir, ['worktree', 'add', worktree_dir, branch])
             else:
                 result = _run_git_sync(base_dir, ['worktree', 'add', '-b', branch, worktree_dir, 'HEAD'])
+    if result.returncode != 0:
+        # 2026-12-09 Tier-2: if the -b path lost the branch-exists race
+        # ("fatal: a branch named ... already exists"), the branch is real;
+        # re-check and attach to it once instead of failing the task.
+        if 'already exists' in (result.stderr or '') and _branch_exists():
+            result = _run_git_sync(base_dir, ['worktree', 'add', worktree_dir, branch])
     if result.returncode != 0:
         raise ValueError(f'failed to create story worktree {sandbox_id}: {(result.stderr or result.stdout or "").strip()}')
     if not _git_identity_configured(worktree_dir):

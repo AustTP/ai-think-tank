@@ -834,12 +834,24 @@ async def _telegram_poll_loop():
     except Exception as e:  # noqa: BLE001 -- a cosmetic menu must never stop the bridge
         print(f'[telegram] setMyCommands failed: {e}', flush=True)
     offset = 0
+    # Escalating backoff for failed getUpdates calls (2026-12-09): the API
+    # wrapper swallows HTTP 429/5xx and network errors into a None return, so
+    # the loop below would otherwise spin with no sleep at all and hammer
+    # Telegram every iteration (observed: one 429 then 8 straight 502s in 3
+    # seconds during the 01:11 upstream outage). Back off 5s doubling to a
+    # 120s ceiling; any successful poll resets it.
+    poll_failures = 0
     while True:
         try:
             updates = await asyncio.to_thread(
                 _telegram_api_sync, 'getUpdates',
                 {'offset': offset, 'timeout': TELEGRAM_POLL_TIMEOUT_S},
                 TELEGRAM_POLL_TIMEOUT_S + 10)
+            if updates is None:
+                poll_failures += 1
+                await asyncio.sleep(min(5 * (2 ** (poll_failures - 1)), 120))
+                continue
+            poll_failures = 0
             for update in (updates or []):
                 offset = max(offset, update.get('update_id', 0) + 1)
                 outcome = await _telegram_process_update(update)
