@@ -411,3 +411,224 @@ class BridgeIntakeTest(_QueueBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EdgeBranchTest(_QueueBase):
+    """The missed branches the coverage floor catches: intake failure
+    handling, oversize/failed copies, corrupt queue quarantine, ghost
+    roster fields, the one-per-pass summary shape, and the loop's own log
+    paths."""
+
+    def test_intake_from_saved_handles_exception(self):
+        doc_rel = self._write_doc()
+        with mock.patch.object(serve, '_discussion_queue_enqueue',
+                               side_effect=OSError('disk full')):
+            reply = serve._discussion_queue_intake_from_saved(
+                'Image saved to telegram-media/tg-probe.md (5 bytes).', '', 'discuss x')
+        self.assertIn('queueing it failed', reply)
+        del doc_rel
+
+    def test_intake_text_handles_copy_failure_and_oversize(self):
+        doc_rel = self._write_doc()
+        src = os.path.join(self.tmp, doc_rel)
+        # Copy failure: an unreadable source makes open(src, rb) raise
+        # PermissionError (an OSError) -> the queue replies 'Could not copy'.
+        os.chmod(src, 0)
+        try:
+            reply = serve._discussion_queue_intake_text('tg-probe.md', '')
+            self.assertIn('Could not copy', reply)
+        finally:
+            os.chmod(src, 0o644)
+        # Oversize: a 21 MiB source is refused.
+        big = os.path.join(self.tmp, 'telegram-media', 'big.md')
+        with open(big, 'wb') as f:
+            f.write(b'0' * (21 * 1024 * 1024))
+        reply = serve._discussion_queue_intake_text('big.md', '')
+        self.assertIn('20 MiB intake cap', reply)
+
+    def test_corrupt_queue_file_is_quarantined(self):
+        serve._discussion_queue_enqueue('Good', self._write_doc(), '')
+        with open(serve.DISCUSSION_QUEUE_PATH, 'w') as f:
+            f.write('{not json')
+        self.assertEqual(serve._discussion_queue_load(), [])
+        quarantined = [f for f in os.listdir(serve.DISCUSSION_QUEUE_DIR)
+                       if '.corrupt-' in f]
+        self.assertEqual(len(quarantined), 1)
+        # And the sweep survives a corrupt file (empty queue, no crash).
+        summary = serve._discussion_queue_pass(self._roster_state(), now_ms=1)
+        self.assertEqual(summary['removed'], 0)
+
+    def test_queue_file_wrong_shape_is_empty_not_crash(self):
+        # Valid JSON whose 'items' is not a list -> treated as an empty
+        # queue (never a wedge), and no quarantine file is written.
+        serve._discussion_queue_enqueue('Good', self._write_doc(), '')
+        with open(serve.DISCUSSION_QUEUE_PATH, 'w') as f:
+            f.write('{"comment": "ok", "items": {"a": 1}}')
+        self.assertEqual(serve._discussion_queue_load(), [])
+        self.assertEqual([f for f in os.listdir(serve.DISCUSSION_QUEUE_DIR)
+                          if '.corrupt-' in f], [])
+
+    def test_roster_descriptions_carry_director(self):
+        state = self._roster_state()
+        state['agentRoster'][0]['director'] = 'nora'
+        candidates = serve._discussion_queue_roster_candidates(state)
+        ada = dict(candidates)['ada']
+        self.assertIn('nora', ada)
+
+    def test_pick_attendees_skips_seat_when_pool_empty(self):
+        # Only 2 candidates: facilitator + 1 seat, then pool is empty.
+        state = self._roster_state()
+        state['agentRoster'] = [state['agentRoster'][0], state['agentRoster'][2]]
+        state['agents'] = {'ada': {'name': 'Ada'}, 'june': {'name': 'June'}}
+        with mock.patch.object(serve, '_jev_quorum_choice_sync',
+                               side_effect=[('june', 0.9, 0.0),
+                                            ('ada', 0.9, 0.0)]):
+            facilitator, attendees = serve._discussion_queue_pick_attendees(
+                state, {'title': 'D', 'notes': ''})
+        self.assertEqual(facilitator, 'june')
+        self.assertEqual(attendees, ['ada'])
+
+    def test_pick_attendees_defers_on_tiny_roster(self):
+        # One usable candidate: a meeting needs more than the facilitator
+        # alone to be worth convening -- defer to the next pass.
+        state = self._roster_state()
+        state['agentRoster'] = [state['agentRoster'][0]]
+        state['agents'] = {'ada': {'name': 'Ada'}}
+        with mock.patch.object(serve, '_jev_quorum_choice_sync',
+                               side_effect=AssertionError('must not be called')):
+            facilitator, attendees = serve._discussion_queue_pick_attendees(
+                state, {'title': 'D', 'notes': ''})
+        self.assertIsNone(facilitator)
+        self.assertEqual(attendees, [])
+
+    def test_loop_logs_blocked_and_pass_error(self):
+        calls = {'n': 0}
+
+        def fake_pass(_state, now_ms=None):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                return {'removed': 1, 'requeued': 0, 'blocked': 2,
+                        'scheduled': None, 'deferred': None}
+            raise RuntimeError('boom')
+
+        state = self._roster_state()
+        with mock.patch.object(serve, '_state_begin', return_value=state), \
+                mock.patch.object(serve, 'save_state_to_db'), \
+                mock.patch.object(serve, '_state_abort'), \
+                mock.patch.object(serve, '_discussion_queue_pass',
+                                  side_effect=fake_pass), \
+                mock.patch.object(serve.asyncio, 'sleep',
+                                  side_effect=[None, None,
+                                               asyncio.CancelledError()]):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(serve._discussion_queue_loop())
+        self.assertEqual(calls['n'], 2)
+
+    def test_loop_logs_a_scheduled_summary(self):
+        state = self._roster_state()
+        with mock.patch.object(serve, '_state_begin', return_value=state), \
+                mock.patch.object(serve, 'save_state_to_db') as save, \
+                mock.patch.object(serve, '_state_abort') as abort, \
+                mock.patch.object(serve, 'log_action') as logged, \
+                mock.patch.object(serve, '_discussion_queue_pass',
+                                  return_value={
+                                      'removed': 0, 'requeued': 0,
+                                      'blocked': 0,
+                                      'scheduled': {'id': 'dq-1',
+                                                    'title': '[DISCUSS] x',
+                                                    'facilitator': 'june',
+                                                    'attendees': ['ada']},
+                                      'deferred': None}), \
+                mock.patch.object(serve.asyncio, 'sleep',
+                                  side_effect=[None,
+                                               asyncio.CancelledError()]):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(serve._discussion_queue_loop())
+        self.assertEqual(save.call_count, 1)
+        abort.assert_not_called()
+        self.assertEqual(logged.call_count, 1)
+        self.assertEqual(logged.call_args.args[1],
+                         'discussion_queue_scheduled')
+
+    def test_loop_pass_error_releases_the_lock(self):
+        """A raising pass must _state_abort (release) and NOT save -- the
+        wedged-writer lesson (bounded acquire) applies to this loop too."""
+        state = self._roster_state()
+        with mock.patch.object(serve, '_state_begin', return_value=state), \
+                mock.patch.object(serve, 'save_state_to_db') as save, \
+                mock.patch.object(serve, '_state_abort') as abort, \
+                mock.patch.object(serve, '_discussion_queue_pass',
+                                  side_effect=RuntimeError('boom')), \
+                mock.patch.object(serve.asyncio, 'sleep',
+                                  side_effect=[None,
+                                               asyncio.CancelledError()]):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(serve._discussion_queue_loop())
+        abort.assert_called_once()
+        save.assert_not_called()
+
+
+class DefensiveBranchTest(_QueueBase):
+    """Last defensive branches: vanishing tasks, empty pools, and the
+    _pick guard."""
+
+    def test_scheduled_item_with_vanished_task_is_left_scheduled(self):
+        ok, _ = serve._discussion_queue_enqueue('Probe', self._write_doc(), '')
+        items = serve._discussion_queue_load()
+        items[0]['status'] = 'scheduled'
+        items[0]['taskTitle'] = serve._discussion_task_title(
+            {'id': items[0]['id'], 'title': 'Probe'})
+        serve._discussion_queue_save(items)
+        state = self._roster_state()  # no tasks at all -> 'working' fallback
+        with mock.patch.object(serve, '_discussion_queue_pick_attendees',
+                               return_value=(None, [])), \
+                mock.patch('sim.queue_meeting') as qm:
+            summary = serve._discussion_queue_pass(state, now_ms=1)
+        self.assertEqual(summary['removed'], 0)
+        self.assertEqual(qm.call_count, 0)
+        self.assertEqual(serve._discussion_queue_load()[0]['status'],
+                         'scheduled')
+
+    def test_meeting_state_reads_all_statuses(self):
+        item = {'id': 'dq-a-1', 'title': 'Probe', 'taskTitle': '[DISCUSS] x'}
+        for status, expected in (('done', 'done'), ('failed', 'dead'),
+                                 ('cancelled', 'dead'),
+                                 ('in_progress', 'working')):
+            state = {'tasks': {'t': {'title': '[DISCUSS] x',
+                                     'status': status}}}
+            self.assertEqual(serve._discussion_meeting_state(item, state),
+                             expected)
+        self.assertEqual(serve._discussion_meeting_state(item, {'tasks': {}}),
+                         'working')
+
+    def test_pick_helper_returns_none_on_empty_pool(self):
+        # Seat picking with an exhausted pool must short-circuit to None
+        # without calling Jev.
+        with mock.patch.object(serve, '_jev_quorum_choice_sync',
+                               side_effect=AssertionError('pool empty')):
+            with mock.patch.object(
+                    serve, '_discussion_queue_roster_candidates',
+                    return_value=[]):
+                facilitator, attendees = \
+                    serve._discussion_queue_pick_attendees(
+                        self._roster_state(), {'title': 'D', 'notes': ''})
+        self.assertIsNone(facilitator)
+        self.assertEqual(attendees, [])
+
+    def test_loop_pass_error_with_raising_abort_still_propagates(self):
+        # The double-fault path: pass raises AND _state_abort raises -- the
+        # inner except swallows the abort failure and the pass error still
+        # propagates to the loop's own handler (never wedges the loop).
+        state = self._roster_state()
+        with mock.patch.object(serve, '_state_begin', return_value=state), \
+                mock.patch.object(serve, 'save_state_to_db') as save, \
+                mock.patch.object(serve, '_state_abort',
+                                  side_effect=RuntimeError('abort broke')), \
+                mock.patch.object(serve, '_discussion_queue_pass',
+                                  side_effect=RuntimeError('boom')), \
+                mock.patch.object(serve.asyncio, 'sleep',
+                                  side_effect=[None,
+                                               asyncio.CancelledError()]):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(serve._discussion_queue_loop())
+        save.assert_not_called()
