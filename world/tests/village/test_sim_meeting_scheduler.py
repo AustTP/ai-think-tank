@@ -169,6 +169,25 @@ class MeetingRequestFields(unittest.TestCase):
         self.assertEqual(card['description'], 'why the meeting exists')
         self.assertIn('mandatory', card)
 
+    def test_screen_rides_the_card(self):
+        # Slice 3.6: the shared screen (repo path everyone is looking at)
+        # rides the card and the whitelist keeps it through the contract.
+        state = self._state()
+        sim.queue_meeting(state, 'Sync', 'pressoffice', 'ben', ['ada'],
+                          now_ms=1000, screen='library/skills/plan.md')
+        card = state['workQueue'][0]
+        self.assertEqual(card['screen'], 'library/skills/plan.md')
+        self.assertIn('screen', card)
+
+    def test_screen_defaults_to_none_and_collapses_whitespace(self):
+        state = self._state()
+        sim.queue_meeting(state, 'Sync', 'pressoffice', 'ben', ['ada'],
+                          now_ms=1000)
+        self.assertIsNone(state['workQueue'][0]['screen'])
+        sim.queue_meeting(state, 'Sync2', 'pressoffice', 'ben', ['ada'],
+                          now_ms=1001, screen='   ')
+        self.assertIsNone(state['workQueue'][1]['screen'])
+
 
 if __name__ == '__main__':
     unittest.main()

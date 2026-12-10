@@ -477,6 +477,15 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
     # convened, not just what was discussed.
     description = (task.get('description') or '').strip()
     request_ctx = f'Description: {description}\n\n' if description else ''
+    # Shared screen (slice 3.6): a repo path every attendee is looking at.
+    # It shows in the prompt as the meeting's visual focus AND grounds the
+    # discussion as source material (same READ expansion the agenda gets);
+    # duplicate READs of the same path via the agenda are deduped by
+    # _meeting_read_paths.
+    screen = (task.get('screen') or '').strip()
+    screen_ctx = f'Shared screen: {screen}\n\n' if screen else ''
+    source_block = _meeting_source_material(
+        agenda + ('\nREAD: %s' % screen if screen else ''))
     attendee_names = [_agent_name(snapshot, aid)
                       for aid in (task.get('attendees') or [])]
     if facilitator_name not in attendee_names:
@@ -515,9 +524,9 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
             'not summarize or compress the discussion into minutes. Do not '
             'invent facts that are not in the agenda or source.'
         )
-        user = (f"Panel: {title}\n\n{request_ctx}"
+        user = (f"Panel: {title}\n\n{request_ctx}{screen_ctx}"
                 f"Agenda and source material:\n{agenda or '(none given)'}"
-                f"{_meeting_source_material(agenda)}\n\n"
+                f"{source_block}\n\n"
                 f"Facilitator: {facilitator_name}\n"
                 f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"
                 'Write the full panel conversation now, with a speaker label on every turn.')
@@ -532,9 +541,9 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
             'minutes now. Follow this playbook:\n\n'
             f'{minutes_guide}'
         )
-        user = (f"Meeting: {title}\n\n{request_ctx}"
+        user = (f"Meeting: {title}\n\n{request_ctx}{screen_ctx}"
                 f"Agenda:\n{agenda or '(none given)'}"
-                f"{_meeting_source_material(agenda)}\n\n"
+                f"{source_block}\n\n"
                 f"Facilitator: {facilitator_name}\n"
                 f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"
                 'Write the minutes now.')

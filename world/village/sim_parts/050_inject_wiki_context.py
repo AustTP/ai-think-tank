@@ -527,6 +527,10 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         # (slice 3.5) rides onto the task so the card states the why/context
         # as well as the facilitator's agenda.
         'description': ((extra or {}).get('description') or '').strip() or None,
+        # Collaboration layer (2026-12-10): the meeting's shared screen
+        # (slice 3.6) rides onto the task -- the executor grounds the
+        # discussion on what every attendee is looking at.
+        'screen': ((extra or {}).get('screen') or '').strip() or None,
         'assignedTo': agent_id,
         'approvedTools': list((extra or {}).get('approvedTools') or []),
         'status': 'walking',

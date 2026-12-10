@@ -143,6 +143,8 @@ class SchedulePassTest(_QueueBase):
         self.assertIn('discuss the plan', kwargs['description'])
         self.assertIn(serve._discussion_queue_load()[0]['id'],
                       kwargs['description'])
+        # Slice 3.6: the source document IS the meeting's shared screen.
+        self.assertEqual(kwargs['screen'], doc_rel)
         item = serve._discussion_queue_load()[0]
         self.assertEqual(item['status'], 'scheduled')
         self.assertEqual(item['taskTitle'],

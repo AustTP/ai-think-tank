@@ -355,6 +355,10 @@ def _discussion_queue_pass(state, now_ms=None):
             now_ms=now_ms,
             instructions=agenda,
             description=description,
+            # Slice 3.6: the source document IS the shared screen -- every
+            # attendee is looking at the same file during the discussion,
+            # and the executor grounds the minutes on its content.
+            screen=relpath,
             assigned_to=facilitator,
             player_authored=True,
             budget_usd=_DISCUSSION_MEETING_BUDGET_USD)

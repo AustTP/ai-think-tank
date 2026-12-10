@@ -830,6 +830,11 @@ def queue_work(state, items):
             # queue round trip so the card the agents see states the reason
             # for the meeting, not just the agenda.
             'description': (item.get('description') or '').strip() or None,
+            # Slice 3.6: the meeting's SHARED SCREEN -- a repository path
+            # every attendee is looking at during the meeting. The executor
+            # reads it as source material and shows it in the prompt, so the
+            # minutes discuss what is on the screen, not just the agenda.
+            'screen': (item.get('screen') or '').strip() or None,
         }
         work_queue.append(work_contract.project('work_card', entry))
     return len(work_queue)
@@ -938,7 +943,8 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
                   now_ms=None, goal=None, instructions=None,
                   project_label=None, notBefore=None, assigned_to=None,
                   lane=None, player_authored=False, budget_usd=None,
-                  budget_ms=900_000, mandatory=False, description=None):
+                  budget_ms=900_000, mandatory=False, description=None,
+                  screen=None):
     """Queue a deliberate MEETING card (taskType='meeting'): a
     conversation with a named facilitator and a resolved attendee
     list, held in a real room (pressoffice by default -- it has a
@@ -971,7 +977,13 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
     context behind the meeting, distinct from `instructions`, which
     stays the facilitator's execution agenda. The description rides
     the card -> task chain and the executor folds it into the agenda
-    it convenes on."""
+    it convenes on.
+
+    `screen` is the meeting's SHARED SCREEN (slice 3.6, the native answer
+    to "agents share screens"): a repository path pinned on the card that
+    every attendee is looking at during the meeting. The executor expands
+    it as source material (same READ grounding as the agenda) and shows
+    it in the prompt, so the discussion happens over what is on screen."""
     if isinstance(attendees, (list, tuple)):
         action, final_attendees = _meeting_conflict_check(
             state, facilitator_id, attendees, now_ms,
@@ -1010,6 +1022,10 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
         # context behind the meeting, distinct from `instructions` (the
         # facilitator's agenda). Rides the card -> task chain.
         'description': (description or '').strip() or None,
+        # Slice 3.6: the meeting's shared screen (repo path everyone is
+        # looking at). Rides the card -> task chain; the executor grounds
+        # the discussion on it like agenda READ directives.
+        'screen': (screen or '').strip() or None,
         # Player-authored provenance: True only when the PLAYER filed this
         # meeting (the player chat lane) -- see queue_work's whitelist
         # comment.

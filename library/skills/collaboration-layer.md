@@ -81,6 +81,18 @@ Every meeting request carries a SUBJECT and a DESCRIPTION:
   what. The field rides the card -> queue -> task chain (whitelist:
   `_WORK_CARD_FIELDS`, `queue_work`, `_assign_due_item`, `assign_task`).
 
+Every meeting also carries a SHARED SCREEN (`screen`, slice 3.6, the
+native answer to "agents share screens"):
+- A repository path pinned on the card; all attendees look at the same
+  content while the meeting runs. No pixels or video streams are
+  simulated -- the shared surface is the artifact itself.
+- The executor expands the screen as source material (the same READ
+  grounding the agenda gets) and shows it as `Shared screen:` in the
+  prompt, so the discussion happens over what is on screen. Duplicate
+  reads of the same path via the agenda are deduped.
+- The discussion queue pins the operator's document as its meeting's
+  screen automatically.
+
 ## Meeting artifacts
 - Transcripts: the executor already supports [FULL TRANSCRIPT]; persist
   the transcript + minutes as a Library artifact and mail a link to every
