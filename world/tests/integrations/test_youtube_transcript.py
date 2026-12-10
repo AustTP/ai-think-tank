@@ -140,24 +140,73 @@ class CaptionsFirstRoute(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(text, 'first line second line')
 
-    def test_no_captions_is_an_honest_failure_pointing_at_the_recipe(self):
+    def test_no_captions_no_standby_is_an_honest_failure_pointing_at_the_recipe(self):
+        # Default posture (standby lane not enabled): the honest recipe-2
+        # error, same behavior as the Nov 5 removal.
         with unittest.mock.patch.object(
                 serve, '_youtube_transcript_captions',
-                return_value=(None, 'NoTranscriptFound: nothing')):
+                return_value=(None, 'NoTranscriptFound: nothing')), \
+             unittest.mock.patch.object(
+                serve, '_youtube_standby_transcript',
+                return_value=(None, 'standby lane not enabled')):
             text, err = serve._youtube_transcript_colab(
                 'https://youtu.be/abc')
         self.assertIsNone(text)
         self.assertIn('no usable captions', err)
         self.assertIn('library/skills/youtube.md', err)
+        self.assertIn('YOUTUBE_STANDBY_ENABLED', err)
 
-    def test_no_audio_path_exists_anymore(self):
-        # The Colab/Apify plumbing must not be reachable from this route:
-        # the audio path lives in the agents' sandboxes now, not the tank.
+    def test_standby_not_loaded_still_honest(self):
+        # A serve build without the 374 part must degrade to the same
+        # honest error (the chain checks the namespace, not the import).
+        saved = serve.__dict__.pop('_youtube_standby_transcript', None)
+        try:
+            with unittest.mock.patch.object(
+                    serve, '_youtube_transcript_captions',
+                    return_value=(None, 'NoTranscriptFound')):
+                text, err = serve._youtube_transcript_colab(
+                    'https://youtu.be/abc')
+        finally:
+            if saved is not None:
+                serve._youtube_standby_transcript = saved
+        self.assertIsNone(text)
+        self.assertIn('library/skills/youtube.md', err)
+
+    def test_standby_success_is_tier2(self):
+        # Restored audio path (operator 2026-12-10): when the standby lane
+        # answers, its transcript wins and no recipe error is raised.
+        with unittest.mock.patch.object(
+                serve, '_youtube_transcript_captions',
+                return_value=(None, 'NoTranscriptFound')), \
+             unittest.mock.patch.object(
+                serve, '_youtube_standby_transcript',
+                return_value=('whispered text of the whole talk', None)):
+            text, err = serve._youtube_transcript_colab(
+                'https://youtu.be/abc')
+        self.assertIsNone(err)
+        self.assertEqual(text, 'whispered text of the whole talk')
+
+    def test_standby_failure_is_surfaced_not_swallowed(self):
+        with unittest.mock.patch.object(
+                serve, '_youtube_transcript_captions',
+                return_value=(None, 'RequestBlocked')), \
+             unittest.mock.patch.object(
+                serve, '_youtube_standby_transcript',
+                return_value=(None, 'standby exec rc=1: boom')):
+            text, err = serve._youtube_transcript_colab(
+                'https://youtu.be/abc')
+        self.assertIsNone(text)
+        self.assertIn('RequestBlocked', err)
+        self.assertIn('standby exec rc=1', err)
+        self.assertNotIn('library/skills/youtube.md', err)
+
+    def test_no_apify_actor_in_the_chain(self):
+        # The REMOVAL that stays removed: the metered Apify-actor path is
+        # still gone; the restored fallback is the tank's own Colab standby.
         import inspect
         src = inspect.getsource(serve._youtube_transcript_colab)
         self.assertNotIn('api.apify.com', src)
         self.assertNotIn('_colab_compute_run', src)
-        self.assertNotIn('faster_whisper', src)
 
 
 class YouTubeVideoId(unittest.TestCase):

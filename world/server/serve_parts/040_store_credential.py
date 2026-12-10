@@ -613,6 +613,18 @@ def _clean_subtitle_file(path):
     return '\n'.join(clean)
 
 
+def _youtube_residential_proxy():
+    """The operator's residential proxy for YouTube pulls (option 2 of the
+    2026-12-10 decision, G-Brain review turn): YOUTUBE_RESIDENTIAL_PROXY_URL
+    in .env. YouTube blocks cloud-IP caption pulls (RequestBlocked on this
+    VM), so when this is set, every YouTube route rides it: the local
+    yt-dlp call, the youtube-transcript-api captions fetch, and the standby
+    runtime's own yt-dlp. Unset means no proxy -- every route behaves as
+    before."""
+    return (str(_load_env().get('YOUTUBE_RESIDENTIAL_PROXY_URL', '') or '').strip()
+            or None)
+
+
 def _youtube_transcript(url, lang='en', timeout=90):
     """Fetch the transcript of a YouTube video via local yt-dlp. Returns
     (text, None) on success or (None, error-string) on failure. Free -- no
@@ -630,6 +642,9 @@ def _youtube_transcript(url, lang='en', timeout=90):
                 '--sub-format', 'vtt/srt/best',
                 '-o', tmpl, url,
             ]
+            proxy = _youtube_residential_proxy()
+            if proxy:
+                cmd = cmd[:1] + ['--proxy', proxy] + cmd[1:]
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             if result.returncode != 0:
                 # yt-dlp exits non-zero for "no subtitles" too -- surface its
@@ -687,13 +702,27 @@ def _youtube_transcript_captions(url, lang='en'):
         return None, 'could not resolve a YouTube video id from the URL'
     try:
         from youtube_transcript_api import YouTubeTranscriptApi
+        proxy = _youtube_residential_proxy()
+        client = None
+        if proxy:
+            # youtube-transcript-api 1.x takes a proxy_config on the client
+            # (GenericProxyConfig for plain http(s) proxies); a version
+            # without it falls through to the unproxied fetches below.
+            try:
+                from youtube_transcript_api.proxies import GenericProxyConfig
+                client = YouTubeTranscriptApi(
+                    proxy_config=GenericProxyConfig(proxy, proxy))
+            except Exception:
+                client = None
         try:
             # Newer API (1.x): a client object with fetch().
-            fetched = YouTubeTranscriptApi().fetch(vid, languages=[lang])
+            fetched = (client or YouTubeTranscriptApi()).fetch(
+                vid, languages=[lang])
             parts = [{'text': s.text, 'start': s.start} for s in fetched]
         except TypeError:
             # Older API (0.x): module-level get_transcript.
-            raw = YouTubeTranscriptApi.get_transcript(vid, languages=[lang])
+            raw = YouTubeTranscriptApi.get_transcript(
+                vid, languages=[lang])
             parts = raw
         text = ' '.join(str(p.get('text') or '').replace('\n', ' ').strip()
                         for p in parts if isinstance(p, dict))
@@ -706,27 +735,43 @@ def _youtube_transcript_captions(url, lang='en'):
 
 
 def _youtube_transcript_colab(url, lang='en', model_size='small'):
-    """YouTube transcription entry point.
+    """YouTube transcription entry point -- the tier chain (restored
+    2026-12-10, operator decision in the G-Brain review turn; the Nov 5
+    removal read the teams-own-external-services directive as banning the
+    audio path, which was broader than intended):
 
-    Tier 1 (2026-11-05): the video's own captions via the trusted
-    youtube-transcript-api package, fetched locally -- no Apify actor, no
-    Colab, no audio download.
+    Tier 1: the video's own captions via youtube-transcript-api, fetched
+    locally (rides the residential proxy when configured).
 
-    Tier 2 was REMOVED (2026-11-05, teams-own-external-services directive):
-    the Apify-actor audio path is gone from the tank. For captionless
-    videos, agents follow library/skills/youtube.md recipe 2 -- yt-dlp plus
-    faster-whisper inside their own sandbox via /api/execute. This function
-    returns an honest error pointing there instead of pretending."""
+    Tier 2 (restored): captionless or caption-blocked videos are
+    transcribed by faster-whisper ON the ytpack standby Colab session --
+    the audio never touches the host, the runtime is the tank's own
+    Colab account, and the lane is triple opt-in gated
+    (_youtube_standby_enabled: colab CLI + COLAB_ENABLED +
+    YOUTUBE_STANDBY_ENABLED). Source label: colab-whisper.
+
+    Tier 3 (when the standby lane is not enabled): an honest error
+    pointing at library/skills/youtube.md recipe 2 -- yt-dlp plus
+    faster-whisper inside the agent's own sandbox via /api/execute."""
     url = (url or '').strip()
     if not _is_youtube_url(url):
         return None, f'Not a YouTube URL (only youtube.com / youtu.be are allowed): {url}'
     text, cap_err = _youtube_transcript_captions(url, lang)
     if text:
         return text, None
+    if callable(globals().get('_youtube_standby_transcript')):
+        text, standby_err = _youtube_standby_transcript(url, lang,
+                                                        model_size=model_size)
+        if text:
+            return text, None
+        if standby_err != 'standby lane not enabled':
+            return None, (f'captions unavailable ({cap_err}) and the standby '
+                          f'whisper lane failed: {standby_err}')
     return None, (f'this video has no usable captions ({cap_err}) and the '
-                  'tank no longer runs an audio-transcription path: follow '
-                  'library/skills/youtube.md recipe 2 (yt-dlp + '
-                  'faster-whisper in your own sandbox via /api/execute).')
+                  'standby whisper lane is not enabled (set '
+                  'YOUTUBE_STANDBY_ENABLED=1 with a colab CLI); agents can '
+                  'still follow library/skills/youtube.md recipe 2 (yt-dlp '
+                  '+ faster-whisper in their own sandbox via /api/execute).')
 
 
 def _pixellab_token():

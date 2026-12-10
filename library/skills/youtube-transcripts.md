@@ -10,9 +10,19 @@ the real spoken content as text, never an invented-sounding summary from memory.
 
 - The preferred way is the `youtube_transcript` tool. It tries the FREE route first --
   YouTube's own captions, pulled locally with yt-dlp -- and only falls back to the
-  metered route (download the audio via the Apify actor and whisper-transcribe it on
-  Colab) when the video has no usable captions. So the cheap path is automatic; just
-  call the tool with the video URL.
+  standby-whisper route when captions are unavailable or blocked. So the cheap path is
+  automatic; just call the tool with the video URL.
+- Fallback order inside the tool (restored 2026-12-10, operator decision):
+  1. captions via yt-dlp / youtube-transcript-api locally (free);
+  2. faster-whisper ON the ytpack Colab standby session (the audio downloads and
+     transcribes on the runtime, never on the host) -- only when the lane is armed
+     (colab CLI + COLAB_ENABLED + YOUTUBE_STANDBY_ENABLED=1);
+  3. an honest error pointing at recipe 2 in library/skills/youtube.md when the
+     standby lane is not armed.
+- YOUTUBE_RESIDENTIAL_PROXY_URL in .env, when set, rides EVERY route (local yt-dlp,
+  the captions API, and the standby runtime's yt-dlp). YouTube blocks cloud-IP
+  caption pulls (RequestBlocked on this VM), so a residential exit is the durable
+  unblock; unset means no proxy and every route behaves as before.
 - Give it a youtube.com or youtu.be URL. The watch?v=, /shorts/, /live/, /embed/, and
   youtu.be forms are all accepted; the tool extracts the 11-character video id.
 - Every transcript the tool returns is also filed into the shared Library at
@@ -20,7 +30,7 @@ the real spoken content as text, never an invented-sounding summary from memory.
   timestamp, Source). Read it back later with `read_library_file` and find it with
   `search_library`; a re-fetch of the same video overwrites the same file.
 - The `Source:` header says which route produced it: `yt-dlp-captions` (free) or
-  `colab-whisper` (metered fallback). Same filename and format either way.
+  `colab-whisper` (standby whisper fallback). Same filename and format either way.
 - youtubetotranscript.com is a free site a human can paste a URL into. It is NOT usable
   by the think tank: it sits behind Cloudflare bot protection, so both a plain fetch and
   the headless browser get a "Performing security verification" challenge (HTTP 403).

@@ -92,3 +92,95 @@ def _youtube_standby_status():
         'enabled': _youtube_standby_enabled(),
         'dailyCap': float(_load_env().get('YOUTUBE_DAILY_JOB_CAP', '0') or 0),
     }
+
+
+# These names live in other serve_parts (170: _colab_cli/_load_env, 040:
+# _youtube_video_id) -- the parts share one module namespace when served,
+# so direct references resolve at call time. `_YOUTUBE_TRANSCRIPT_MAX_CHARS`
+# guards the returned text the same way the captions path does.
+
+_YOUTUBE_TRANSCRIPT_MAX_CHARS = 200000
+
+
+def _youtube_standby_transcript(url, lang='en', model_size='small'):
+    """The restored audio-transcription fallback (operator decision
+    2026-12-10, after the Nov 5 removal read as broader than intended).
+    Captionless or caption-blocked videos get ONE exec pass on the ytpack
+    standby session: yt-dlp downloads the audio and faster-whisper
+    transcribes it ON THE RUNTIME -- no video audio ever touches the host,
+    matching the teams-own-external-services spirit (the runtime is the
+    tank's own Colab account; the tank sends code and reads stdout).
+    Triple opt-in gate (_youtube_standby_enabled): without it the caller
+    falls through to the honest recipe-2 error. Returns (text, None) or
+    (None, error); fails closed -- a refused or cooldown slot is an honest
+    error, never a fabricated transcript. `YOUTUBE_RESIDENTIAL_PROXY_URL`,
+    when set, rides onto the runtime's yt-dlp call too."""
+    if not _youtube_standby_enabled():
+        return None, 'standby lane not enabled'
+    vid = _youtube_video_id(url)
+    if not vid:
+        return None, 'could not resolve a YouTube video id from the URL'
+    # Self-healing: Colab free-tier sessions die on idle, so a transcription
+    # request re-provisions + re-warms when the session is not answering
+    # (the warm pass is idempotent -- it only installs what is missing).
+    if not _youtube_standby_ready():
+        warmed, warm_msg = _youtube_standby_warm()
+        if not warmed:
+            return None, (f'standby session not alive and re-warm failed: '
+                          f'{warm_msg[:200]}')
+    proxy = (str(_load_env().get('YOUTUBE_RESIDENTIAL_PROXY_URL', '') or '').strip()
+             or None)
+    # One exec pass; CPU small model, generous timeout. The transcript is
+    # capped to the same limit the captions path applies (chars guard).
+    code = (
+        "import json, os, subprocess, tempfile\n"
+        "vid = {vid!r}\n"
+        "lang = {lang!r}\n"
+        "proxy = {proxy!r}\n"
+        "model_size = {model_size!r}\n"
+        "try:\n"
+        "    with tempfile.TemporaryDirectory(prefix='ytw_') as tmp:\n"
+        "        out = os.path.join(tmp, 'audio')\n"
+        "        cmd = ['yt-dlp', '-x', '--audio-format', 'mp3', "
+        "'--no-playlist', '-o', out, '--', 'https://www.youtube.com/watch?v=' + vid]\n"
+        "        if proxy:\n"
+        "            cmd = cmd[:1] + ['--proxy', proxy] + cmd[1:]\n"
+        "        dl = subprocess.run(cmd, capture_output=True, text=True, timeout=560)\n"
+        "        if dl.returncode != 0:\n"
+        "            raise RuntimeError('yt-dlp download failed: ' + (dl.stderr or dl.stdout)[-300:])\n"
+        "        import glob\n"
+        "        files = glob.glob(out + '*')\n"
+        "        if not files:\n"
+        "            raise RuntimeError('yt-dlp produced no audio file')\n"
+        "        from faster_whisper import WhisperModel\n"
+        "        model = WhisperModel(model_size, device='cpu', compute_type='int8')\n"
+        "        segments, info = model.transcribe(files[0], language=None if lang in ('en',) else lang)\n"
+        "        text = ' '.join((s.text or '').strip() for s in segments)\n"
+        "    print('__WHISPER__' + json.dumps({{'ok': True, 'text': text[:{max_chars}]}}))\n"
+        "except Exception as e:\n"
+        "    print('__WHISPER__' + json.dumps({{'ok': False, 'error': str(e)[:400]}}))\n"
+    ).format(vid=_youtube_video_id(url), lang=lang, proxy=proxy,
+             model_size=model_size, max_chars=_YOUTUBE_TRANSCRIPT_MAX_CHARS)
+    try:
+        rc, out = _colab_cli('exec', '-s', YOUTUBE_SESSION, '--timeout',
+                             '1700', input=code, timeout=1800)
+    except Exception as e:
+        return None, f'standby exec failed: {type(e).__name__}: {e}'
+    if rc != 0:
+        return None, f'standby exec rc={rc}: {(out or "")[-300:]}'
+    # Parse from the FULL output: the payload line can carry up to the
+    # transcript cap (200k chars), so a tail slice would cut the marker.
+    out = out or ''
+    marker = out.rfind('__WHISPER__')
+    if marker < 0:
+        return None, f'standby exec produced no result marker: {out[-300:]}'
+    try:
+        payload = json.loads(out[marker + len('__WHISPER__'):].strip().splitlines()[0])
+    except Exception:
+        return None, f'standby exec result unreadable: {out[-200:]}'
+    if not payload.get('ok'):
+        return None, f'standby transcription failed: {payload.get("error")}'
+    text = (payload.get('text') or '').strip()
+    if len(text) < 40:
+        return None, 'standby transcription effectively empty'
+    return text, None
