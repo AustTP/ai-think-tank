@@ -789,6 +789,17 @@ async def _telegram_process_update(update):
             photo_ref = max(sizes, key=lambda p: p.get('file_size') or 0)['file_id']
     elif isinstance(message.get('document'), dict) and (message['document'].get('file_id')):
         photo_ref = message['document']['file_id']
+    # Discussion-queue intake (operator, 2026-12-09): a document whose
+    # caption starts with "discuss" is saved AND enqueued for a tank meeting;
+    # the rest of the caption is the operator's notes. Handled before the
+    # generic media save so the caption is never dropped.
+    doc_obj = message.get('document') if isinstance(message.get('document'), dict) else None
+    caption = (message.get('caption') or '').strip()
+    if doc_obj and doc_obj.get('file_id') and re.match(r'^discuss\b', caption, re.I):
+        saved = await asyncio.to_thread(_telegram_save_media_sync,
+                                        doc_obj['file_id'])
+        return chat_id, _discussion_queue_intake_from_saved(
+            saved, doc_obj.get('file_name') or '', caption)
     if photo_ref is not None:
         saved = await asyncio.to_thread(_telegram_save_media_sync, photo_ref)
         return chat_id, saved
@@ -804,6 +815,15 @@ async def _telegram_process_update(update):
         if rec is not None:
             return chat_id, f'CAPTCHA answer saved for {request_id}. The wait is over; the broker can fill it now.'
         return chat_id, f'CAPTCHA request {request_id} is unknown, expired, or already solved.'
+    # Discussion-queue intake, text form (operator, 2026-12-09): "discuss
+    # <media-file> <notes>" enqueues a previously received document by its
+    # telegram-media name. Handled BEFORE _route_player_request so the text
+    # is never mistaken for a free-text request.
+    discuss_match = re.match(r'^discuss\s+(\S+)\s*[:\-—]?\s*(.*)$', text,
+                             re.I | re.S)
+    if discuss_match:
+        return chat_id, _discussion_queue_intake_text(
+            discuss_match.group(1).strip(), discuss_match.group(2))
     command = await _telegram_operator_command(chat_id, text)
     if command is not None:
         return command
