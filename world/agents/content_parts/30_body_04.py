@@ -688,6 +688,21 @@ def _wiki_context_for_task(state, task, agent_id=None):
             ctx = _sim.inject_wiki_context(state, task)
     except Exception:
         ctx = ''
+    # Pre-task recall (G-Brain takeaway, wired 2026-12-10; skill
+    # library/skills/semantic-index-lane.md): "what do I know about this?"
+    # -- titles of near-matching past cards from the semantic index, so a
+    # worker sees prior art on similar work before it writes. Bounded
+    # (top 5, dist <= 0.30) and fails soft: an unavailable lane leaves
+    # the context unchanged.
+    try:
+        import serve as _serve_mod
+        recall = _serve_mod.semantic_recall_block(
+            (task or {}).get('title') or '',
+            exclude_source_id=(task or {}).get('id'))
+        if recall:
+            ctx = f'{ctx}\n\n{recall}' if ctx else recall
+    except Exception:
+        pass
     try:
         import core.epistemics as _epistemics
         brief = _epistemics.epistemic_brief()

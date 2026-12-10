@@ -1,5 +1,10 @@
 # Collaboration Layer (M365-style, native build)
 
+Memory, feedback, arbitration, autonomy-dial, and new-team spec rules of
+record live in `library/skills/memory-lanes.md` (G-Brain review takeaways,
+2026-12-10); the semantic recall lane they ride is
+`library/skills/semantic-index-lane.md`.
+
 ## Decision (operator, 2026-12-10)
 Build the email/calendar/chat layer NATIVELY in the think tank, using
 Microsoft Graph's schemas as the contract. No Graph API integration: the

@@ -38,8 +38,16 @@ channel, never a source of truth.
    only (operator decision 2026-12-09). Latent-channel research is watched
    via watchlist.json (NullLabTests/Neuralese topic).
 
-## Next slices (not built yet)
-- `serve_parts` helper: `semantic_upsert(source, source_id, title, body)` +
-  `semantic_nearby(title, k, max_dist)` wired into the standing-card mint
-  path for dedup-before-mint and into navigator matching.
+## Next slices
+- BUILT 2026-12-10 (G-Brain review takeaways): `semantic_upsert` /
+  `semantic_nearby` / `semantic_recall_block` in
+  world/server/serve_parts/490_semantic_index.py. Writes wired into
+  `_reconcile_task_archive` (every archived task title upserts; the index
+  stays current instead of a one-off backfill). Reads wired into
+  `_wiki_context_for_task` as the pre-task PRIOR WORK recall block.
+- Standing-card dedup-before-mint: intentionally NOT wired. A same-title
+  distance rule would break legitimate recurring standing tasks (identical
+  titles are expected on every cron fire), and the StandingScheduler
+  already prevents double-fire while a card is running. Revisit only if
+  agent-authored declarations produce duplicate spam.
 - Backfill action_log digests (optional, second source).
