@@ -44,6 +44,13 @@ client, with or without cookies. Findings from a full day of testing:
 - Instance hopping is dead too: public Invidious and Piped instances
   error with the same `SignInConfirmNotBotException` from their own
   datacenter IPs.
+- The wall follows the CLOUD, not the host: 2026-12-10 the ytpack
+  Colab runtime's own GCP IP hit the same auth wall (`Sign in to
+  confirm you're not a bot`, yt-dlp demanding --cookies) even with the
+  EJS setup correct (yt-dlp[default] installed, `--js-runtimes node`
+  passed). The runtime download therefore needs
+  `YOUTUBE_RESIDENTIAL_PROXY_URL` set (it rides the runtime's yt-dlp
+  call) or cookies, which the tank does not store.
 - The only egress-independent fix is a LOGGED-IN Google session
   (logged-in requests pass where guest requests fail). The vault
   profile's Google session gets server-side signed out automatically;
