@@ -69,17 +69,40 @@ def _youtube_standby_warm(session=None):
         "    'PIL': 'pillow',\n"
         "}\n"
         "missing = [pkg for mod, pkg in need.items() if importlib.util.find_spec(mod) is None]\n"
+        "# Modern yt-dlp solves YouTube's JS challenges through the companion\n"
+        "# yt-dlp-ejs scripts package (pip extra [default]); a bare yt-dlp\n"
+        "# install can no longer download from YouTube (EJS, 2026-12-10 burn).\n"
+        "try:\n"
+        "    import importlib.metadata as _md\n"
+        "    ejs_missing = not _md.version('yt-dlp-ejs')\n"
+        "except Exception:\n"
+        "    ejs_missing = True\n"
+        "if 'yt-dlp' in missing or ejs_missing:\n"
+        "    missing.append('yt-dlp[default]')\n"
         "if missing:\n"
-        "    r = subprocess.run(['pip', 'install', '-q'] + missing, capture_output=True, text=True, timeout=560)\n"
+        "    r = subprocess.run(['pip', 'install', '-qU'] + missing, capture_output=True, text=True, timeout=560)\n"
         "    print('__PIP__' + ''.join(missing) + ' rc=' + str(r.returncode))\n"
         "state = {m: importlib.util.find_spec(m) is not None for m in need}\n"
         "import shutil as _sh\n"
         "state['ffmpeg'] = bool(_sh.which('ffmpeg'))\n"
+        "# yt-dlp also needs a JS runtime for YouTube extraction (deno is\n"
+        "# auto-detected; node requires --js-runtimes). Colab ships node.\n"
+        "state['deno'] = bool(_sh.which('deno'))\n"
+        "state['node'] = bool(_sh.which('node'))\n"
         "print(json.dumps(state))\n"
     )
     rc, out = _colab_cli('exec', '-s', session, '--timeout', '700', input=code)
     tail = (out or '')[-400:]
-    return rc == 0, tail
+    if rc != 0:
+        return False, tail
+    try:
+        state = json.loads((out or '').strip().splitlines()[-1])
+    except Exception:
+        return False, 'warm state unreadable: ' + tail
+    if not (state.get('deno') or state.get('node')):
+        return False, ('no JS runtime on the standby and yt-dlp needs one '
+                       '(EJS): ' + tail[:200])
+    return True, tail
 
 
 def _youtube_standby_status():
@@ -141,8 +164,13 @@ def _youtube_standby_transcript(url, lang='en', model_size='small'):
         "try:\n"
         "    with tempfile.TemporaryDirectory(prefix='ytw_') as tmp:\n"
         "        out = os.path.join(tmp, 'audio')\n"
-        "        cmd = ['yt-dlp', '-x', '--audio-format', 'mp3', "
-        "'--no-playlist', '-o', out, '--', 'https://www.youtube.com/watch?v=' + vid]\n"
+        "        import shutil\n"
+        "        # yt-dlp 2026.12+ auto-detects only deno; node must be named\n"
+        "        # explicitly (EJS requirement for YouTube extraction).\n"
+        "        js = ['--js-runtimes', 'node'] if shutil.which('node') else []\n"
+        "        cmd = (['yt-dlp'] + js + ['-x', '--audio-format', 'mp3',\n"
+        "               '--no-playlist', '-o', out, '--',\n"
+        "               'https://www.youtube.com/watch?v=' + vid])\n"
         "        if proxy:\n"
         "            cmd = cmd[:1] + ['--proxy', proxy] + cmd[1:]\n"
         "        dl = subprocess.run(cmd, capture_output=True, text=True, timeout=560)\n"

@@ -111,6 +111,9 @@ class StandbyExec(unittest.TestCase):
         self.assertIn('yt-dlp', code)
         self.assertIn('faster_whisper', code)
         self.assertNotIn('apify', code.lower())
+        # yt-dlp 2026.12+ needs a named JS runtime for YouTube (EJS); the
+        # script names node when the runtime has one.
+        self.assertIn("'--js-runtimes', 'node'", code)
 
     def test_cli_failure_surfaces_tail(self):
         (text, err), _cli = self._run(rc=1, out='colab says no')
@@ -161,6 +164,54 @@ class StandbyExec(unittest.TestCase):
         self.assertIsNone(err)
         code = cli.call_args.kwargs.get('input') or ''
         self.assertIn("proxy = 'http://resi.example:8080'", code)
+
+
+class StandbyWarm(unittest.TestCase):
+    """The warm pass: stack install + the EJS-era yt-dlp requirements."""
+
+    _STATE_OK = ('{"yt_dlp": true, "youtube_transcript_api": true, '
+                 '"faster_whisper": true, "transformers": true, "torch": true, '
+                 '"PIL": true, "ffmpeg": true, "deno": false, "node": true}')
+
+    def _run(self, out, rc=0):
+        with mock.patch.object(serve, '_colab_standby_ensure_session',
+                               return_value=(True, 'session ok')), \
+                mock.patch.object(serve, '_colab_cli',
+                                  return_value=(rc, out)) as cli:
+            return serve._youtube_standby_warm(), cli
+
+    def test_alive_with_a_js_runtime_passes(self):
+        (ok, _tail), _cli = self._run(self._STATE_OK)
+        self.assertTrue(ok)
+
+    def test_recipe_upgrades_yt_dlp_to_the_default_group(self):
+        # A bare yt-dlp cannot download from YouTube any more; the recipe
+        # installs yt-dlp[default] (the yt-dlp-ejs companion) when the
+        # companion is missing or yt-dlp itself is.
+        (ok, _tail), cli = self._run(self._STATE_OK)
+        self.assertTrue(ok)
+        code = cli.call_args.kwargs.get('input') or ''
+        self.assertIn("yt-dlp[default]", code)
+        self.assertIn("yt-dlp-ejs", code)
+
+    def test_no_js_runtime_fails_closed(self):
+        # Without deno or node the exec pass can never download; the warm
+        # must refuse so the caller surfaces an honest error.
+        state = ('{"yt_dlp": true, "youtube_transcript_api": true, '
+                 '"faster_whisper": true, "transformers": true, "torch": true, '
+                 '"PIL": true, "ffmpeg": true, "deno": false, "node": false}')
+        (ok, tail), _cli = self._run(state)
+        self.assertFalse(ok)
+        self.assertIn('no JS runtime', tail)
+
+    def test_cli_failure_refuses(self):
+        (ok, tail), _cli = self._run(self._STATE_OK, rc=1)
+        self.assertFalse(ok)
+
+    def test_unreadable_state_refuses(self):
+        (ok, tail), _cli = self._run('garbage with no json')
+        self.assertFalse(ok)
+        self.assertIn('warm state unreadable', tail)
 
 
 class LocalProxyInjection(unittest.TestCase):
