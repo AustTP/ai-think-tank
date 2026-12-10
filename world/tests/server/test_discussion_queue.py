@@ -365,7 +365,7 @@ class LoopTest(_QueueBase):
                                   side_effect=lambda s: calls.__setitem__(
                                       'save', calls['save'] + 1)), \
                 mock.patch.object(serve, '_state_abort',
-                                  side_effect=lambda s: calls.__setitem__(
+                                  side_effect=lambda: calls.__setitem__(
                                       'abort', calls['abort'] + 1)), \
                 mock.patch.object(serve, '_discussion_queue_pass',
                                   side_effect=fake_pass), \
@@ -381,7 +381,7 @@ class LoopTest(_QueueBase):
                                   side_effect=lambda s: calls.__setitem__(
                                       'save', calls['save'] + 1)), \
                 mock.patch.object(serve, '_state_abort',
-                                  side_effect=lambda s: calls.__setitem__(
+                                  side_effect=lambda: calls.__setitem__(
                                       'abort', calls['abort'] + 1)), \
                 mock.patch.object(serve, '_discussion_queue_pass',
                                   return_value={'removed': 0, 'requeued': 0,
@@ -588,7 +588,9 @@ class EdgeBranchTest(_QueueBase):
                                                asyncio.CancelledError()]):
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(serve._discussion_queue_loop())
-        abort.assert_called_once()
+        # No args: _state_abort() takes none, and passing the state here was
+        # the TypeError that leaked the lock in production (2026-12-09).
+        abort.assert_called_once_with()
         save.assert_not_called()
 
 
