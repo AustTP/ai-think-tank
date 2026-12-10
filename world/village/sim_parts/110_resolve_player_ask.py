@@ -148,6 +148,43 @@ def _file_block_change(state, issue_key, wanted, requester_id, kind, reason,
     return rid
 
 
+def _structured_mail_fields(agent, entry):
+    """Stamp the collaboration-layer fields (operator, 2026-12-10: M365-style
+    native build, see library/skills/collaboration-layer.md) onto a mailbox
+    entry ADDITIVELY: every existing producer keeps working (kind/text/
+    read/extras untouched) and every existing reader (.get('kind'),
+    .get('text'), .get('read')) keeps reading. New fields:
+      id          msg-<epoch>-<hex4> unique per entry
+      threadId    groups a conversation: cardKey -> issueKey -> taskId ->
+                  about, else th-solo-<id>. The dedup path and any thread
+                  viewer group on this.
+      from        sender id; 'system' for the many machinery notices that
+                  have no human sender. _deliver_mail maps payload sender.
+      to          [agent id] (the receiving mailbox's owner).
+      subject     entry subject, title, or a kind-derived default.
+      attachments [{name, path, size}] -- file references in the library
+                  or telegram-media; never inline content blobs.
+    Pure: mutates only `entry`. Returns the entry for chaining."""
+    if 'id' not in entry:
+        entry['id'] = 'msg-%d-%d' % (int(entry.get('ts') or time.time() * 1000),
+                                     random.getrandbits(32))
+    if 'threadId' not in entry:
+        card_ref = (entry.get('cardKey') or entry.get('issueKey')
+                    or entry.get('taskId') or entry.get('about'))
+        entry['threadId'] = ('th-%s' % str(card_ref)
+                             if card_ref else 'th-solo-%s' % entry['id'])
+    if 'from' not in entry:
+        entry['from'] = 'system'
+    if 'to' not in entry and isinstance(agent, dict) and agent.get('id'):
+        entry['to'] = [agent['id']]
+    if 'subject' not in entry:
+        entry['subject'] = (entry.get('title')
+                            or str(entry.get('kind') or 'message')
+                            .replace('_', ' ').title())
+    entry.setdefault('attachments', [])
+    return entry
+
+
 def _append_mailbox(agent, entry):
     """Append one entry to an agent's mailbox and trim to MAILBOX_KEEP_COUNT.
     Every mailbox write goes through here so retention is enforced on ALL
@@ -156,8 +193,12 @@ def _append_mailbox(agent, entry):
     originally forgot (audit). Every entry also carries the `read` flag the
     unread surfaces filter on: absent means unread to every reader
     (`.get('read')` is falsy), so stamping it here makes the flag uniform
-    across append paths instead of only the browser-mail and wake paths."""
+    across append paths instead of only the browser-mail and wake paths.
+    2026-12-10: entries are also stamped with the collaboration-layer
+    fields (id/threadId/from/to/subject/attachments) so threads, senders,
+    and attachments exist from day one; see _structured_mail_fields."""
     entry.setdefault('read', False)
+    _structured_mail_fields(agent, entry)
     mailbox = agent.setdefault('mailbox', [])
     mailbox.append(entry)
     if len(mailbox) > MAILBOX_KEEP_COUNT:
@@ -351,6 +392,13 @@ def _deliver_mail(state, agent_id, kind, payload=None, route_if_idle=True):
     if payload:
         for k in ('issueKey', 'taskId', 'about', 'wake'):
             if k in payload:
+                entry[k] = payload[k]
+        # Collaboration layer (2026-12-10): sender + card-thread linkage ride
+        # the same payload keys. 'from' names the sending agent (or 'player',
+        # 'operator'); 'cardKey' links the thread to a work card so a thread
+        # viewer can pull the card context alongside the conversation.
+        for k in ('from', 'cardKey', 'subject'):
+            if k in payload and payload[k]:
                 entry[k] = payload[k]
     _append_mailbox(a, entry)
     # Wake the affected agent to act on the mail. Waking from an off-duty
