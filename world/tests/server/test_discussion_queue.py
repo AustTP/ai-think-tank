@@ -139,7 +139,12 @@ class SchedulePassTest(_QueueBase):
         self.assertEqual(kwargs['attendees'], ['ada', 'ben'])
         self.assertTrue(kwargs['player_authored'])
         self.assertIn('READ: ' + doc_rel, kwargs['instructions'])
-        self.assertIn('discuss the plan', kwargs['instructions'])
+        self.assertNotIn('discuss the plan', kwargs['instructions'])
+        self.assertIn('discuss the plan', kwargs['description'])
+        self.assertIn(serve._discussion_queue_load()[0]['id'],
+                      kwargs['description'])
+        # Slice 3.6: the source document IS the meeting's shared screen.
+        self.assertEqual(kwargs['screen'], doc_rel)
         item = serve._discussion_queue_load()[0]
         self.assertEqual(item['status'], 'scheduled')
         self.assertEqual(item['taskTitle'],
@@ -158,6 +163,25 @@ class SchedulePassTest(_QueueBase):
                          serve._discussion_queue_load()[0]['id'])
         self.assertEqual(qm.call_count, 0)
         self.assertEqual(serve._discussion_queue_load()[0]['status'], 'queued')
+
+    def test_scheduler_conflict_defer_leaves_item_queued(self):
+        # queue_meeting returning None (slice 3 conflict check: a solo
+        # ceremony-busy attendee) must NOT mark the item scheduled -- it
+        # stays queued for a later pass, exactly like the Jev-outage path.
+        doc_rel = self._write_doc()
+        serve._discussion_queue_enqueue('Probe doc', doc_rel, '')
+        state = self._roster_state()
+        with mock.patch.object(serve, '_discussion_queue_pick_attendees',
+                               return_value=('june', ['ada'])), \
+                mock.patch('sim.queue_meeting', return_value=None) as qm:
+            summary = serve._discussion_queue_pass(state, now_ms=1_000)
+        self.assertIsNone(summary['scheduled'])
+        self.assertEqual(summary['deferred'],
+                         serve._discussion_queue_load()[0]['id'])
+        self.assertEqual(qm.call_count, 1)
+        item = serve._discussion_queue_load()[0]
+        self.assertEqual(item['status'], 'queued')
+        self.assertIsNone(item['scheduledAt'])
 
     def test_attendees_are_always_concrete_ids(self):
         # The meeting executor reads task['attendees'] as a list of roster

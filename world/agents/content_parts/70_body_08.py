@@ -471,8 +471,29 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
         agenda = agenda.replace('[FULL TRANSCRIPT]', '').replace('[full transcript]', '').strip()
     facilitator_id = task.get('facilitatorId')
     facilitator_name = _agent_name(snapshot, facilitator_id) if facilitator_id else name
+    # Meeting-request description (collaboration layer slice 3.5): the why and
+    # context behind the meeting, separate from the agenda (instructions). The
+    # scribe/panel writer sees it so the minutes state why the meeting was
+    # convened, not just what was discussed.
+    description = (task.get('description') or '').strip()
+    request_ctx = f'Description: {description}\n\n' if description else ''
+    # Shared screen (slice 3.6): a repo path every attendee is looking at.
+    # It shows in the prompt as the meeting's visual focus AND grounds the
+    # discussion as source material (same READ expansion the agenda gets);
+    # duplicate READs of the same path via the agenda are deduped by
+    # _meeting_read_paths.
+    screen = (task.get('screen') or '').strip()
+    screen_ctx = f'Shared screen: {screen}\n\n' if screen else ''
+    source_block = _meeting_source_material(
+        agenda + ('\nREAD: %s' % screen if screen else ''))
     attendee_names = [_agent_name(snapshot, aid)
                       for aid in (task.get('attendees') or [])]
+    # Slice 3.7: OPTIONAL attendees (attend only if able) get their own
+    # prompt line so the scribe records who was required vs optional.
+    optional_names = [_agent_name(snapshot, aid)
+                      for aid in (task.get('optionalAttendees') or [])]
+    optional_ctx = (f"Optional attendees: {', '.join(optional_names) or '(none)'}\n"
+                    if optional_names else '')
     if facilitator_name not in attendee_names:
         attendee_names = [facilitator_name] + attendee_names
 
@@ -509,10 +530,12 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
             'not summarize or compress the discussion into minutes. Do not '
             'invent facts that are not in the agenda or source.'
         )
-        user = (f"Panel: {title}\n\nAgenda and source material:\n{agenda or '(none given)'}"
-                f"{_meeting_source_material(agenda)}\n\n"
+        user = (f"Panel: {title}\n\n{request_ctx}{screen_ctx}"
+                f"Agenda and source material:\n{agenda or '(none given)'}"
+                f"{source_block}\n\n"
                 f"Facilitator: {facilitator_name}\n"
-                f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"
+                f"Attendees: {', '.join(attendee_names) or '(none)'}\n"
+                + optional_ctx +
                 'Write the full panel conversation now, with a speaker label on every turn.')
         max_tokens = 7000
     else:
@@ -525,10 +548,12 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
             'minutes now. Follow this playbook:\n\n'
             f'{minutes_guide}'
         )
-        user = (f"Meeting: {title}\n\nAgenda:\n{agenda or '(none given)'}"
-                f"{_meeting_source_material(agenda)}\n\n"
+        user = (f"Meeting: {title}\n\n{request_ctx}{screen_ctx}"
+                f"Agenda:\n{agenda or '(none given)'}"
+                f"{source_block}\n\n"
                 f"Facilitator: {facilitator_name}\n"
-                f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"
+                f"Attendees: {', '.join(attendee_names) or '(none)'}\n"
+                + optional_ctx +
                 'Write the minutes now.')
         max_tokens = 1200
     minutes = _plain_completion(tier_slug, [

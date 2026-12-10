@@ -519,6 +519,21 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         # (the assignment pin -- see _assign_due_item).
         'attendees': list((extra or {}).get('attendees') or []),
         'facilitatorId': (extra or {}).get('facilitatorId') or None,
+        # Collaboration layer (2026-12-10): mandatory meetings proceed with
+        # who is able -- the executor drops absentees' names into the
+        # transcript-readers list instead of rescheduling for them.
+        'mandatory': bool((extra or {}).get('mandatory')),
+        # Collaboration layer (2026-12-10): the meeting request's description
+        # (slice 3.5) rides onto the task so the card states the why/context
+        # as well as the facilitator's agenda.
+        'description': ((extra or {}).get('description') or '').strip() or None,
+        # Collaboration layer (2026-12-10): the meeting's shared screen
+        # (slice 3.6) rides onto the task -- the executor grounds the
+        # discussion on what every attendee is looking at.
+        'screen': ((extra or {}).get('screen') or '').strip() or None,
+        # Slice 3.7: OPTIONAL attendees (attend only if able) ride onto the
+        # task so the minutes can label who was optional.
+        'optionalAttendees': list((extra or {}).get('optionalAttendees') or []),
         'assignedTo': agent_id,
         'approvedTools': list((extra or {}).get('approvedTools') or []),
         'status': 'walking',

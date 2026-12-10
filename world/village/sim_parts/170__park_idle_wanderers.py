@@ -1131,6 +1131,20 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         # with an empty attendee list even though queue_work preserved them.
         'attendees': pick.get('attendees'),
         'facilitatorId': pick.get('facilitatorId'),
+        # Collaboration layer (2026-12-10): mandatory flag rides onto the
+        # assigned task so the executor proceeds with able attendees only.
+        'mandatory': pick.get('mandatory'),
+        # Collaboration layer (2026-12-10): the meeting request's description
+        # (slice 3.5) rides onto the assigned task -- dropping it here would
+        # leave the task with the agenda but not the why/context.
+        'description': pick.get('description'),
+        # Collaboration layer (2026-12-10): the meeting's shared screen
+        # (slice 3.6) rides onto the assigned task so the executor grounds
+        # the discussion on what everyone is looking at.
+        'screen': pick.get('screen'),
+        # Slice 3.7: OPTIONAL attendees ride onto the assigned task so the
+        # executor labels who was optional in the minutes.
+        'optionalAttendees': pick.get('optionalAttendees'),
         # DEV-109 continuity: the reissue chain's accumulated walk-failure
         # list rides onto the minted task so the park-after-3 bound counts
         # across generations (see assign_task / _requeue_unreachable_work).
