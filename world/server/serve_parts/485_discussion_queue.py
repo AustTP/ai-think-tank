@@ -400,11 +400,11 @@ async def _discussion_queue_loop():
                             or summary.get('scheduled')):
                         save_state_to_db(state)
                     else:
-                        _state_abort(state)
+                        _state_abort()
                     return summary
                 except Exception:
                     try:
-                        _state_abort(state)
+                        _state_abort()
                     except Exception:
                         pass
                     raise
