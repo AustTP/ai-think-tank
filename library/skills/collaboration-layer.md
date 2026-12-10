@@ -70,6 +70,14 @@ Notes (per agent):
    rescheduling.
 3. On-call agents are excluded from ordinary meeting attendee picks while
    on call (their calendar shows kind 'oncall', busy).
+4. Attendees can be REQUIRED or OPTIONAL (operator request, 2026-12-10):
+   an OPTIONAL attendee attends only if able. A busy or on-call optional
+   attendee is dropped (they read the transcript later) and never
+   triggers a defer; the 2+ ceremony quorum counts REQUIRED attendance
+   only. Required attendees keep rules 1-3. The split rides the card as
+   `attendees` (required) + `optionalAttendees`, and the executor's
+   prompt labels the optional attendees so minutes record who was
+   required vs optional.
 
 ## Meeting request fields (operator requirement, 2026-12-10)
 Every meeting request carries a SUBJECT and a DESCRIPTION:

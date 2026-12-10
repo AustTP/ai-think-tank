@@ -488,6 +488,12 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
         agenda + ('\nREAD: %s' % screen if screen else ''))
     attendee_names = [_agent_name(snapshot, aid)
                       for aid in (task.get('attendees') or [])]
+    # Slice 3.7: OPTIONAL attendees (attend only if able) get their own
+    # prompt line so the scribe records who was required vs optional.
+    optional_names = [_agent_name(snapshot, aid)
+                      for aid in (task.get('optionalAttendees') or [])]
+    optional_ctx = (f"Optional attendees: {', '.join(optional_names) or '(none)'}\n"
+                    if optional_names else '')
     if facilitator_name not in attendee_names:
         attendee_names = [facilitator_name] + attendee_names
 
@@ -528,7 +534,8 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
                 f"Agenda and source material:\n{agenda or '(none given)'}"
                 f"{source_block}\n\n"
                 f"Facilitator: {facilitator_name}\n"
-                f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"
+                f"Attendees: {', '.join(attendee_names) or '(none)'}\n"
+                + optional_ctx +
                 'Write the full panel conversation now, with a speaker label on every turn.')
         max_tokens = 7000
     else:
@@ -545,7 +552,8 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
                 f"Agenda:\n{agenda or '(none given)'}"
                 f"{source_block}\n\n"
                 f"Facilitator: {facilitator_name}\n"
-                f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"
+                f"Attendees: {', '.join(attendee_names) or '(none)'}\n"
+                + optional_ctx +
                 'Write the minutes now.')
         max_tokens = 1200
     minutes = _plain_completion(tier_slug, [

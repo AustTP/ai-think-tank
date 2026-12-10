@@ -627,6 +627,42 @@ class MeetingExecutor(unittest.TestCase):
             content._run_meeting_content(state, 'ada', task)
         self.assertNotIn('Description:', calls[0][1][1]['content'])
 
+    def test_optional_attendees_labeled_in_the_prompt(self):
+        # Slice 3.7: optional attendees get their own line so the scribe
+        # records who was required vs optional; absent field -> no line.
+        state = _seed()
+        task = self._task()
+        task['optionalAttendees'] = ['faye']
+        calls = []
+
+        def fake_call(model, messages, max_tokens):
+            calls.append((model, messages, max_tokens))
+            return _completion(_MINUTES)
+
+        with mock.patch.object(content._serve, '_task_budget_exhausted',
+                               return_value=False), \
+             mock.patch.object(content._serve, '_resolve_model_tier',
+                               return_value='test-tier'), \
+             mock.patch.object(content._serve, '_call_openrouter_sync',
+                               side_effect=fake_call), \
+             mock.patch.object(sim, '_store_content_result'):
+            content._run_meeting_content(state, 'ada', task)
+        user = calls[0][1][1]['content']
+        self.assertIn('Optional attendees: Faye', user)
+        state2 = _seed()
+        task2 = self._task()   # no optionalAttendees field at all
+        calls.clear()
+        with mock.patch.object(content._serve, '_task_budget_exhausted',
+                               return_value=False), \
+             mock.patch.object(content._serve, '_resolve_model_tier',
+                               return_value='test-tier'), \
+             mock.patch.object(content._serve, '_call_openrouter_sync',
+                               side_effect=fake_call), \
+             mock.patch.object(sim, '_store_content_result'):
+            content._run_meeting_content(state2, 'ada', task2)
+        self.assertNotIn('Optional attendees:',
+                         calls[0][1][1]['content'])
+
     def test_full_transcript_mode_writes_the_conversation_not_minutes(self):
         state = _seed()
         task = self._task()

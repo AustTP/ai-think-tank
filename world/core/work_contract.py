@@ -30,6 +30,7 @@ _WORK_CARD_FIELDS = (
     'standingTaskId', 'dependsOn', 'phase', 'phaseIndex', 'shadow', 'budgetUsd',
     'budgetBand', 'moonshot', 'lane', 'playerAuthored', 'attendees',
     'facilitatorId', 'mandatory', 'description', 'screen',
+    'optionalAttendees',
 )
 
 WORK_CONTRACTS = {

@@ -531,6 +531,9 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         # (slice 3.6) rides onto the task -- the executor grounds the
         # discussion on what every attendee is looking at.
         'screen': ((extra or {}).get('screen') or '').strip() or None,
+        # Slice 3.7: OPTIONAL attendees (attend only if able) ride onto the
+        # task so the minutes can label who was optional.
+        'optionalAttendees': list((extra or {}).get('optionalAttendees') or []),
         'assignedTo': agent_id,
         'approvedTools': list((extra or {}).get('approvedTools') or []),
         'status': 'walking',

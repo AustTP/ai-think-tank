@@ -835,6 +835,9 @@ def queue_work(state, items):
             # reads it as source material and shows it in the prompt, so the
             # minutes discuss what is on the screen, not just the agenda.
             'screen': (item.get('screen') or '').strip() or None,
+            # Slice 3.7: OPTIONAL attendees (attend only if able). Separate
+            # from the REQUIRED `attendees` list; rides the queue round trip.
+            'optionalAttendees': list(item.get('optionalAttendees') or []),
         }
         work_queue.append(work_contract.project('work_card', entry))
     return len(work_queue)
@@ -888,7 +891,7 @@ def queue_spike(state, title, room, budget_ms, now_ms=None, goal=None, instructi
 
 
 def _meeting_conflict_check(state, facilitator_id, attendees, now_ms,
-                            mandatory=False):
+                            mandatory=False, optional_attendees=None):
     """Collaboration layer slice 3 (operator, 2026-12-10; rules of record in
     library/skills/collaboration-layer.md):
 
@@ -903,19 +906,27 @@ def _meeting_conflict_check(state, facilitator_id, attendees, now_ms,
        meeting being deferred.
     3. On-call agents are never pulled from the pager by an ordinary
        meeting: they are dropped from the attendee list (mandatory or not).
+    4. Optional attendees (slice 3.7) attend only if able: a busy or
+       on-call optional attendee is dropped (they read the transcript
+       later) and NEVER triggers a defer or counts toward the 2+ quorum
+       that lets a required attendee's ceremony conflict through. Only
+       REQUIRED attendees drive the defer decision.
 
-    Returns (action, final_attendees):
-      ('go', attendees)            everyone able, proceed now
-      ('go', trimmed_attendees)    mandatory: busy/on-call dropped
-      ('defer', attendees)         solo ceremony-busy attendee
+    Returns (action, final_required, final_optional):
+      ('go', attendees, optional)      everyone able, proceed now
+      ('go', trimmed, optional)        busy/on-call dropped as the rules
+                                       dictate
+      ('defer', attendees, optional)   solo REQUIRED ceremony-busy attendee
     `defer` leaves the decision to the caller -- queue_meeting's default is
     to queue anyway (backlog-time slots are advisory), while live meeting
     conveners use it to bump the slot."""
     now_ms = int(now_ms or time.time() * 1000)
-    roster = [a for a in list(attendees or []) if a]
+    required = [a for a in list(attendees or []) if a]
+    optional = [a for a in list(optional_attendees or [])
+                if a and a != facilitator_id and a not in required]
     if mandatory:
         kept = []
-        for aid in roster:
+        for aid in required:
             if aid == facilitator_id:
                 kept.append(aid)  # the convenor is never dropped
                 continue
@@ -923,20 +934,28 @@ def _meeting_conflict_check(state, facilitator_id, attendees, now_ms,
             if 'oncall' in kinds or 'ceremony' in kinds or 'task' in kinds:
                 continue
             kept.append(aid)
-        return 'go', kept
+        kept_opt = []
+        for aid in optional:
+            if not _agent_busy_kinds(state, aid, now_ms):
+                kept_opt.append(aid)
+        return 'go', kept, kept_opt
     # Ordinary meeting: on-call agents are dropped (rule 3) even when the
-    # meeting would otherwise proceed.
-    oncall_pulled = [aid for aid in roster
+    # meeting would otherwise proceed; optional attendees attend only if
+    # able (rule 4) -- any busy kind drops them.
+    oncall_pulled = [aid for aid in required + optional
                      if aid != facilitator_id
                      and 'oncall' in _agent_busy_kinds(state, aid, now_ms)]
-    roster = [aid for aid in roster if aid not in oncall_pulled]
-    ceremony_busy = [aid for aid in roster
+    required = [aid for aid in required if aid not in oncall_pulled]
+    optional = [aid for aid in optional if aid not in oncall_pulled]
+    kept_opt = [aid for aid in optional
+                if not _agent_busy_kinds(state, aid, now_ms)]
+    ceremony_busy = [aid for aid in required
                      if aid != facilitator_id
                      and _agent_busy_kinds(state, aid, now_ms) == {'ceremony'}]
-    if roster and len(roster) <= 1 and ceremony_busy:
-        # Solo attendee is ceremony-busy: reschedule (rule 1).
-        return 'defer', roster
-    return 'go', roster
+    if required and len(required) <= 1 and ceremony_busy:
+        # Solo REQUIRED attendee is ceremony-busy: reschedule (rule 1).
+        return 'defer', required, optional
+    return 'go', required, kept_opt
 
 
 def queue_meeting(state, title, room, facilitator_id, attendees=None,
@@ -944,7 +963,7 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
                   project_label=None, notBefore=None, assigned_to=None,
                   lane=None, player_authored=False, budget_usd=None,
                   budget_ms=900_000, mandatory=False, description=None,
-                  screen=None):
+                  screen=None, optional_attendees=None):
     """Queue a deliberate MEETING card (taskType='meeting'): a
     conversation with a named facilitator and a resolved attendee
     list, held in a real room (pressoffice by default -- it has a
@@ -983,16 +1002,24 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
     to "agents share screens"): a repository path pinned on the card that
     every attendee is looking at during the meeting. The executor expands
     it as source material (same READ grounding as the agenda) and shows
-    it in the prompt, so the discussion happens over what is on screen."""
+    it in the prompt, so the discussion happens over what is on screen.
+
+    `optional_attendees` (slice 3.7) are OPTIONAL attendees: they attend
+    only if able. A busy or on-call optional attendee is dropped (they
+    read the transcript later) and never triggers a defer or counts
+    toward the 2+ quorum; REQUIRED attendees (the `attendees` list) keep
+    rules 1-3. The split rides the card as `attendees` + `optionalAttendees`
+    so the executor labels who was optional in the minutes."""
     if isinstance(attendees, (list, tuple)):
-        action, final_attendees = _meeting_conflict_check(
+        action, final_attendees, final_optional = _meeting_conflict_check(
             state, facilitator_id, attendees, now_ms,
-            mandatory=bool(mandatory))
+            mandatory=bool(mandatory), optional_attendees=optional_attendees)
         if action == 'defer':
-            # Solo ceremony-busy attendee: do not convene now. The caller
-            # (weekly queue sweep) re-attempts on a later pass.
+            # Solo REQUIRED ceremony-busy attendee: do not convene now. The
+            # caller (weekly queue sweep) re-attempts on a later pass.
             return None
         attendees = final_attendees
+        optional_attendees = final_optional
     return queue_work(state, [{
         'title': title,
         'room': room,
@@ -1026,6 +1053,11 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
         # looking at). Rides the card -> task chain; the executor grounds
         # the discussion on it like agenda READ directives.
         'screen': (screen or '').strip() or None,
+        # Slice 3.7: OPTIONAL attendees (attend only if able; never trigger
+        # a defer, never count toward the 2+ quorum). Separate from the
+        # REQUIRED `attendees` list so every existing reader stays intact.
+        'optionalAttendees': [a for a in list(optional_attendees or [])
+                              if a],
         # Player-authored provenance: True only when the PLAYER filed this
         # meeting (the player chat lane) -- see queue_work's whitelist
         # comment.
