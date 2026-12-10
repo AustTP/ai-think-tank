@@ -174,6 +174,11 @@ async def _lifespan(app):
     if TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_CHAT_IDS and not VILLAGE_MODE:
         telegram_task = asyncio.create_task(_telegram_poll_loop())
         print(f'[telegram] bridge active for {len(TELEGRAM_ALLOWED_CHAT_IDS)} allowlisted chat(s)', flush=True)
+    # Discussion queue (operator, 2026-12-09): Telegram is the intake path,
+    # so this sweep is org-level like the bridge -- it schedules the queued
+    # documents into meeting cards and clears discussed items.
+    discussion_queue_task = None if VILLAGE_MODE \
+        else asyncio.create_task(_discussion_queue_loop())
     webhook_task = None
     _webhook_active = [] if VILLAGE_MODE else active_webhook_channels()
     if _webhook_active:
@@ -280,6 +285,8 @@ async def _lifespan(app):
         owner_calendar_task.cancel()
     if telegram_task is not None:
         telegram_task.cancel()
+    if discussion_queue_task is not None:
+        discussion_queue_task.cancel()
     if webhook_task is not None:
         webhook_task.cancel()
     ask_drain_task.cancel()

@@ -132,7 +132,8 @@ class Lifespan(unittest.TestCase):
         for name in ('_health_check_loop', '_director_approval_loop', '_backup_loop',
                      '_log_prune_loop', '_model_tier_refresh_loop', '_calibration_loop',
                      '_weekly_review_loop', '_colab_failover_loop', '_colab_compute_idle_loop',
-                     '_telegram_poll_loop', '_pending_ask_drain_loop'):
+                     '_telegram_poll_loop', '_pending_ask_drain_loop',
+                     '_discussion_queue_loop'):
             patches.append(unittest.mock.patch.object(serve, name, _noop))
         if telegram:
             patches.append(unittest.mock.patch.object(serve, 'TELEGRAM_BOT_TOKEN', 'tok'))

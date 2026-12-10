@@ -403,7 +403,7 @@ class LifespanTest(unittest.TestCase):
             '_colab_compute_idle_loop', '_telegram_poll_loop',
             '_webhook_poll_loop', '_pending_ask_drain_loop',
             '_avatar_task_loop', '_rss_poll_loop', '_ws_supervisor_loop',
-            '_sim_watchdog_loop')
+            '_sim_watchdog_loop', '_discussion_queue_loop')
         fake_sim = types.ModuleType('sim')
         fake_sim._sim_loop = _noop
         with mock.patch.object(serve, '_ensure_runtime_schemas',
