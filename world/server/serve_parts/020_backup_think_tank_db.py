@@ -1427,7 +1427,33 @@ def _reconcile_task_archive(done):
             return False
         cached.update(changed)
         _bump_task_archive_rev()
+        _semantic_index_changed_tasks(changed)
         return True
+
+
+def _semantic_index_changed_tasks(changed):
+    """Keep the semantic_index lane current (skill
+    library/skills/semantic-index-lane.md; wired 2026-12-10 from the
+    G-Brain review takeaways). Every task the archive just landed gets its
+    title upserted -- the index was a one-off 30-day backfill before this;
+    now it tracks completion continuously, so pre-task recall ("what do I
+    know about this?") sees fresh history. Bounded to the newest 300 rows
+    per reconcile and fails soft: the embedding lane is derived data and a
+    dead API must never break the archive path."""
+    upsert = globals().get('semantic_upsert')
+    if not callable(upsert) or not changed:
+        return
+    try:
+        newest = sorted(changed.items(), key=lambda kv: kv[0])[-300:]
+        for tid, t in newest:
+            if not isinstance(t, dict):
+                continue
+            title = (t.get('title') or '').strip()
+            if not title:
+                continue
+            upsert('task_archive', tid, title, str(t.get('note') or '')[:400])
+    except Exception:
+        return
 
 
 # task_live (2026-11-27): the live working set is the last heavyweight the
