@@ -249,7 +249,11 @@ def _programs_pass(state, now_ms=None):
                 + (('Goal: ' + (program.get('goal') or '') + '\n') if program.get('goal') else '')
                 + (('Context files: ' + ', '.join('library/' + f for f in program.get('contextFiles') or [])
                     + '\n') if program.get('contextFiles') else ''))
-            minted += queue_meeting(
+            # Scheduler rules (collaboration layer, 2026-12-10): a deferred
+            # kickoff (solo ceremony-busy attendee) returns None -- the card
+            # is NOT minted this pass; the flag stays False so the next pass
+            # retries the convene.
+            kickoff_card = queue_meeting(
                 state,
                 title=f"[MEETING] {program.get('id')} kickoff: ownership "
                       f"and sequencing",
@@ -259,7 +263,11 @@ def _programs_pass(state, now_ms=None):
                 attendees=attendees,
                 facilitator_id=owner,
                 assigned_to=owner)
-            program['meetingCardMinted'] = True
+            if kickoff_card is not None:
+                minted += 1
+            # Only a MINTED card flips the flag; a deferred convene retries
+            # on the next pass (the flag gate at :218 requires it False).
+            program['meetingCardMinted'] = kickoff_card is not None
             _log_governance(state, None, 'program_meeting_card_minted',
                             {'id': program.get('id'), 'owner': owner,
                              'attendees': len(attendees)})

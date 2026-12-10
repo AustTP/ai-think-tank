@@ -818,6 +818,12 @@ def queue_work(state, items):
             # name the participants in the minutes it writes).
             'attendees': list(item.get('attendees') or []),
             'facilitatorId': item.get('facilitatorId') or None,
+            # Collaboration layer (2026-12-10): a MANDATORY meeting proceeds
+            # with who is able (busy/on-call agents dropped at the conflict
+            # check); the flag must survive the queue round trip so the
+            # task executor knows the meeting cannot be rescheduled for
+            # absentees -- they read the transcript instead.
+            'mandatory': bool(item.get('mandatory')),
         }
         work_queue.append(work_contract.project('work_card', entry))
     return len(work_queue)
@@ -870,11 +876,63 @@ def queue_spike(state, title, room, budget_ms, now_ms=None, goal=None, instructi
     }])
 
 
+def _meeting_conflict_check(state, facilitator_id, attendees, now_ms,
+                            mandatory=False):
+    """Collaboration layer slice 3 (operator, 2026-12-10; rules of record in
+    library/skills/collaboration-layer.md):
+
+    1. Sprint-ceremony conflicts: an agent busy ONLY with sprint attendance
+       (kind 'ceremony') must not be pulled away -- UNLESS more than one
+       person attends the call (2+ attendees proceed regardless of sprint
+       ceremonies). With a single ceremony-busy attendee, the meeting is
+       deferred: the caller re-queues it later (notBefore bump).
+    2. Mandatory meetings (scheduled items, time-sensitive matters) do NOT
+       drag busy agents in: they proceed with who IS able; ceremony-busy
+       and on-call attendees are dropped from the roster rather than the
+       meeting being deferred.
+    3. On-call agents are never pulled from the pager by an ordinary
+       meeting: they are dropped from the attendee list (mandatory or not).
+
+    Returns (action, final_attendees):
+      ('go', attendees)            everyone able, proceed now
+      ('go', trimmed_attendees)    mandatory: busy/on-call dropped
+      ('defer', attendees)         solo ceremony-busy attendee
+    `defer` leaves the decision to the caller -- queue_meeting's default is
+    to queue anyway (backlog-time slots are advisory), while live meeting
+    conveners use it to bump the slot."""
+    now_ms = int(now_ms or time.time() * 1000)
+    roster = [a for a in list(attendees or []) if a]
+    if mandatory:
+        kept = []
+        for aid in roster:
+            if aid == facilitator_id:
+                kept.append(aid)  # the convenor is never dropped
+                continue
+            kinds = _agent_busy_kinds(state, aid, now_ms)
+            if 'oncall' in kinds or 'ceremony' in kinds or 'task' in kinds:
+                continue
+            kept.append(aid)
+        return 'go', kept
+    # Ordinary meeting: on-call agents are dropped (rule 3) even when the
+    # meeting would otherwise proceed.
+    oncall_pulled = [aid for aid in roster
+                     if aid != facilitator_id
+                     and 'oncall' in _agent_busy_kinds(state, aid, now_ms)]
+    roster = [aid for aid in roster if aid not in oncall_pulled]
+    ceremony_busy = [aid for aid in roster
+                     if aid != facilitator_id
+                     and _agent_busy_kinds(state, aid, now_ms) == {'ceremony'}]
+    if roster and len(roster) <= 1 and ceremony_busy:
+        # Solo attendee is ceremony-busy: reschedule (rule 1).
+        return 'defer', roster
+    return 'go', roster
+
+
 def queue_meeting(state, title, room, facilitator_id, attendees=None,
                   now_ms=None, goal=None, instructions=None,
                   project_label=None, notBefore=None, assigned_to=None,
                   lane=None, player_authored=False, budget_usd=None,
-                  budget_ms=900_000):
+                  budget_ms=900_000, mandatory=False):
     """Queue a deliberate MEETING card (taskType='meeting'): a
     conversation with a named facilitator and a resolved attendee
     list, held in a real room (pressoffice by default -- it has a
@@ -891,7 +949,24 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
     is the agent who convenes it; _assign_due_item PINS the card to
     them (waking them off-duty if needed) the same way an incident
     pins to the on-call. `budget_ms` defaults to a 15-minute box --
-    the work cycle only needs to cover one minutes-writing call."""
+    the work cycle only needs to cover one minutes-writing call.
+
+    Scheduler rules (collaboration layer slice 3, 2026-12-10): when
+    `attendees` is a CONCRETE id list, `_meeting_conflict_check` applies
+    the operator's calendar rules before the card is minted -- on-call
+    attendees are dropped, a solo ceremony-busy attendee defers the
+    meeting, and `mandatory=True` proceeds with whoever is able (busy
+    agents dropped, they read the transcript later). Scope strings are
+    resolved at grooming, so the check does not see them here."""
+    if isinstance(attendees, (list, tuple)):
+        action, final_attendees = _meeting_conflict_check(
+            state, facilitator_id, attendees, now_ms,
+            mandatory=bool(mandatory))
+        if action == 'defer':
+            # Solo ceremony-busy attendee: do not convene now. The caller
+            # (weekly queue sweep) re-attempts on a later pass.
+            return None
+        attendees = final_attendees
     return queue_work(state, [{
         'title': title,
         'room': room,
@@ -913,6 +988,10 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
         'notBefore': notBefore,
         'assignedTo': assigned_to or None,
         'lane': lane,
+        # Collaboration layer (2026-12-10): a mandatory meeting (scheduled
+        # item / time-sensitive matter) proceeds with who is able; busy
+        # agents read the transcript later instead of being pulled away.
+        'mandatory': bool(mandatory),
         # Player-authored provenance: True only when the PLAYER filed this
         # meeting (the player chat lane) -- see queue_work's whitelist
         # comment.

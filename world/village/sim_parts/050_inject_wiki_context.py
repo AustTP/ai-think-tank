@@ -519,6 +519,10 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         # (the assignment pin -- see _assign_due_item).
         'attendees': list((extra or {}).get('attendees') or []),
         'facilitatorId': (extra or {}).get('facilitatorId') or None,
+        # Collaboration layer (2026-12-10): mandatory meetings proceed with
+        # who is able -- the executor drops absentees' names into the
+        # transcript-readers list instead of rescheduling for them.
+        'mandatory': bool((extra or {}).get('mandatory')),
         'assignedTo': agent_id,
         'approvedTools': list((extra or {}).get('approvedTools') or []),
         'status': 'walking',

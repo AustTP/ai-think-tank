@@ -1131,6 +1131,9 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         # with an empty attendee list even though queue_work preserved them.
         'attendees': pick.get('attendees'),
         'facilitatorId': pick.get('facilitatorId'),
+        # Collaboration layer (2026-12-10): mandatory flag rides onto the
+        # assigned task so the executor proceeds with able attendees only.
+        'mandatory': pick.get('mandatory'),
         # DEV-109 continuity: the reissue chain's accumulated walk-failure
         # list rides onto the minted task so the park-after-3 bound counts
         # across generations (see assign_task / _requeue_unreachable_work).

@@ -29,7 +29,7 @@ _WORK_CARD_FIELDS = (
     'bestEffort', 'reviewAuthorId', 'checklist', 'pipelineStep', 'kbClass',
     'standingTaskId', 'dependsOn', 'phase', 'phaseIndex', 'shadow', 'budgetUsd',
     'budgetBand', 'moonshot', 'lane', 'playerAuthored', 'attendees',
-    'facilitatorId',
+    'facilitatorId', 'mandatory',
 )
 
 WORK_CONTRACTS = {
