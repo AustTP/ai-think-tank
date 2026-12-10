@@ -38,11 +38,14 @@ class YoutubeStandby(unittest.TestCase):
         self.assertEqual(calls, [serve.YOUTUBE_SESSION])
 
     def test_warm_provisions_then_installs(self):
-        # ensure_session ok -> one exec that reports ffmpeg present.
+        # ensure_session ok -> one exec that reports the stack state (with a
+        # JS runtime: yt-dlp needs one for YouTube extraction since 2026.12).
         with mock.patch.object(serve, '_colab_standby_ensure_session',
                                return_value=(True, 'ok')) as ens, \
-             mock.patch.object(serve, '_colab_cli',
-                               return_value=(0, '"ffmpeg": true')) as cli:
+             mock.patch.object(
+                 serve, '_colab_cli',
+                 return_value=(0, '{"ffmpeg": true, "deno": false, '
+                                  '"node": true}')) as cli:
             ok, tail = serve._youtube_standby_warm()
         self.assertTrue(ok)
         ens.assert_called_once()
