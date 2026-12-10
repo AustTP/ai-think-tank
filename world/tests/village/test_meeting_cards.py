@@ -532,6 +532,51 @@ class MeetingExecutor(unittest.TestCase):
                       'what shipped, what slowed us down.'):
             self.assertIn(token, user)
 
+    def test_meeting_request_description_reaches_the_prompt(self):
+        # Slice 3.5: the task's description (why/context) shows up in the
+        # prompt distinct from the agenda; no description -> no Description
+        # line (cards from before the field existed keep their shape).
+        state = _seed()
+        task = self._task()
+        task['description'] = 'Why: sprint 4 kickoff needs alignment.'
+        calls = []
+
+        def fake_call(model, messages, max_tokens):
+            calls.append((model, messages, max_tokens))
+            return _completion(_MINUTES)
+
+        with mock.patch.object(content._serve, '_task_budget_exhausted',
+                               return_value=False), \
+             mock.patch.object(content._serve, '_resolve_model_tier',
+                               return_value='test-tier'), \
+             mock.patch.object(content._serve, '_call_openrouter_sync',
+                               side_effect=fake_call), \
+             mock.patch.object(sim, '_store_content_result'):
+            content._run_meeting_content(state, 'ada', task)
+        user = calls[0][1][1]['content']
+        self.assertIn('Description: Why: sprint 4 kickoff needs alignment.',
+                      user)
+        self.assertIn('Agenda: what shipped, what slowed us down.', user)
+
+    def test_task_without_description_has_no_description_line(self):
+        state = _seed()
+        task = self._task()
+        calls = []
+
+        def fake_call(model, messages, max_tokens):
+            calls.append((model, messages, max_tokens))
+            return _completion(_MINUTES)
+
+        with mock.patch.object(content._serve, '_task_budget_exhausted',
+                               return_value=False), \
+             mock.patch.object(content._serve, '_resolve_model_tier',
+                               return_value='test-tier'), \
+             mock.patch.object(content._serve, '_call_openrouter_sync',
+                               side_effect=fake_call), \
+             mock.patch.object(sim, '_store_content_result'):
+            content._run_meeting_content(state, 'ada', task)
+        self.assertNotIn('Description:', calls[0][1][1]['content'])
+
     def test_full_transcript_mode_writes_the_conversation_not_minutes(self):
         state = _seed()
         task = self._task()

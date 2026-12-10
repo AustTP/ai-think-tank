@@ -71,6 +71,16 @@ Notes (per agent):
 3. On-call agents are excluded from ordinary meeting attendee picks while
    on call (their calendar shows kind 'oncall', busy).
 
+## Meeting request fields (operator requirement, 2026-12-10)
+Every meeting request carries a SUBJECT and a DESCRIPTION:
+- `title` = the subject line (what the meeting is called).
+- `description` = the why and the context behind the meeting (why it was
+  convened, what it is about), distinct from `instructions`, which stays
+  the facilitator's execution agenda. The executor's prompt shows the
+  description above the agenda so minutes state the why, not just the
+  what. The field rides the card -> queue -> task chain (whitelist:
+  `_WORK_CARD_FIELDS`, `queue_work`, `_assign_due_item`, `assign_task`).
+
 ## Meeting artifacts
 - Transcripts: the executor already supports [FULL TRANSCRIPT]; persist
   the transcript + minutes as a Library artifact and mail a link to every

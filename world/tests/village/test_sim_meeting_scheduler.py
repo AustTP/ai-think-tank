@@ -121,5 +121,54 @@ class QueueMeetingRules(unittest.TestCase):
         self.assertIsNotNone(card)
 
 
+class MeetingRequestFields(unittest.TestCase):
+    """Slice 3.5 (operator, 2026-12-10): meeting requests carry a SUBJECT
+    (title) and a DESCRIPTION (the why/context), distinct from the
+    facilitator's instructions (the execution agenda)."""
+
+    def _state(self):
+        return {'agents': {'ada': {'id': 'ada', 'name': 'Ada',
+                                   'teamId': 'ben'}},
+                'tasks': {}, 'workQueue': [], 'taskIdSeq': 0,
+                'sprints': {}, 'scheduledItems': [], 'agentRoster': [],
+                'teams': []}
+
+    def test_description_rides_the_card(self):
+        state = self._state()
+        card = sim.queue_meeting(
+            state, 'Sync', 'pressoffice', 'ben', ['ada'], now_ms=1000,
+            instructions='Discuss the sync agenda.',
+            description='Why: sprint 4 kickoff needs alignment.')
+        self.assertIsNotNone(card)
+        self.assertEqual(state['workQueue'][0]['description'],
+                         'Why: sprint 4 kickoff needs alignment.')
+        # The agenda and the description stay distinct fields.
+        self.assertEqual(state['workQueue'][0]['instructions'],
+                         'Discuss the sync agenda.')
+        self.assertEqual(state['workQueue'][0]['title'], 'Sync')
+
+    def test_description_defaults_to_none(self):
+        state = self._state()
+        sim.queue_meeting(state, 'Sync', 'pressoffice', 'ben', ['ada'],
+                          now_ms=1000)
+        self.assertIsNone(state['workQueue'][0]['description'])
+
+    def test_description_whitespace_collapses_to_none(self):
+        state = self._state()
+        sim.queue_meeting(state, 'Sync', 'pressoffice', 'ben', ['ada'],
+                          now_ms=1000, description='   \n  ')
+        self.assertIsNone(state['workQueue'][0]['description'])
+
+    def test_description_is_whitelisted_through_the_contract(self):
+        # work_contract.project must NOT strip the new field off the card.
+        state = self._state()
+        sim.queue_meeting(state, 'Sync', 'pressoffice', 'ben', ['ada'],
+                          now_ms=1000, description='why the meeting exists')
+        card = state['workQueue'][0]
+        self.assertIn('description', card)
+        self.assertEqual(card['description'], 'why the meeting exists')
+        self.assertIn('mandatory', card)
+
+
 if __name__ == '__main__':
     unittest.main()

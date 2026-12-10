@@ -471,6 +471,12 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
         agenda = agenda.replace('[FULL TRANSCRIPT]', '').replace('[full transcript]', '').strip()
     facilitator_id = task.get('facilitatorId')
     facilitator_name = _agent_name(snapshot, facilitator_id) if facilitator_id else name
+    # Meeting-request description (collaboration layer slice 3.5): the why and
+    # context behind the meeting, separate from the agenda (instructions). The
+    # scribe/panel writer sees it so the minutes state why the meeting was
+    # convened, not just what was discussed.
+    description = (task.get('description') or '').strip()
+    request_ctx = f'Description: {description}\n\n' if description else ''
     attendee_names = [_agent_name(snapshot, aid)
                       for aid in (task.get('attendees') or [])]
     if facilitator_name not in attendee_names:
@@ -509,7 +515,8 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
             'not summarize or compress the discussion into minutes. Do not '
             'invent facts that are not in the agenda or source.'
         )
-        user = (f"Panel: {title}\n\nAgenda and source material:\n{agenda or '(none given)'}"
+        user = (f"Panel: {title}\n\n{request_ctx}"
+                f"Agenda and source material:\n{agenda or '(none given)'}"
                 f"{_meeting_source_material(agenda)}\n\n"
                 f"Facilitator: {facilitator_name}\n"
                 f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"
@@ -525,7 +532,8 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
             'minutes now. Follow this playbook:\n\n'
             f'{minutes_guide}'
         )
-        user = (f"Meeting: {title}\n\nAgenda:\n{agenda or '(none given)'}"
+        user = (f"Meeting: {title}\n\n{request_ctx}"
+                f"Agenda:\n{agenda or '(none given)'}"
                 f"{_meeting_source_material(agenda)}\n\n"
                 f"Facilitator: {facilitator_name}\n"
                 f"Attendees: {', '.join(attendee_names) or '(none)'}\n\n"

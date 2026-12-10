@@ -1134,6 +1134,10 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         # Collaboration layer (2026-12-10): mandatory flag rides onto the
         # assigned task so the executor proceeds with able attendees only.
         'mandatory': pick.get('mandatory'),
+        # Collaboration layer (2026-12-10): the meeting request's description
+        # (slice 3.5) rides onto the assigned task -- dropping it here would
+        # leave the task with the agenda but not the why/context.
+        'description': pick.get('description'),
         # DEV-109 continuity: the reissue chain's accumulated walk-failure
         # list rides onto the minted task so the park-after-3 bound counts
         # across generations (see assign_task / _requeue_unreachable_work).

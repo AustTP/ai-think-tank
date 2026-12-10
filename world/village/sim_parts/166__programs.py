@@ -259,6 +259,13 @@ def _programs_pass(state, now_ms=None):
                       f"and sequencing",
                 room='pressoffice',
                 instructions=instructions,
+                # Slice 3.5: the kickoff meeting request carries a
+                # description (the why) distinct from the agenda above.
+                description=(
+                    f"Kickoff of MOONSHOT program {program.get('id')} ("
+                    + (program.get('title') or '') + "). The planning card "
+                    "landed; this meeting ratifies per-piece ownership and "
+                    "sequencing before the engine mints the piece cards."),
                 goal=program.get('goal'),
                 attendees=attendees,
                 facilitator_id=owner,

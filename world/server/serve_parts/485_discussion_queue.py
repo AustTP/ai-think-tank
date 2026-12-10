@@ -332,12 +332,15 @@ def _discussion_queue_pass(state, now_ms=None):
             summary['deferred'] = it.get('id')
             continue  # Jev outage this pass -- item stays queued, no meeting
         title = _discussion_task_title(it)
-        agenda = (
+        # Slice 3.5: meeting requests carry a subject (title) and a
+        # description (the why/context). The operator notes ARE the why; the
+        # facilitator's instructions stay the execution agenda (read the doc).
+        description = (
             f"Operator-requested discussion (discussion queue item "
-            f"{it.get('id')}). Read the source document and discuss it. "
-            f"Operator notes: {(it.get('notes') or '(none given)')}\n"
-            f"READ: {relpath}")
-        _sim.queue_meeting(
+            f"{it.get('id')}). Operator notes: "
+            f"{(it.get('notes') or '(none given)')}")
+        agenda = f"READ: {relpath}"
+        scheduled = _sim.queue_meeting(
             state,
             title=title,
             room='pressoffice',
@@ -351,9 +354,17 @@ def _discussion_queue_pass(state, now_ms=None):
             attendees=attendees or [facilitator],
             now_ms=now_ms,
             instructions=agenda,
+            description=description,
             assigned_to=facilitator,
             player_authored=True,
             budget_usd=_DISCUSSION_MEETING_BUDGET_USD)
+        if scheduled is None:
+            # Slice 3 scheduler rules: a solo ceremony-busy attendee deferred
+            # the meeting, so no card was minted. The item stays queued and a
+            # later pass re-attempts -- marking it scheduled here would leave
+            # it stranded with no task behind it.
+            summary['deferred'] = it.get('id')
+            continue
         it['status'] = 'scheduled'
         it['scheduledAt'] = now_ms
         it['taskTitle'] = title

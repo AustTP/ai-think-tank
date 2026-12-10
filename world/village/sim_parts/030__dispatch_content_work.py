@@ -824,6 +824,12 @@ def queue_work(state, items):
             # task executor knows the meeting cannot be rescheduled for
             # absentees -- they read the transcript instead.
             'mandatory': bool(item.get('mandatory')),
+            # Collaboration layer (2026-12-10): a meeting request carries a
+            # DESCRIPTION -- the why/context (slice 3.5), distinct from the
+            # facilitator's `instructions` (the execution agenda). Rides the
+            # queue round trip so the card the agents see states the reason
+            # for the meeting, not just the agenda.
+            'description': (item.get('description') or '').strip() or None,
         }
         work_queue.append(work_contract.project('work_card', entry))
     return len(work_queue)
@@ -932,7 +938,7 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
                   now_ms=None, goal=None, instructions=None,
                   project_label=None, notBefore=None, assigned_to=None,
                   lane=None, player_authored=False, budget_usd=None,
-                  budget_ms=900_000, mandatory=False):
+                  budget_ms=900_000, mandatory=False, description=None):
     """Queue a deliberate MEETING card (taskType='meeting'): a
     conversation with a named facilitator and a resolved attendee
     list, held in a real room (pressoffice by default -- it has a
@@ -957,7 +963,15 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
     attendees are dropped, a solo ceremony-busy attendee defers the
     meeting, and `mandatory=True` proceeds with whoever is able (busy
     agents dropped, they read the transcript later). Scope strings are
-    resolved at grooming, so the check does not see them here."""
+    resolved at grooming, so the check does not see them here.
+
+    `title` is the meeting request's SUBJECT line; `description` is the
+    request's DESCRIPTION (operator requirement, 2026-12-10: meeting
+    requests carry a subject and a description) -- the why and the
+    context behind the meeting, distinct from `instructions`, which
+    stays the facilitator's execution agenda. The description rides
+    the card -> task chain and the executor folds it into the agenda
+    it convenes on."""
     if isinstance(attendees, (list, tuple)):
         action, final_attendees = _meeting_conflict_check(
             state, facilitator_id, attendees, now_ms,
@@ -992,6 +1006,10 @@ def queue_meeting(state, title, room, facilitator_id, attendees=None,
         # item / time-sensitive matter) proceeds with who is able; busy
         # agents read the transcript later instead of being pulled away.
         'mandatory': bool(mandatory),
+        # Meeting-request description (operator, 2026-12-10): the why and
+        # context behind the meeting, distinct from `instructions` (the
+        # facilitator's agenda). Rides the card -> task chain.
+        'description': (description or '').strip() or None,
         # Player-authored provenance: True only when the PLAYER filed this
         # meeting (the player chat lane) -- see queue_work's whitelist
         # comment.
