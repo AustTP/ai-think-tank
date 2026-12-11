@@ -29,3 +29,32 @@ def test_deletion_only_change_is_refused():
     after = _manifest({'b.py': b'two'})
     problem = content._deliverable_problem(before, after)
     assert problem and 'deletes' in problem and 'feedback.html' in problem
+
+
+def test_top_level_test_tree_is_refused():
+    # Live 2026-12-11: fix cards kept writing tests/ at the repo root
+    # (tests/test_health_main.py, task-39701); the repo has no top-level
+    # tests tree and CI runs only the world/ suites, so those files were
+    # dead on arrival.
+    before = _manifest({'world/serve.py': b'one'})
+    after = _manifest({'world/serve.py': b'one changed',
+                       'tests/test_health_main.py': b'test'})
+    problem = content._deliverable_problem(before, after)
+    assert problem and 'tracked tree' in problem \
+        and 'tests/test_health_main.py' in problem
+
+
+def test_root_module_change_still_allowed():
+    # health.py and the config files are tracked at the root: a change to
+    # a root-level file (no directory) is not a layout violation.
+    before = _manifest({'health.py': b'one'})
+    after = _manifest({'health.py': b'one changed'})
+    assert content._deliverable_problem(before, after) is None
+
+
+def test_tracked_trees_are_allowed():
+    before = _manifest({})
+    after = _manifest({'world/tests/core/test_x.py': b'test',
+                       'docs/notes.md': b'doc',
+                       'scripts/check.py': b'script'})
+    assert content._deliverable_problem(before, after) is None

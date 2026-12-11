@@ -294,6 +294,49 @@ class ChangeLaneProcess(unittest.TestCase):
         self.assertFalse(any(
             'no preserved sandbox' in str(c) for c in log.call_args_list))
 
+    def test_local_test_slice_runs_from_sandbox_world(self):
+        # Live 2026-12-11, task-39721: the slice ran from the sandbox ROOT,
+        # where staged_work's guard ignores world/*, so pytest collected 0
+        # and the job blocked. From world/ the guard is out of scope.
+        import shutil
+        import tempfile
+        sandbox = tempfile.mkdtemp(prefix='lane-slice-')
+        self.addCleanup(shutil.rmtree, sandbox, ignore_errors=True)
+        os.makedirs(os.path.join(sandbox, 'world'))
+        pytest_calls = []
+
+        def git(args, timeout=300, cwd=None, env_extra=None):
+            if 'pytest' in args:
+                pytest_calls.append((list(args), cwd))
+                return (0, 'ok')
+            if '--count' in args:
+                return (0, '2')
+            if args and args[-1] == 'HEAD':
+                return (0, 'abc123')
+            if '--name-only' in args:
+                return (0, 'world/server/serve.py')
+            return (0, '')
+
+        rec = []
+        with mock.patch.object(serve, '_change_lane_sandbox_for',
+                               return_value=sandbox), \
+                mock.patch.object(serve, '_change_lane_run',
+                                  side_effect=git), \
+                mock.patch.object(serve, '_change_lane_api',
+                                  side_effect=_api_caller(rec)), \
+                mock.patch.object(serve, '_jev_quorum_choice_sync',
+                                  return_value=('approve', 0.99, 0)), \
+                mock.patch.object(serve, '_effective_safety_confidence',
+                                  return_value=0.9), \
+                mock.patch.object(serve, 'log_action'):
+            serve._change_lane_process(dict(_J))
+        self.assertEqual(len(pytest_calls), 1)
+        args, cwd = pytest_calls[0]
+        self.assertIn('tests/server', args)
+        self.assertNotIn('world/tests/server', args)
+        self.assertIn('--confcutdir', args)
+        self.assertEqual(cwd, os.path.join(sandbox, 'world'))
+
     def test_pr_create_failure_is_logged(self):
         def api(method, path, body=None):
             rec.append((method, path, body))
