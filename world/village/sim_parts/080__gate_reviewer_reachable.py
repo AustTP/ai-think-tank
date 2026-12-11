@@ -305,11 +305,50 @@ def _close_gated_story(state, parent):
             gap = _gap(parent)
         except Exception:
             gap = 'no saved deliverable'
+        gate = dict(parent.get('_peerGate') or {})
+        # An ESCALATED close that the evidence gate refuses must not return to
+        # the review loop. The cycle cap already decided the story ships as-is,
+        # the repair chain is typically pattern-suppressed by then (no fix card
+        # can ever mint again), and the author is long released -- sending the
+        # story back re-mints review twins every 30 min forever (live
+        # 2026-12-11 task-39701: auto-closed at cycle 8, close refused 'no
+        # saved Library artifact', then task_review_requeued every 30 min for
+        # 12+ hours while felix/leo re-reviewed the same broken tree). Park it
+        # for operator promotion instead: visible in the parking lot, one
+        # director note, digest row -- never a silent loop.
+        if gate.get('escalated'):
+            import time as _ctime
+            now_ms = int(_ctime.time() * 1000)
+            parent['status'] = 'cancelled'
+            parent['lane'] = 'parking-lot'
+            parent['parkedAt'] = now_ms
+            parent['parkedReason'] = (
+                f'gate close refused after escalation: {gap}')[:200]
+            parent['failNote'] = ('Escalated close refused: the story carries '
+                                  f'no saved deliverable ({gap}). Parked for '
+                                  'operator promotion.')
+            parent['_peerGate'] = gate
+            try:
+                _notify_card_failure(
+                    state, parent,
+                    f'escalated close refused ({gap}); parked for operator '
+                    'promotion instead of looping reviews',
+                    category='parked', now_ms=now_ms)
+            except Exception:
+                pass  # the park itself must never depend on the pager
+            try:
+                from serve import log_action
+                log_action(None, 'task_parked_gate_refused',
+                           {'taskId': tid, 'title': title, 'gap': gap,
+                            'cycles': gate.get('cycleCount')},
+                           authorized=True)
+            except Exception:
+                pass
+            return False
         parent['status'] = 'needs_review'
         parent['deliveryState'] = 'awaiting_review'
         parent['failNote'] = ('Peer gate close refused: the story carries no '
                               f'saved deliverable ({gap}).')
-        gate = dict(parent.get('_peerGate') or {})
         gate['approvals'] = 0
         gate['approvers'] = []
         parent['_peerGate'] = gate

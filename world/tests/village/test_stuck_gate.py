@@ -243,6 +243,48 @@ class StuckGateSweep(unittest.TestCase):
         rep.assert_not_called()
         self.assertFalse(task['_peerGate'].get('approvals'))
 
+    def test_escalated_refused_close_parks_instead_of_looping(self):
+        # Live 2026-12-11 (task-39701): the cycle cap auto-closed the story,
+        # the evidence gate refused ('no saved Library artifact'), and the
+        # close sent the story back to a gate whose repair chain was
+        # pattern-suppressed -- so review twins re-minted every 30 min for
+        # 12+ hours against the same broken tree. An escalated close that is
+        # refused must park the story for operator promotion instead.
+        state = _state()
+        _gated_task(state)  # no reportPath, no note: no evidence
+        state['tasks']['task-1']['_peerGate']['escalated'] = True
+        state['tasks']['task-1']['_peerGate']['cycleCount'] = 8
+        with unittest.mock.patch.object(serve, 'log_action') as la, \
+                unittest.mock.patch.object(sim, '_notify_card_failure') as nf, \
+                unittest.mock.patch.object(sim, '_deliver_card_report') as rep:
+            ok = sim._close_gated_story(state, state['tasks']['task-1'])
+        self.assertFalse(ok)
+        task = state['tasks']['task-1']
+        self.assertEqual(task['status'], 'cancelled',
+                         'an escalated refused close parks, never re-loops')
+        self.assertEqual(task['lane'], 'parking-lot')
+        self.assertIn('escalation', task.get('parkedReason') or '')
+        self.assertIn('task_parked_gate_refused',
+                      [c[0][1] for c in la.call_args_list])
+        nf.assert_called_once()
+        rep.assert_not_called()
+
+    def test_escalated_refused_close_with_evidence_still_ships(self):
+        # The park fires only on the hollow case: an escalated gate whose
+        # story carries a real deliverable closes done exactly as before.
+        state = _state()
+        _gated_task(state, taskType='task', deliverable='report',
+                    reportPath='archive/report.md',
+                    note='Submitted the change request report.')
+        state['tasks']['task-1']['_peerGate']['escalated'] = True
+        with unittest.mock.patch.object(sim, '_research_provenance_gap',
+                                        return_value=None), \
+                unittest.mock.patch.object(serve, 'log_action'), \
+                unittest.mock.patch.object(sim, '_deliver_card_report'):
+            ok = sim._close_gated_story(state, state['tasks']['task-1'])
+        self.assertTrue(ok)
+        self.assertEqual(state['tasks']['task-1']['status'], 'done')
+
     def test_gate_close_with_evidence_still_closes(self):
         # Positive control: a story carrying a real report artifact + note
         # closes as before (the refusal only fires on the hollow case). Same
