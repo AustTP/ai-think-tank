@@ -593,7 +593,7 @@ def _run_research_bare_content(snapshot, agent_id, task, base_ctx=None):
 # /api/execute calls (probe-before-writing, heredoc-continuation, orphaned and
 # phantom script detection) and /api/chat for the code itself.
 WORKROOM_SANDBOX_ID = 'workroom-shared'      # index.html WORKROOM_SANDBOX_ID
-CODE_CONTINUATION_ATTEMPTS = 2               # tasks.js:1536 (mirror; JS side stays at these defaults)
+CODE_CONTINUATION_ATTEMPTS = 4               # raised from the tasks.js:1536 mirror's 2 (live 2026-12-11: every JUNE-138/139 coding worker burned its 2 turns on orientation alone -- claim, ls, note-only refusal within 60s -- so no organic codePublished completion can fit; the server lane runs test-first fixes on this repo, which needs more turns than the client's single-file mirror; 4 keeps the 32k-token ceiling bounded)
 MAX_CODE_REPAIR_ROUNDS = 2                    # invalid command / shell syntax / missing tests
 MAX_CODE_PROBE_ROUNDS = 3                    # tasks.js:1547 (mirror)
 MAX_CODE_COLAB_ROUNDS = 3                    # code-lane Colab compute rounds (mirrors probe rounds)
