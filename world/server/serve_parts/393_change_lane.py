@@ -77,7 +77,17 @@ def _change_lane_run(args, timeout=300, cwd=None, env_extra=None):
             env.update(env_extra)
         proc = subprocess.run(
             args, capture_output=True, timeout=timeout, cwd=cwd, env=env)
-        return proc.returncode, _change_lane_scrub(proc.stdout.decode(errors='replace'))
+        out = proc.stdout.decode(errors='replace')
+        # On failure the diagnostic usually lives on stderr (live 2026-12-11,
+        # task-39549: every non-docs lane job blocked with an EMPTY tail
+        # because pytest's crash went to stderr and only stdout was
+        # captured). On success callers PARSE stdout (rev-list --count,
+        # rev-parse, diff --name-only), so stderr only joins a failed run.
+        if proc.returncode != 0:
+            err = proc.stderr.decode(errors='replace')
+            if err.strip():
+                out = out + '\n' + err
+        return proc.returncode, _change_lane_scrub(out)
     except Exception as e:
         return 1, f'git failed: {e}'
 
@@ -125,12 +135,21 @@ def _change_lane_sandbox_for(task):
     task_id = task.get('taskId') or task.get('id') or ''
     digits = re.sub(r'\D', '', str(task_id))[-7:]
     base = SANDBOXES_DIR  # absolute (00_header), CWD-independent
+    # Fix/QA cards complete in the ROOT STORY's worktree (_review_sandbox_id
+    # walks the reviewOf chain back to the story root), so the same id the
+    # executor resolved must be probed here too. Before this the lane only
+    # looked for story-task-<fix-card-id>, never found it, and every
+    # fix-card delivery skipped as "no preserved sandbox workspace found"
+    # (live 2026-12-11: 54 of 71 enqueued lane jobs skipped).
+    digits_extra = re.sub(r'\D', '', str(task.get('reviewOf') or ''))[-7:]
     candidates = []
     if task.get('sandboxId'):
         candidates.append(os.path.join(base, task['sandboxId']))
-    for prefix in ('story-task-', 'spike-task-', 'story-', 'task-'):
-        if digits:
-            candidates.append(os.path.join(base, f'{prefix}{digits}'))
+    for digits_set in (digits, digits_extra):
+        if not digits_set:
+            continue
+        for prefix in ('story-task-', 'spike-task-', 'story-', 'task-'):
+            candidates.append(os.path.join(base, f'{prefix}{digits_set}'))
     for cand in candidates:
         rc, _ = _change_lane_run(['git', 'rev-parse', '--git-dir'],
                                  timeout=15, cwd=cand)
@@ -163,6 +182,7 @@ def _change_lane_on_task_completed(task, agent_id):
     job = {'taskId': task.get('id') or task.get('taskId'),
            'title': (task.get('title') or '')[:160],
            'agent': agent_id or 'unknown',
+           'reviewOf': task.get('reviewOf'),
            'queuedAt': time.time()}
     if _CHANGE_LANE_ENQ_LOCK is None:
         import threading
@@ -261,6 +281,23 @@ def _change_lane_process(job):
             pass
 
 
+def _change_lane_shared_workroom_ahead():
+    """Commits-ahead count for the shared workroom sandbox, or None.
+
+    Isolated so unit tests can stub it: a bare probe here would read the
+    HOST's real sandbox tree during tests (CI 2026-12-11:
+    test_no_sandbox_skips saw a real shared sandbox and logged the shared
+    reason instead of the generic skip the test pins)."""
+    shared = os.path.join(SANDBOXES_DIR, 'workroom-shared')
+    if not os.path.isdir(shared):
+        return None
+    rc_s, out_s = _change_lane_run(
+        ['git', '-C', shared, 'rev-list', '--count', 'origin/main..HEAD'])
+    if rc_s == 0 and out_s.strip() and out_s.strip() != '0':
+        return out_s.strip()
+    return None
+
+
 def _change_lane_process_inner(job):
     global _CHANGE_LANE_DAY, _CHANGE_LANE_COUNT
     today = time.strftime('%Y-%m-%d')
@@ -274,6 +311,19 @@ def _change_lane_process_inner(job):
         return
     sandbox = _change_lane_sandbox_for(job)
     if not sandbox:
+        # Story workspaces whose executor fell back to the shared tree
+        # commit there instead of an isolated worktree the lane can lift.
+        # Never lift that branch wholesale (it mixes several stories'
+        # work); name it in the skip record so the operator sees where the
+        # deliverable actually went.
+        shared_ahead = _change_lane_shared_workroom_ahead()
+        if shared_ahead:
+            log_action('system', 'change_lane_skipped',
+                       {**job, 'reason': 'deliverable is in the shared '
+                        'workroom sandbox, which the lane cannot lift '
+                        '(mixed-provenance branch)', 'sharedCommits':
+                        shared_ahead}, authorized=True)
+            return
         log_action('system', 'change_lane_skipped',
                    {**job, 'reason': 'no preserved sandbox workspace found'},
                    authorized=True)
@@ -335,8 +385,13 @@ def _change_lane_process_inner(job):
                 log_action('system', 'change_lane_aws_mock_boot_failed',
                            {**job, 'reason': str(aws_url)[:200]},
                            authorized=True)
+        # The service venv's interpreter is the one CI mirrors (`python -m
+        # pytest` after installing requirements.txt). A literal `python3`
+        # under the lane's minimal PATH is the bare system interpreter,
+        # which has no pytest at all, so every non-docs job blocked here
+        # (live 2026-12-11: 17 blocked_local_tests, empty tails).
         rc_t, tail = _change_lane_run(
-            ['python3', '-m', 'pytest', '-q', *slice_dirs],
+            [sys.executable, '-m', 'pytest', '-q', *slice_dirs],
             timeout=_CHANGE_LANE_LOCAL_TEST_TIMEOUT_S, cwd=sandbox,
             env_extra=aws_env)
         if aws_proc is not None:

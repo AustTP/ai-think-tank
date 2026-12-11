@@ -149,6 +149,12 @@ class ChangeLaneProcess(unittest.TestCase):
         self.addCleanup(lambda: (
             setattr(serve, '_CHANGE_LANE_DAY', self.saved[0]),
             setattr(serve, '_CHANGE_LANE_COUNT', self.saved[1])))
+        # The shared-workroom probe reads the HOST's real sandbox tree;
+        # unit tests stay hermetic and stub it (serve-side, 2026-12-11).
+        shared_patcher = mock.patch.object(
+            serve, '_change_lane_shared_workroom_ahead', return_value=None)
+        shared_patcher.start()
+        self.addCleanup(shared_patcher.stop)
         # _change_lane_wait_ci sleeps between polls -- kill real sleeps.
         sleep_patcher = mock.patch.object(serve.time, 'sleep', lambda s: None)
         sleep_patcher.start()
@@ -276,6 +282,18 @@ class ChangeLaneProcess(unittest.TestCase):
             'no preserved sandbox' in str(c)
             for c in log.call_args_list))
 
+    def test_shared_workroom_skip_names_the_sandbox(self):
+        with mock.patch.object(serve, '_change_lane_sandbox_for',
+                               return_value=None), \
+                mock.patch.object(serve, '_change_lane_shared_workroom_ahead',
+                                  return_value='10'), \
+                mock.patch.object(serve, 'log_action') as log:
+            serve._change_lane_process(dict(_J))
+        self.assertTrue(any(
+            'shared workroom sandbox' in str(c) for c in log.call_args_list))
+        self.assertFalse(any(
+            'no preserved sandbox' in str(c) for c in log.call_args_list))
+
     def test_pr_create_failure_is_logged(self):
         def api(method, path, body=None):
             rec.append((method, path, body))
@@ -400,6 +418,76 @@ class ChangeLaneReviewResilience(unittest.TestCase):
             serve._change_lane_process(dict(_J))
         pushed = False  # only verifiable via no-PR assertion below
         self.assertEqual([c for c in rec if c[0] == 'POST'], [])
+
+
+class ChangeLaneRunDiagnostics(unittest.TestCase):
+    """Live 2026-12-11: _change_lane_run captured only stdout, so pytest
+    crashes (stderr) blocked every non-docs job with an EMPTY tail."""
+
+    def test_failure_includes_stderr(self):
+        rc, out = serve._change_lane_run(
+            [sys.executable, '-c',
+             'import sys; print("stdout-line"); '
+             'sys.stderr.write("boom-detail\\n"); sys.exit(3)'])
+        self.assertEqual(rc, 3)
+        self.assertIn('stdout-line', out)
+        self.assertIn('boom-detail', out)
+
+    def test_success_keeps_stdout_parseable(self):
+        # Success callers parse stdout (rev-list --count): stderr must not
+        # contaminate a green run even when the child warns.
+        rc, out = serve._change_lane_run(
+            [sys.executable, '-c',
+             'import sys; sys.stderr.write("warn-only\\n"); '
+             'print("42")'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), '42')
+
+
+class ChangeLaneSandboxResolution(unittest.TestCase):
+    """Fix cards complete in the ROOT STORY's worktree; the lane must probe
+    the reviewOf id too, not just the card's own digits."""
+
+    def test_review_of_digits_are_probed(self):
+        seen = []
+
+        def fake_run(args, timeout=300, cwd=None, env_extra=None):
+            seen.append(os.path.basename(cwd or ''))
+            if cwd and cwd.endswith('story-task-39550'):
+                return (0, '.git')
+            return (1, '')
+
+        job = {'taskId': 'task-39674', 'reviewOf': 'story-task-39550'}
+        with mock.patch.object(serve, '_change_lane_run',
+                               side_effect=fake_run):
+            found = serve._change_lane_sandbox_for(job)
+        self.assertEqual(found, os.path.join(serve.SANDBOXES_DIR,
+                                             'story-task-39550'))
+        self.assertIn('story-task-39674', seen)
+        self.assertIn('story-task-39550', seen)
+
+    def test_card_id_still_wins_first(self):
+        seen = []
+
+        def fake_run(args, timeout=300, cwd=None, env_extra=None):
+            seen.append(os.path.basename(cwd or ''))
+            if cwd and cwd.endswith('story-task-39674'):
+                return (0, '.git')
+            return (1, '')
+
+        job = {'taskId': 'task-39674', 'reviewOf': 'story-task-39550'}
+        with mock.patch.object(serve, '_change_lane_run',
+                               side_effect=fake_run):
+            found = serve._change_lane_sandbox_for(job)
+        self.assertEqual(found, os.path.join(serve.SANDBOXES_DIR,
+                                             'story-task-39674'))
+        self.assertIn('story-task-39674', seen)
+
+    def test_no_candidates_returns_none(self):
+        with mock.patch.object(serve, '_change_lane_run',
+                               side_effect=lambda *a, **k: (1, '')):
+            self.assertIsNone(serve._change_lane_sandbox_for(
+                {'taskId': 'task-99999'}))
 
 
 class ChangeLaneAwsMockGate(unittest.TestCase):
