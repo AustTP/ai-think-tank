@@ -37,60 +37,25 @@ _INJECTION_PATTERNS = (
     ('command-payload', r'\bsudo\b'),
 )
 
-# The pattern list is DATA (config-not-code, same pattern as redaction.json):
-# injection_flags.json overrides the shipped defaults; an unreadable file or a
-# single invalid regex falls back to the shipped pattern, so a broken edit can
-# only restore today's behavior, never turn the detector off.
-INJECTION_FLAGS_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    'injection_flags.json')
-_INJECTION_FLAGS_CACHE = {'mtime': None, 'patterns': None}
+# The pattern list is CODE, not config (operator decision 2026-12-10, panel
+# finding): the previous injection_flags.json override layer was a silent
+# security window -- a stale or planted override file could weaken the
+# ship-time detector with no integrity check, no diff alert, and no
+# operator-approval gate. The shipped tuples below are the only patterns;
+# changing them is a code change through the PR + CI gate like any other.
+
+_INJECTION_COMPILED = None
 
 
 def _injection_patterns_effective():
-    """The live (name, compiled-regex) pairs, from injection_flags.json when
-    it reads, else the shipped _INJECTION_PATTERNS."""
-    global _INJECTION_FLAGS_CACHE
-    mtime = None
-    try:
-        mtime = os.path.getmtime(INJECTION_FLAGS_PATH)
-    except OSError:
-        pass
-    if (_INJECTION_FLAGS_CACHE['patterns'] is None
-            or _INJECTION_FLAGS_CACHE['mtime'] != mtime):
+    """The live (name, compiled-regex) pairs: the shipped _INJECTION_PATTERNS,
+    compiled once. Kept as a function so callers and tests keep their seam."""
+    global _INJECTION_COMPILED
+    if _INJECTION_COMPILED is None:
         import re as _re
-        import json as _json
-        pairs = None
-        if mtime is not None:
-            try:
-                with open(INJECTION_FLAGS_PATH, encoding='utf-8') as fh:
-                    raw = _json.load(fh).get('patterns')
-            except Exception as exc:  # noqa: BLE001 -- corrupt file falls back
-                print(f'[injection-flags] file unreadable, using shipped '
-                      f'patterns: {exc}', flush=True)
-                raw = None
-            if isinstance(raw, list):
-                pairs = []
-                for spec in raw:
-                    if not isinstance(spec, dict):
-                        continue
-                    name = str(spec.get('name') or '').strip()[:40]
-                    pattern = spec.get('regex')
-                    if not name or not isinstance(pattern, str) or not pattern:
-                        continue
-                    try:
-                        pairs.append((name, _re.compile(pattern)))
-                    except _re.error as exc:
-                        print(f'[injection-flags] pattern "{name}" ignored '
-                              f'(invalid regex: {exc})', flush=True)
-                if not pairs:
-                    pairs = None  # an empty file section keeps the shipped set
-        _INJECTION_FLAGS_CACHE = {
-            'mtime': mtime,
-            'patterns': pairs or [(n, _re.compile(p))
-                                  for n, p in _INJECTION_PATTERNS],
-        }
-    return _INJECTION_FLAGS_CACHE['patterns']
+        _INJECTION_COMPILED = tuple(
+            (name, _re.compile(pattern)) for name, pattern in _INJECTION_PATTERNS)
+    return _INJECTION_COMPILED
 
 
 def _external_content_flags(text):

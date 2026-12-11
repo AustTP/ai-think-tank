@@ -1,0 +1,4 @@
+{
+  "comment": "Operator discussion queue: documents the tank should convene a meeting about. Add items by sending a Telegram document with a caption starting 'discuss' (the rest of the caption is your notes), or by texting 'discuss <file> <notes>' referencing a file the tank already saved. The tank works through the queue in its own time (one meeting scheduled per pass); when the minutes land the item is removed. You may edit this file directly.",
+  "items": []
+}

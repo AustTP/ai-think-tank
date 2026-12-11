@@ -16,9 +16,10 @@ gives the gates OBJECTIVE evidence to act on instead:
 Composition (all keyless signals run always; keyed signals run only when
 the operator registered a key):
 
-- RDAP domain age (rdap.org bootstrap, no key): young domains are the
-  single strongest phishing predictor.
-- URLhaus (abuse.ch, no key): curated live malware-URL feed.
+- URLhaus (abuse.ch, no key): curated live malware-URL feed. A hard hit
+  SHORT-CIRCUITS the verdict: 'bad' immediately, the keyed calls skipped
+  (panel 2026-12-10: known-malware URLs never need four API calls to
+  reach the answer a blocklist already knows).
 - Google Safe Browsing v4 (key): phishing/malware/unwanted-software
   verdicts.
 - VirusTotal v3 (key): N-engine aggregate; malicious >= 2 is bad, 1 is
@@ -26,6 +27,12 @@ the operator registered a key):
 - Local heuristics (no network): IP-literal hosts, punycode IDN
   homographs, suspicious cheap TLDs, brand tokens in odd positions,
   credential-bait path words.
+
+RDAP domain age was REMOVED as an automatic signal (panel 2026-12-10):
+it added a DNS-over-HTTPS dependency for a weak heuristic that
+correlates poorly with trustworthiness for short-lived legitimate
+sites. Callers may still INJECT a known age (legacy caches, tests) and
+the banding honors it, but this module no longer looks one up.
 
 Failure policy: every signal degrades independently -- a down or
 rate-limited source becomes a None signal with a noted error, and the
@@ -41,7 +48,7 @@ import time
 import urllib.parse
 import urllib.request
 
-RDAP_TIMEOUT_S = 8
+# RDAP_TIMEOUT_S removed with the RDAP signal (panel 2026-12-10).
 URLHAUS_TIMEOUT_S = 8
 KEYED_TIMEOUT_S = 8
 
@@ -98,39 +105,16 @@ def _http_json(url, method='GET', data=None, headers=None, timeout=8):
 def registrable_domain(host):
     """Naive registrable domain: the last two labels. Not a full Public
     Suffix List -- co.uk-style second-level registries will read as
-    'co.uk' (age lookup fails, score degrades to other signals). Good
-    enough for scoring; never used for security decisions by itself."""
+    'co.uk' (score degrades to other signals). Good enough for scoring;
+    never used for security decisions by itself."""
     labels = (host or '').split('.')
     if len(labels) < 2:
         return ''
     return '.'.join(labels[-2:])
 
-
-def _rdap_domain_age_days(host):
-    """Days since the registrable domain's RDAP registration event, or
-    None when RDAP does not cover the TLD, the lookup fails, or the
-    response is unparseable. rdap.org bootstraps to the authoritative
-    registry server."""
-    domain = registrable_domain(host)
-    if not domain or domain == host and host.count('.') < 1:
-        return None
-    try:
-        data = _http_json('https://rdap.org/domain/' + domain, timeout=RDAP_TIMEOUT_S)
-    except Exception:  # noqa: BLE001 -- any RDAP failure is just a missing signal
-        return None
-    if not isinstance(data, dict):
-        return None
-    for event in data.get('events') or []:
-        if event.get('eventAction') in ('registration', 'created') \
-                and event.get('eventDate'):
-            try:
-                created = time.strptime(str(event['eventDate'])[:10], '%Y-%m-%d')
-                # mktime returns floats; float floor-division yields a
-                # float, and the band logic below keys off integer ages.
-                return int(max(0, (time.mktime(time.gmtime()) - time.mktime(created)) // 86400))
-            except (ValueError, OverflowError, TypeError):
-                return None
-    return None
+# _rdap_domain_age_days was removed (panel 2026-12-10): the automatic RDAP
+# lookup added a DNS-over-HTTPS dependency for a weak trust heuristic.
+# Injected ages (legacy caches, tests) are still honored by the band logic.
 
 
 def _urlhaus_hit(url):
@@ -252,7 +236,9 @@ def _heuristics(url, host):
 def score_url(url, virustotal_api_key=None, safebrowsing_api_key=None,
               rdap_age_days=None, urlhaus_hit=None):
     """The composite verdict. rdap_age_days/urlhaus_hit may be injected by
-    callers (tests, caches); None means "look it up" for keyless signals.
+    callers (tests, legacy caches); None urlhaus_hit means look it up, and
+    a None rdap_age_days simply means unknown age -- this module no longer
+    looks RDAP ages up (panel 2026-12-10).
 
     Returns a dict: {'url', 'host', 'domain', 'band', 'score', 'signals':
     {'ageDays', 'urlhaus', 'safebrowsing', 'virustotal', 'heuristics',
@@ -277,17 +263,19 @@ def score_url(url, virustotal_api_key=None, safebrowsing_api_key=None,
         verdict['signals']['errors'].append('no usable host')
         return verdict
     verdict['signals']['heuristics'] = _heuristics(url, host)
-    if rdap_age_days is None:
-        rdap_age_days = _rdap_domain_age_days(host)
-        verdict['signals']['ageDays'] = rdap_age_days
     if urlhaus_hit is None:
         urlhaus_hit = _urlhaus_hit(url)
         verdict['signals']['urlhaus'] = urlhaus_hit
+    if urlhaus_hit is True:
+        # Blocklist fast path (panel 2026-12-10): a hard URLhaus hit settles
+        # 'bad' immediately -- the keyed external calls add nothing.
+        verdict['band'] = 'bad'
+        verdict['score'] = 0
+        return verdict
     verdict['signals']['safebrowsing'] = _safebrowsing_threat(url, safebrowsing_api_key)
     verdict['signals']['virustotal'] = _virustotal_stats(url, virustotal_api_key)
 
-    hard_bad = (urlhaus_hit is True
-                or verdict['signals']['safebrowsing'] is True
+    hard_bad = (verdict['signals']['safebrowsing'] is True
                 or (verdict['signals']['virustotal'] or {}).get('malicious', 0) >= 2)
     soft_bad = bool(verdict['signals']['heuristics']) \
         or (isinstance(rdap_age_days, int) and rdap_age_days < 30)
