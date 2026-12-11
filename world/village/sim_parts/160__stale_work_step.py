@@ -245,6 +245,58 @@ def _reconcile_queued_cards(state, now_ms):
     return reissued
 
 
+def _zombie_census_step(state, now_ms):
+    """Owner direction 2026-12-11: zombie cards must not accumulate silently.
+
+    The stall families are each individually logged (aged_card_retired,
+    capped_card_retired, task_parked_gate_refused, review_fix_suppressed),
+    but the ACCUMULATION itself never surfaced: the tank idled at 0/151
+    agents for hours behind 14 parking-lot twins while every individual log
+    row read as 'the machinery working'. Every 30 min, count the three
+    accumulation surfaces and log ONE zombie_census row -- only when at
+    least one count is non-zero (a clean tank logs nothing, per the digest
+    quiet-window philosophy). The 30-min telegram digest picks the row up
+    as an internal signal, so the operator's triage sees the pile while it
+    is still small. Pure read + one log row; never mutates tasks."""
+    last = state.get('_zombieCensusAt') or 0
+    if now_ms - last < 30 * 60 * 1000:
+        return
+    state['_zombieCensusAt'] = now_ms
+    tasks = state.get('tasks')
+    if not isinstance(tasks, dict):
+        return
+    parked = 0
+    stuck_review = 0
+    aged_open = 0
+    seven_days_ms = 7 * 24 * 3600 * 1000
+    six_hours_ms = 6 * 3600 * 1000
+    for t in tasks.values():
+        if not isinstance(t, dict):
+            continue
+        status = t.get('status')
+        if t.get('lane') == 'parking-lot':
+            parked += 1
+        if status in ('queued', 'needs_review'):
+            created = t.get('createdAt') or 0
+            if created and now_ms - created >= seven_days_ms:
+                aged_open += 1
+            if status == 'needs_review':
+                gate = t.get('_peerGate') or {}
+                if not (gate.get('approvals') or 0) and created \
+                        and now_ms - created >= six_hours_ms:
+                    stuck_review += 1
+    if not (parked or stuck_review or aged_open):
+        return
+    try:
+        from serve import log_action
+        log_action('system', 'zombie_census',
+                   {'parked': parked, 'stuckReview': stuck_review,
+                    'agedOpen': aged_open},
+                   authorized=True)
+    except Exception:
+        pass  # the census must never break the stale sweep
+
+
 def _stale_work_step(state, now, now_ms):
     """SM gap 1: stale in-flight work oversight. Bugs already have a restore
     alarm (RESTORE_TIMEOUT_MS via _escalation_step); a NON-bug task wedged in
@@ -270,6 +322,7 @@ def _stale_work_step(state, now, now_ms):
     runs before the idle gate so a quiet tank still re-plans a wedged card.
     Returns the number of cards re-planned (requeued + SM-routed)."""
     _clear_content_residue(state)
+    _zombie_census_step(state, now_ms)
     if now_ms - (state.get('lastStaleWorkSweep') or 0) < STALE_WORK_CADENCE_MS:
         return 0
     state['lastStaleWorkSweep'] = now_ms
