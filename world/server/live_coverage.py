@@ -598,8 +598,14 @@ def start(url, *, label=None, interval_s=None, max_seconds=None,
     )
     with _LOCK:
         _CONTROL[run_id]['thread'] = worker
+    # Snapshot BEFORE the worker starts: the worker flips status to
+    # 'running' under _LOCK as its first act, so a snapshot taken after
+    # worker.start() could race it and return 'running' for a start()
+    # call -- the API contract is that start() returns the 'starting'
+    # snapshot (red twice on main 2026-12-11, test_live_coverage_run).
+    snap = _snapshot(run, max_items=0)
     worker.start()
-    return _snapshot(run, max_items=0)
+    return snap
 
 
 def status(run_id=None, max_items=30):
