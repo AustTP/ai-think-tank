@@ -274,6 +274,32 @@ def test_deliver_supervisor_brief_no_brief(monkeypatch):
     assert sim._deliver_supervisor_brief(state, 't') is False
 
 
+def test_deliver_supervisor_brief_supersedes_old_briefs(monkeypatch):
+    # Profiled 2026-12-11: 157 of one director's 200 mailbox entries were
+    # supervisor briefs at ~9KB each -- briefs appended one per pass flood
+    # the mailbox and bloat the agents section every save deep-copies. A
+    # brief is an ephemeral team snapshot: delivery prunes older briefs
+    # for the SAME team and keeps other mail untouched.
+    monkeypatch.setattr(sim, '_team_row',
+                        lambda s, t: {'directorId': 'd', 'name': 'Writers'})
+    monkeypatch.setattr(sim, '_supervisor_brief',
+                        lambda *a, **k: {'text': 'fresh brief'})
+    other_mail = {'kind': 'peer_review', 'text': 'real mail'}
+    old_brief = {'kind': 'supervisor_brief', 'about': 't', 'text': 'old'}
+    old_brief_other_team = {'kind': 'supervisor_brief', 'about': 't2',
+                            'text': 'other team'}
+    agent = {'mailbox': [other_mail, old_brief, old_brief_other_team]}
+    state = {'agents': {'d': agent}}
+    assert sim._deliver_supervisor_brief(state, 't') is True
+    kinds_about = [(m.get('kind'), m.get('about')) for m in agent['mailbox']]
+    assert kinds_about == [('peer_review', None),
+                           ('supervisor_brief', 't2'),
+                           ('supervisor_brief', 't')]
+    fresh = agent['mailbox'][-1]
+    assert fresh['text'] == 'fresh brief'
+    assert fresh['title'] == 'Supervisor brief: Writers'
+
+
 def test_retire_room_and_coach_low_grade(monkeypatch):
     sim.retire_room_grade_signal({}, '')
     state = {'consensusRelay': {'room': 'r',
