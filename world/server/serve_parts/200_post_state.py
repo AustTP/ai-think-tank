@@ -749,12 +749,12 @@ async def post_report(request: Request):
 # POST /api/rooms/{room}/purpose -- the label is locked there, only the
 # description that agents reason about may change.
 _DELEGATABLE_ROOMS_DEFAULTS = ['observatory', 'pressoffice', 'postoffice', 'bank',
-                             'weatherstation', 'library', 'media']
+                             'library', 'media']
 _DELEGATABLE_ROOMS = list(_DELEGATABLE_ROOMS_DEFAULTS)
 _ROOM_DEFINITION_DEFAULTS = {
     'pressoffice': {'label': 'Work Room', 'purpose': 'real sandboxed software development; actually writes and runs code for the SPECIFIC task given (taskType "code"), or reviews/QA-tests an already-built deliverable for real, specific problems (taskType "review" or "qa"). Use this for anything meaning "write/build/fix code" OR "review/test what was built." QUALITY BAR: written code must follow PEP 8 and pass the standard Python toolchain baked into this sandbox -- flake8, mypy, bandit, and pytest with >=90% coverage (the "quality pipeline") -- and work is NOT approved unless that pipeline is green.'},
     'observatory': {'label': 'Research Center', 'purpose': 'makes a real model call reasoning about the SPECIFIC subtask given and files a genuine, findable finding. Use for "research/investigate/write up findings on X."'},
-    'weatherstation': {'label': 'Weather Station', 'purpose': 'an open-ended research room with internet access; may investigate or analyze any topic on request. The name is cosmetic and does not limit the topic. Use for "research/investigate/analyze X" on any subject.'},
+    'weatherstation': {'label': 'Weather Station', 'purpose': 'RETIRED (operator direction 2026-11-27; panel 2026-12-10: zero verified deliveries). No new work is delegated here; legacy cards targeting it may still complete. Do not assign subtasks here.'},
     'media': {'label': 'Studio', 'purpose': 'digests one of the subscribed feeds (media/feeds.md) into a summary. Use only for "summarize/digest an external source."'},
     'library': {'label': 'Library', 'purpose': 'reference/reading room. No automated work happens here at all; never assign a subtask here that needs a real deliverable.'},
     'postoffice': {'label': 'Post Office', 'purpose': 'no automated work happens here at all; never assign a subtask here that needs a real deliverable.'},

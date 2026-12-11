@@ -183,7 +183,57 @@ def _load_outdoor_geometry(village='main'):
             }
     except FileNotFoundError:
         doors = None
+    problems = _validate_geometry(grid, doors)
+    for problem in problems:
+        print(f'[geometry] WARNING: {problem}', flush=True)
     return grid, doors
+
+
+def _validate_geometry(grid, doors):
+    """Startup cross-validation between the collision grid and the door
+    triggers (panel finding 2026-12-10: the two files load independently and
+    a geometry mismatch silently strands every agent routed to that room).
+    Returns a list of problem strings; empty means clean. A bad rect logs a
+    loud warning instead of crashing the sim -- one stale rectangle must not
+    brick the village, but it must not stay silent either."""
+    problems = []
+    if not isinstance(grid, dict):
+        return ['collision grid missing or malformed']
+    cells = grid.get('grid') or []
+    cols, rows = int(grid.get('cols') or 0), int(grid.get('rows') or 0)
+    cell = float(grid.get('cell') or 0) or None
+    if not cells or not cols or not rows or not cell:
+        return ['collision grid missing rows/cols/cell']
+    if len(cells) < rows:
+        return [f'collision grid has {len(cells)} rows, expected {rows}']
+    if not doors:
+        return ['door triggers missing entirely (doors=None)']
+    for building, r in sorted(doors.items()):
+        if not isinstance(r, dict) or not all(
+                isinstance(r.get(k), (int, float)) for k in ('x', 'y', 'w', 'h')):
+            problems.append(f'door {building}: malformed rect {r!r}')
+            continue
+        # Sample the rect in native grid cells: at least one walkable cell
+        # (grid 0) inside the door rectangle means an agent can stand at the
+        # approach; an all-walled rect strands everyone routed there.
+        gx0 = max(0, int(r['x'] / SCALE // cell))
+        gy0 = max(0, int(r['y'] / SCALE // cell))
+        gx1 = min(cols - 1, int((r['x'] + r['w']) / SCALE // cell))
+        gy1 = min(rows - 1, int((r['y'] + r['h']) / SCALE // cell))
+        if gx1 < gx0 or gy1 < gy0:
+            problems.append(f'door {building}: rect {r!r} lies outside the '
+                            f'{cols}x{rows} grid')
+            continue
+        walkable = sum(
+            1 for gy in range(gy0, gy1 + 1)
+            for gx in range(gx0, gx1 + 1)
+            if not cells[gy][gx])
+        if not walkable:
+            problems.append(
+                f'door {building}: every grid cell under the door rect '
+                f'({gx0},{gy0})..({gx1},{gy1}) is blocked -- agents routed '
+                f'to this room will strand')
+    return problems
 
 # Movement geometry constants -- mirrored from the client (agents.js
 # AGENT_W/AGENT_H, world.js SCALE). find_path() below is a byte-for-byte

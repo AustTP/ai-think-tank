@@ -931,7 +931,7 @@ def _extract_youtube_frames(url, vid, seconds_list):
             seek = subprocess.run(
                 [ffmpeg, '-y', '-ss', str(seconds), '-i', video_path,
                  '-frames:v', '1', '-vf', 'scale=1280:-2', out_path],
-                capture_output=True, timeout=120)
+                capture_output=True, timeout=30)  # panel 2026-12-10: a malformed video must not pin a core for 2 minutes
             if seek.returncode != 0 or not os.path.isfile(out_path):
                 frames[seconds] = None
                 continue

@@ -88,6 +88,37 @@ class Heuristics(unittest.TestCase):
         flags = url_trust._heuristics('http://203.0.113.9/x', '203.0.113.9')
         self.assertTrue(any('ip-literal' in f for f in flags))
 
+
+class PanelChanges2026(unittest.TestCase):
+    """Panel findings 2026-12-10, pinned: the URLhaus blocklist short-circuits
+    before the keyed external calls, and RDAP is no longer looked up."""
+
+    def test_urlhaus_hit_skips_keyed_calls(self):
+        from unittest import mock
+        with mock.patch.object(url_trust, '_urlhaus_hit', return_value=True), \
+                mock.patch.object(url_trust, '_safebrowsing_threat',
+                                  side_effect=AssertionError('must not be called')), \
+                mock.patch.object(url_trust, '_virustotal_stats',
+                                  side_effect=AssertionError('must not be called')):
+            v = url_trust.score_url('https://known-evil.example/payload')
+        self.assertEqual(v['band'], 'bad')
+        self.assertEqual(v['signals']['urlhaus'], True)
+        self.assertIsNone(v['signals']['safebrowsing'])
+        self.assertIsNone(v['signals']['virustotal'])
+
+    def test_no_rdap_lookup_happens(self):
+        from unittest import mock
+        with mock.patch.object(url_trust, '_urlhaus_hit', return_value=False), \
+                mock.patch.object(url_trust, '_safebrowsing_threat',
+                                  return_value=False), \
+                mock.patch.object(url_trust, '_virustotal_stats',
+                                  return_value={'malicious': 0, 'harmless': 0}):
+            v = url_trust.score_url('https://fresh-site.example/')
+        # An un-injected age is simply unknown now -- no network RDAP call
+        # (the module no longer defines the lookup at all).
+        self.assertIsNone(v['signals']['ageDays'])
+        self.assertFalse(hasattr(url_trust, '_rdap_domain_age_days'))
+
     def test_suspicious_tld_is_flagged(self):
         flags = url_trust._heuristics('https://shop.example.zip/x', 'shop.example.zip')
         self.assertTrue(any('.zip' in f for f in flags))

@@ -61,8 +61,12 @@ BLOCK_CHANGE_CADENCE_MS = 5_000          # min gap between SM commits (not a wai
 BLOCK_CLAIM_GATE_MS = 5_000
 # Rooms a work-request may target = the delegatable room set (mirrors serve.py's
 # _DELEGATABLE_ROOMS so sim.py stays decoupled; keep in sync if the set changes).
+# weatherstation retired (operator direction 2026-11-27, panel 2026-12-10:
+# a zombie room -- enumerable, maintained, zero verified deliveries). Legacy
+# cards already targeting it stay completable: _ROOM_COLLISION and the door
+# trigger remain; only NEW routing stops.
 VALUED_QUEUE_ROOMS = frozenset(
-    {'observatory', 'pressoffice', 'postoffice', 'bank', 'weatherstation', 'library', 'media'})
+    {'observatory', 'pressoffice', 'postoffice', 'bank', 'library', 'media'})
 
 # Attention lanes (the spine's rule 1: lanes, not sequences). A queue item may
 # ride a lane so threads coexist instead of one queue pulling attention away
@@ -88,12 +92,13 @@ def _is_parked(item):
 # Room keywords the charter alignment keys on (the spine's rule 2: point every
 # lane at one direction). Each room's craft vocabulary -- if the charter names
 # a room's keywords, that room is aligned with the spine.
+# weatherstation retired (see VALUED_QUEUE_ROOMS above): its keywords are gone
+# so no charter alignment or relay points new work at it.
 _ROOM_KEYWORDS = {
     'observatory': ['research', 'science', 'study', 'explore', 'observatory'],
     'pressoffice': ['write', 'writing', 'publish', 'publishing', 'news', 'press', 'article', 'report'],
     'postoffice': ['mail', 'email', 'comms', 'communication', 'outreach', 'post'],
     'bank': ['finance', 'money', 'budget', 'bank', 'treasury', 'fund'],
-    'weatherstation': ['forecast', 'weather', 'warning', 'trend', 'signal', 'predict'],
     'library': ['learn', 'learning', 'knowledge', 'book', 'library', 'note', 'teach'],
     'media': ['media', 'video', 'image', 'design', 'creative', 'audio', 'art'],
 }
