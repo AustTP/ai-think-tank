@@ -208,6 +208,9 @@ def write_telegram_alert_digest(now=None, since_ts=None):
         'queued_card_replan_capped', 'failed_work_dropped',
         'failed_work_sm_replan', 'aged_card_retired',
         'capped_card_retired',
+        # 2026-12-11 zombie census (owner direction): the accumulation itself
+        # must surface, not just the individual stall events.
+        'zombie_census', 'task_parked_gate_refused',
         'free_pool_fallback', 'model_circuit_broken',
         'jev_model_auto_failover', 'provider_pivot',
         'work_item_abandoned', 'credits_pause_started',
@@ -258,6 +261,9 @@ def write_telegram_alert_digest(now=None, since_ts=None):
             tail = f"{d.get('headline') or ''} ({d.get('choice')} @ {d.get('confidence')})"
         elif action in ('scheduled_item_skipped', 'scheduled_item_disabled'):
             tail = f"{d.get('id') or ''}: {d.get('reason') or ''}"
+        elif action == 'zombie_census':
+            tail = (f"parked={d.get('parked')} stuckReview="
+                    f"{d.get('stuckReview')} agedOpen={d.get('agedOpen')}")
         else:
             tail = str(d.get('title') or d.get('taskId') or d.get('path') or '')
         internal_by_class.setdefault(action, []).append(
