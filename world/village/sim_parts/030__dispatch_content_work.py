@@ -338,6 +338,21 @@ def card_dedup_key(title):
 _OPEN_TWIN_STATUSES = frozenset(
     {'queued', 'walking', 'working', 'needs_review', 'blocked'})
 
+# A parked card keeps status 'queued' by design, so the open-twin scan below
+# still sees it. That is right while the operator-promotion window is fresh
+# (replan-cap parking, operator 2026-11-17: a live reissue of a similar title
+# must not churn a second card while the original awaits promotion). But a
+# parked record that never gets promoted then blocks FOREVER: recurring
+# cadences mint the same title every tick (distill, the 30-min telegram
+# review), so every mint dedup-refuses against the aging parked twin -- the
+# cadence starves and the tank idles with nothing dispatchable (live
+# 2026-12-11: 14 parking-lot twins parked Nov 17 blocked the distill and
+# telegram cadences; cancelling them resumed minting within one tick). Past
+# the grace window a parked record stops blocking new work: it stays visible
+# in the parking lot for operator promotion, it just no longer holds the
+# namespace.
+_PARKED_DEDUP_GRACE_MS = 3 * 24 * 3600 * 1000
+
 
 def _find_open_twin(state, key):
     """The one open card (queued / waiting / being worked / blocked) with the
@@ -349,11 +364,17 @@ def _find_open_twin(state, key):
     for item in (state.get('workQueue') or []):
         if item and card_dedup_key(item.get('title')) == key:
             return {'where': 'workQueue', 'title': item.get('title') or ''}
+    now_ms = _ctime.time() * 1000
     for tid, t in (state.get('tasks') or {}).items():
         if not isinstance(t, dict):
             continue
         if t.get('status') in _OPEN_TWIN_STATUSES \
                 and card_dedup_key(t.get('title')) == key:
+            if t.get('lane') == 'parking-lot':
+                parked_at = t.get('parkedAt')
+                if not isinstance(parked_at, (int, float)) \
+                        or now_ms - parked_at >= _PARKED_DEDUP_GRACE_MS:
+                    continue
             return {'where': 'task', 'id': tid, 'title': t.get('title') or ''}
     return None
 
