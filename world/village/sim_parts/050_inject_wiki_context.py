@@ -1082,6 +1082,35 @@ def _research_library_read_count(task):
         return 0
 
 
+def _research_library_read_paths(task):
+    """Library paths the assigned agent actually READ for THIS task
+    (action_log read_library_file rows, same in-task window as
+    _research_fetch_urls). Returns [] on any DB problem."""
+    agent = task.get('assignedTo')
+    started = task.get('createdAt')
+    if not agent or not isinstance(started, (int, float)):
+        return []
+    import serve
+    try:
+        with serve._db() as conn:
+            rows = conn.execute(
+                "SELECT details FROM action_log WHERE agent_id = ? AND ts >= ? "
+                "AND action = 'read_library_file'",
+                (agent, int(started / 1000))).fetchall()
+    except Exception:
+        return []
+    paths = []
+    for (details,) in rows:
+        try:
+            d = json.loads(details) if details else {}
+        except Exception:
+            d = {}
+        p = str(d.get('path') or '').strip()
+        if p and p not in paths:
+            paths.append(p)
+    return paths
+
+
 def _research_provenance_gap(task):
     """None when a plain research card's deliverable is anchored to observed
     work; otherwise the exact refusal reason. The gate (not the weekly audit)
@@ -1114,6 +1143,21 @@ def _research_provenance_gap(task):
             return None
     if any(m in text for m in _PROVENANCE_INABILITY_MARKERS):
         return None
+    # A Library path cited in the report that was actually READ in-task is
+    # provenance too, not just a bare read count: hybrid reports (web
+    # research grounded in the Library) were refused even when they named
+    # the exact Library files they read (live 2026-12-11: louis's operator
+    # verdict report was refused in a retry loop -- the gate demanded the
+    # fetched web URLs while the report's real sources were the in-task
+    # Library reads, which this branch's count-only check ignored whenever
+    # ANY web fetch happened). The citation must match an observed read, so
+    # this is the same trust anchor as the URL check above, not a new
+    # loophole: naming a file nobody read in-task still refuses.
+    read_paths = _research_library_read_paths(task)
+    for p in read_paths:
+        base = p.rsplit('/', 1)[-1].lower()
+        if (p.lower() in text) or (len(base) > 8 and base in text):
+            return None
     # Internal desk work: an in-task report over Library records has no
     # external URLs by design. Observed Library reads (action_log rows for
     # this agent) anchor it the same way fetched URLs anchor web research
@@ -1127,8 +1171,16 @@ def _research_provenance_gap(task):
                 'research (browse, search_web, or the browser sandbox, or '
                 'read the Library) before completing, then cite the sources '
                 'you actually retrieved')
-    return ('the report cites no source that was fetched in-task: add the '
-            'retrieved URLs, or record the exact refusal that stopped the '
+    # Actionable refusal: name the fetched-but-uncited URLs so the fix is a
+    # one-step citation, not a guessing loop (the bare "add the retrieved
+    # URLs" message sent task-39747 into a re-read spiral that never
+    # converged).
+    uncited = [u for u in fetched if u and u not in text]
+    listed = ', '.join(uncited[:5])
+    if len(uncited) > 5:
+        listed += ', ...'
+    return ('the report cites no source that was fetched in-task: cite '
+            f'{listed}, or record the exact refusal that stopped the '
             'fetches')
 
 

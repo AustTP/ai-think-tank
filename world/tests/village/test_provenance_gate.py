@@ -298,5 +298,59 @@ class TestSpikeReportProvenance(ProvenanceGateBase):
         self.assertFalse(sim._completion_has_evidence({}, task))
 
 
+class TestHybridProvenance(ProvenanceGateBase):
+    """Hybrid reports: web fetches grounded in in-task Library reads
+    (live 2026-12-11, task-39747: louis's operator-verdict report named the
+    exact Library files it read, but the gate only credited Library reads
+    when NO web fetch had happened, so the card looped in completion-gate
+    retries without ever converging)."""
+
+    def log_read(self, path):
+        conn = sqlite3.connect(serve.DB_PATH)
+        conn.execute(
+            'INSERT INTO action_log (ts, agent_id, action, details) VALUES (?,?,?,?)',
+            (int(time.time()), 'tester', 'read_library_file',
+             '{"path": "%s", "found": true}' % path))
+        conn.commit()
+        conn.close()
+
+    def test_hybrid_report_citing_read_library_path_passes(self):
+        """Fetches happened AND the report names a Library file actually
+        read in-task: that citation is provenance, not a loophole."""
+        rel = self.write_artifact(
+            'reports/verdict.md',
+            '# Verdict\nSources: library/archive/1797016470652-spike-task-'
+            '39749.md and the fetched pages.\n')
+        self.log_fetch('browse', 'https://example.test/source')
+        self.log_read('archive/1797016470652-spike-task-39749.md')
+        task = _research_task(libraryPath=rel)
+        self.assertTrue(sim._completion_has_evidence({}, task))
+
+    def test_citing_a_library_path_nobody_read_still_refuses(self):
+        """Naming a Library file without an observed read in-task is not
+        provenance: the citation must match an observed read."""
+        rel = self.write_artifact(
+            'reports/verdict.md',
+            '# Verdict\nSources: library/archive/1797016470652-spike-task-'
+            '39749.md and the fetched pages.\n')
+        self.log_fetch('browse', 'https://example.test/source')
+        task = _research_task(libraryPath=rel)
+        self.assertFalse(sim._completion_has_evidence({}, task))
+        gap = sim._completion_evidence_gap(task)
+        self.assertIn('cites no source', gap)
+
+    def test_refusal_names_the_uncited_urls(self):
+        """The refusal lists the fetched-but-uncited URLs so the fix is a
+        one-step citation (the bare message sent task-39747 into a re-read
+        spiral)."""
+        rel = self.write_artifact('reports/verdict.md', '# Verdict\nNo sources.\n')
+        self.log_fetch('browse', 'https://example.test/source-one')
+        self.log_fetch('browse', 'https://example.test/source-two')
+        task = _research_task(libraryPath=rel)
+        gap = sim._completion_evidence_gap(task)
+        self.assertIn('example.test/source-one', gap)
+        self.assertIn('example.test/source-two', gap)
+
+
 if __name__ == '__main__':
     unittest.main()
