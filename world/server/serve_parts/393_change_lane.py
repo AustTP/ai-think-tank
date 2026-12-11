@@ -298,6 +298,26 @@ def _change_lane_shared_workroom_ahead():
     return None
 
 
+def _change_lane_bridge_secrets(sandbox):
+    """Point a story sandbox's .secret_keys at the host repo's key material.
+
+    Sandbox clones carry no key material (a fresh story tree lacks
+    .secret_keys/edek.key), so the 4 server-suite tests that exercise the
+    Fernet path fail inside the slice while passing on the host (live
+    2026-12-11, task-39701: 4549 passed, 4 failed on the missing key).
+    The symlink keeps one copy of the keys and stays out of every commit
+    (.gitignore line 12)."""
+    repo_keys = os.path.join(os.path.dirname(SANDBOXES_DIR), '.secret_keys')
+    link = os.path.join(sandbox, '.secret_keys')
+    if os.path.islink(link) or os.path.exists(link):
+        return
+    if os.path.isdir(repo_keys):
+        try:
+            os.symlink(repo_keys, link)
+        except OSError:
+            pass
+
+
 def _change_lane_process_inner(job):
     global _CHANGE_LANE_DAY, _CHANGE_LANE_COUNT
     today = time.strftime('%Y-%m-%d')
@@ -365,6 +385,28 @@ def _change_lane_process_inner(job):
                              if p.startswith('world/tests/') and p.count('/') >= 2})
         if not slice_dirs:
             slice_dirs = ['world/tests/server']
+        # The slice must run from the sandbox's world/ subtree: the sandbox
+        # root carries staged_work's pytest guard (collect_ignore_glob
+        # world/*...), so a world/tests/* slice collected from the ROOT
+        # finds 0 items and every code-tier job blocked (live 2026-12-11,
+        # task-39721: pytest ran green, emitted only warnings, exit 5).
+        # From world/ the guard is out of scope and the suite runs with the
+        # service venv's deps exactly as CI does.
+        slice_cwd = os.path.join(sandbox, 'world')
+        slice_args = slice_dirs
+        if not os.path.isdir(slice_cwd):
+            slice_cwd = sandbox
+        else:
+            slice_args = [d[len('world/'):] if d.startswith('world/') else d
+                          for d in slice_dirs]
+            # The sandbox-root conftest (staged_work's guard) is still in
+            # the conftest chain from world/ (rootdir is the sandbox root
+            # via pytest.ini), and its collect_ignore_glob world/* would
+            # kill every directory slice -- live 2026-12-11: a world/ cwd
+            # alone still collected 0 items. confcutdir stops conftest
+            # loading above the world/ subtree.
+            slice_args = slice_args + ['--confcutdir', slice_cwd]
+        _change_lane_bridge_secrets(sandbox)
         # AWS-shaped diffs get a loopback moto server for the slice (boot
         # inside the sandbox context, torn down in the finally below).
         aws_proc = None
@@ -391,8 +433,8 @@ def _change_lane_process_inner(job):
         # which has no pytest at all, so every non-docs job blocked here
         # (live 2026-12-11: 17 blocked_local_tests, empty tails).
         rc_t, tail = _change_lane_run(
-            [sys.executable, '-m', 'pytest', '-q', *slice_dirs],
-            timeout=_CHANGE_LANE_LOCAL_TEST_TIMEOUT_S, cwd=sandbox,
+            [sys.executable, '-m', 'pytest', '-q', *slice_args],
+            timeout=_CHANGE_LANE_LOCAL_TEST_TIMEOUT_S, cwd=slice_cwd,
             env_extra=aws_env)
         if aws_proc is not None:
             _change_lane_aws_mock_teardown()

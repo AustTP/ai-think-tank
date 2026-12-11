@@ -575,6 +575,25 @@ def _deliverable_problem(before, candidate):
         return ('the candidate change writes an empty module: '
                 + ', '.join(sorted(emptied)[:5])
                 + ' -- write the implementation, not a 0-byte file')
+    # Layout rule (2026-12-11, live): agents keep writing deliverables at
+    # top-level paths the repo does not track -- tests/test_health_main.py
+    # and tests/test_quality_gate_config.py (task-39701 cluster), the
+    # top-level state_bound.py pair (task-39549). The repo has NO top-level
+    # tests/ tree and CI runs only the world/ suites, so anything outside
+    # the tracked trees lands on main as dead files nobody ever executes.
+    _allowed_top_dirs = ('world', 'agents', 'docs', 'evals', 'library',
+                         'scripts', 'tools', 'datasets', '.github')
+    misplaced = sorted(
+        p for p in changed
+        if '/' in p and not p.startswith('.git/')
+        and p.split('/', 1)[0] not in _allowed_top_dirs)
+    if misplaced:
+        return ('deliverables must live in the repo\'s own trees (world/ for '
+                'code, world/tests/ for tests, plus docs/, evals/, '
+                'scripts/, tools/, library/); these paths are outside every '
+                'tracked tree: ' + ', '.join(misplaced[:5])
+                + ' -- CI runs only the world/ suites, so code written '
+                  'anywhere else would be dead on arrival')
     deleted = [p for p in before if p not in candidate]
     if changed:
         return None
