@@ -114,6 +114,20 @@ def _deliver_supervisor_brief(state, team_id, now_ms=None):
     if not agent:
         return _relay_supervisor_brief(state, team, director_id, brief,
                                        now_ms)
+    # A supervisor brief is an EPHEMERAL snapshot of the team's state,
+    # regenerated fresh on every brief pass -- it is never a thread or a
+    # record worth keeping. Appending one per pass flooded mailboxes
+    # (profiled 2026-12-11: 157 of ben's 200 mailbox entries were briefs
+    # at ~9KB each, the largest slice of the 13.5MB agents section that
+    # every save pass deep-copies). Keep only the newest few per team.
+    mailbox = agent.get('mailbox')
+    if isinstance(mailbox, list) and mailbox:
+        kept = [m for m in mailbox
+                if not (m.get('kind') == 'supervisor_brief'
+                        and m.get('about') == team_id)]
+        pruned = len(mailbox) - len(kept)
+        if pruned:
+            mailbox[:] = kept
     _append_mailbox(agent, {
         'kind': 'supervisor_brief',
         'about': team_id,

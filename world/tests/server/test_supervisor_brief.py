@@ -84,10 +84,17 @@ def test_brief_step_mails_once_per_interval():
     # Inside the interval: no second copy.
     sim._supervisor_brief_step(state, 0, 1000 + 60_000)
     assert len(state['agents']['nora']['mailbox']) == 1
-    # After the interval: a fresh brief.
-    sim._supervisor_brief_step(
-        state, 0, 1000 + sim.SUPERVISOR_BRIEF_INTERVAL_MS + 1)
-    assert len(state['agents']['nora']['mailbox']) == 2
+    # After the interval: a fresh brief replaces the stale one -- a brief is
+    # an ephemeral team snapshot, pruned per team on delivery (2026-12-11,
+    # profiled: briefs flooded mailboxes at ~9KB each and bloated the
+    # agents section every save deep-copies). The cadence is still pinned:
+    # the replacement only lands after the interval, carrying the new
+    # createdAt.
+    fresh_ms = 1000 + sim.SUPERVISOR_BRIEF_INTERVAL_MS + 1
+    sim._supervisor_brief_step(state, 0, fresh_ms)
+    mailbox = state['agents']['nora']['mailbox']
+    assert len(mailbox) == 1 and mailbox[0]['kind'] == 'supervisor_brief'
+    assert mailbox[0]['createdAt'] == fresh_ms
 
 
 def test_brief_step_scans_a_worker_team_even_without_a_sprint():
