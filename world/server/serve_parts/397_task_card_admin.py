@@ -144,6 +144,30 @@ async def cancel_task_card(task_id: str, request: Request):
     for sweep in ('_contentInFlight', '_peerRepairPending'):
         task.pop(sweep, None)
     _append_card_event(task, 'operator_cancel', reason, actor)
+    # Owner direction 2026-12-11 (taste from real-world outcomes): the
+    # operator's own close decisions are the most authentic taste signal the
+    # tank has before a revenue surface exists. Record the cancel in the
+    # operator-outcome ledger so _operator_outcome_step can mine recurring
+    # families into team lessons -- today a detailed operator cancel feeds
+    # nothing, and the same class of card keeps minting.
+    try:
+        from sim import card_dedup_key as _dedup_key
+        root = _dedup_key(task.get('title')) or (task.get('title') or '')[:80]
+    except Exception:
+        root = (task.get('title') or '')[:80]
+    outcomes = state.setdefault('operatorOutcomes', [])
+    outcomes.append({
+        'atMs': now_ms, 'taskId': task_id,
+        'title': (task.get('title') or '')[:160],
+        'titleRoot': root,
+        'issueKey': task.get('issueKey') or '',
+        'teamId': task.get('teamId') or '',
+        'taskType': task.get('taskType') or 'task',
+        'room': task.get('room') or '',
+        'kind': 'cancel', 'reason': reason[:300],
+    })
+    if len(outcomes) > 200:
+        del outcomes[:-200]
     save_state_to_db(state)
     log_action('player', 'task_card_cancel', {'taskId': task_id, 'reason': reason,
                                               'parentTaskId': parent_id}, authorized=True)

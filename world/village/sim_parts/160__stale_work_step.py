@@ -297,6 +297,119 @@ def _zombie_census_step(state, now_ms):
         pass  # the census must never break the stale sweep
 
 
+_OPERATOR_OUTCOME_SWEEP_MS = 30 * 60 * 1000
+_OPERATOR_OUTCOME_WINDOW_MS = 7 * 24 * 3600 * 1000
+_OPERATOR_OUTCOME_THRESHOLD = 2
+_OPERATOR_OUTCOME_COOLDOWN_MS = 3 * 24 * 3600 * 1000
+
+
+def _operator_outcome_step(state, now_ms):
+    """Owner direction 2026-12-11 (taste from real-world outcomes): the
+    operator's own decisions are real-world feedback. The reject-pattern loop
+    mines PEER rejections; this mirrors it for OPERATOR cancels: the same
+    card family cancelled twice inside 7 days, each with a written reason,
+    mints ONE '[OPERATOR OUTCOME] <root>: write the rule' card for the owning
+    team -- examine the cited reasons and either write the rule that prevents
+    the mode (the done-note becomes a teamLesson injected into future
+    same-family instructions by _team_lesson_note_for) or close it as
+    known-and-accepted. Count-free titles keep twin-dedup and suppression
+    working; the cooldown arms at mint time so an unharvested card cannot
+    re-mint inside its window. Bounded, cadence-gated, pure state mutation
+    plus one mint through queue_work."""
+    if now_ms - (state.get('lastOperatorOutcomeSweep') or 0) \
+            < _OPERATOR_OUTCOME_SWEEP_MS:
+        return
+    state['lastOperatorOutcomeSweep'] = now_ms
+    ledger = [e for e in (state.get('operatorOutcomes') or [])
+              if isinstance(e, dict)
+              and now_ms - (e.get('atMs') or 0) <= _OPERATOR_OUTCOME_WINDOW_MS]
+    state['operatorOutcomes'] = ledger
+    pstate = state.setdefault('_operatorOutcomeFixState', {})
+    # Harvest finished outcome cards: a done note becomes a team lesson;
+    # either terminal outcome arms the cooldown for the family.
+    for key, st in list(pstate.items()):
+        if not isinstance(st, dict) or not st.get('title') or st.get('harvestedAt'):
+            continue
+        t = next((x for x in (state.get('tasks') or {}).values()
+                  if isinstance(x, dict) and x.get('title') == st.get('title')
+                  and x.get('status') in ('done', 'cancelled')), None)
+        if not t:
+            continue
+        if t.get('status') == 'done':
+            lesson = str(t.get('note') or '').strip()
+            if lesson:
+                lkey = repr((st.get('team'), st.get('taskType') or 'task'))
+                lessons = state.setdefault('teamLessons', {})
+                lessons[lkey] = {'lesson': lesson[:400], 'atMs': int(now_ms),
+                                 'fromPattern': key,
+                                 'source': 'operator-outcomes'}
+        st.setdefault('cooldownUntil', now_ms + _OPERATOR_OUTCOME_COOLDOWN_MS)
+        st['harvestedAt'] = int(now_ms)
+        st['taskId'] = None
+    groups = {}
+    for e in ledger:
+        gk = e.get('titleRoot') or e.get('title') or ''
+        if not gk:
+            continue
+        g = groups.setdefault(gk, {'team': e.get('teamId') or '',
+                                   'taskType': e.get('taskType') or 'task',
+                                   'room': e.get('room') or '',
+                                   'hits': []})
+        g['hits'].append(e)
+    for gk, g in groups.items():
+        if len(g['hits']) < _OPERATOR_OUTCOME_THRESHOLD:
+            continue
+        st = pstate.get(gk)
+        if isinstance(st, dict):
+            if (st.get('cooldownUntil') or 0) > now_ms:
+                continue
+            live = any(isinstance(x, dict) and x.get('title') == st.get('title')
+                       and x.get('status') in ('queued', 'walking', 'working',
+                                               'repairing', 'needs_review',
+                                               'blocked')
+                       for x in (state.get('tasks') or {}).values())
+            if live:
+                continue
+        room = g['room'] or 'observatory'
+        evidence = '\n'.join(
+            f"- task {h.get('taskId')} ({h.get('kind')}): "
+            f"{h.get('reason') or 'no reason given'}"
+            for h in g['hits'][-5:])
+        title = (f"[OPERATOR OUTCOME] {gk[:90]} -- write the rule")
+        card = {
+            'title': title,
+            'room': room,
+            'taskType': 'task',
+            'deliverable': 'note',
+            'teamId': g['team'] or None,
+            'priority': 2,
+            'sizeEstimate': 'S',
+            'instructions': (
+                f"The operator cancelled {len(g['hits'])} cards of this exact "
+                f"family inside 7 days, each with a written reason:\n{evidence}\n"
+                "1) Read the cited cards and the operator's stated reasons. "
+                "2) EITHER write the rule that prevents this mode -- a short, "
+                "durable instruction the team can follow (your done-note "
+                "becomes the team's standing lesson for this family) -- OR "
+                "close the card explaining why the operator's reason is a "
+                'known-and-accepted trade-off. Do not re-litigate single '
+                'cases; the pattern is the subject.'),
+        }
+        pstate[gk] = {'title': title, 'team': g['team'],
+                      'taskType': g['taskType'],
+                      'cooldownUntil': now_ms + _OPERATOR_OUTCOME_COOLDOWN_MS,
+                      'taskId': None}
+        try:
+            from serve import log_action
+            log_action('system', 'operator_outcome_pattern',
+                       {'root': gk[:120], 'hits': len(g['hits']),
+                        'title': title[:140]},
+                       authorized=True)
+        except Exception:
+            pass
+        queue_work(state, [card])
+
+
 def _stale_work_step(state, now, now_ms):
     """SM gap 1: stale in-flight work oversight. Bugs already have a restore
     alarm (RESTORE_TIMEOUT_MS via _escalation_step); a NON-bug task wedged in
@@ -323,6 +436,7 @@ def _stale_work_step(state, now, now_ms):
     Returns the number of cards re-planned (requeued + SM-routed)."""
     _clear_content_residue(state)
     _zombie_census_step(state, now_ms)
+    _operator_outcome_step(state, now_ms)
     if now_ms - (state.get('lastStaleWorkSweep') or 0) < STALE_WORK_CADENCE_MS:
         return 0
     state['lastStaleWorkSweep'] = now_ms
