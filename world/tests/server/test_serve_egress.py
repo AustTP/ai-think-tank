@@ -735,8 +735,13 @@ class FetchPageSync(unittest.TestCase):
         self.assertEqual(content, '<html>hi</html>')
 
     def test_unsafe_redirect_raises(self):
-        with unittest.mock.patch('urllib.request.urlopen',
-                                 return_value=self._resp(final_url='http://10.0.0.1/private')), \
+        # _fetch_page_sync goes through the SSRF-guarded _safe_urlopen
+        # wrapper, not urllib.request.urlopen directly: patching the
+        # stdlib name missed the real call path, so this test made a LIVE
+        # request to example.com and flaked on GitHub-runner egress 403s
+        # (red on main 2026-12-11 run 48791027053, and the PR #16 rerun).
+        with unittest.mock.patch.object(serve, '_safe_urlopen',
+                                        return_value=self._resp(final_url='http://10.0.0.1/private')), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=False):
             with self.assertRaises(ValueError):
                 serve._fetch_page_sync('https://example.com')
