@@ -2109,6 +2109,7 @@ def _save_worker_loop():
 
 
 def _ensure_save_worker():
+    _ensure_state_lock_watchdog()
     if _SAVE_WORKER:
         return
     t = threading.Thread(target=_save_worker_loop, name='state-save-worker',
@@ -2409,6 +2410,59 @@ def _state_lock_recover_leaked():
         pass
     _state_lock_owner_clear()
     return True
+
+
+# Hold-time watchdog (2026-12-11): every writer holds _STATE_LOCK from
+# _state_begin to its save, so one slow writer stalls the whole tank -- but
+# the 16:38 wedge held it 356s and the journal could only name the symptom
+# ("a writer is wedged on the DB link"); the holder's exact frame stayed a
+# guess because the deploy restart cleared it. This watchdog names the
+# holder AND dumps its live stack once per hold episode past 60s, turning
+# the next wedge into evidence instead of a mystery. A live holder is NOT
+# interrupted -- long legitimate holds (a big save pass) are allowed; only
+# the diagnosis is recorded.
+_STATE_LOCK_WATCHDOG_LOGGED_AT = {'at': 0.0}
+
+
+def _state_lock_watchdog_loop():
+    import sys as _sys
+    import traceback as _traceback
+    import threading as _t
+    while True:
+        time.sleep(5)
+        owner = _STATE_LOCK_OWNER.get('ident')
+        if owner is None:
+            _STATE_LOCK_WATCHDOG_LOGGED_AT['at'] = 0.0
+            continue
+        held_for = time.time() - float(_STATE_LOCK_OWNER.get('at') or 0)
+        if held_for < 60:
+            continue
+        if time.time() - _STATE_LOCK_WATCHDOG_LOGGED_AT['at'] < held_for - 60:
+            continue  # already logged for this hold episode
+        _STATE_LOCK_WATCHDOG_LOGGED_AT['at'] = time.time()
+        holder_name = _STATE_LOCK_OWNER.get('name') or '?'
+        frames = _sys._current_frames().get(owner)
+        stack = ('<no frame captured>'
+                 if frames is None
+                 else ''.join(_traceback.format_stack(frames)[-4000:]))
+        print(f'[state-lock] HELD {held_for:.0f}s by {holder_name!r}; '
+              f'holder stack:\n{stack}', flush=True)
+        try:
+            from serve import log_action
+            log_action('system', 'state_lock_held_too_long',
+                       {'holder': holder_name, 'heldForS': round(held_for, 1)},
+                       authorized=True)
+        except Exception:
+            pass
+
+
+def _ensure_state_lock_watchdog():
+    if getattr(_ensure_state_lock_watchdog, '_started', False):
+        return
+    _ensure_state_lock_watchdog._started = True
+    t = threading.Thread(target=_state_lock_watchdog_loop,
+                         name='state-lock-watchdog', daemon=True)
+    t.start()
 
 
 def _state_begin():
