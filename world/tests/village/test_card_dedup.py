@@ -132,6 +132,55 @@ class QueueDedupTest(unittest.TestCase):
         self.assertIsNone(sim.queue_once(
             self.state, 'distill  recent think tank KNOWLEDGE', at))
 
+    def test_parked_twin_within_grace_still_blocks(self):
+        """A fresh parking-lot card still holds the namespace: the
+        operator-promotion window must not be churned by immediate re-mints
+        (replan-cap parking, operator 2026-11-17)."""
+        self.state['tasks']['task-1'] = {
+            'id': 'task-1', 'title': 'Distill recent think tank knowledge',
+            'status': 'queued', 'lane': 'parking-lot',
+            'parkedAt': int(time.time() * 1000) - 24 * 3600 * 1000}
+        at = int(time.time() * 1000) + 60000
+        self.assertIsNone(sim.queue_once(
+            self.state, 'Distill recent think tank knowledge', at))
+
+    def test_parked_twin_past_grace_stops_blocking(self):
+        """A parked record that never gets promoted must not hold the dedup
+        namespace forever: recurring cadences mint the same title every tick,
+        and a month-old parked twin starved the distill and telegram
+        cadences until the zombies were cancelled (live 2026-12-11). Past
+        the 3-day grace the parked card stops blocking; it stays visible in
+        the parking lot for operator promotion."""
+        self.state['tasks']['task-1'] = {
+            'id': 'task-1', 'title': 'Distill recent think tank knowledge',
+            'status': 'queued', 'lane': 'parking-lot',
+            'parkedAt': int(time.time() * 1000) - 4 * 24 * 3600 * 1000}
+        at = int(time.time() * 1000) + 60000
+        self.assertIsNotNone(sim.queue_once(
+            self.state, 'Distill recent think tank knowledge', at))
+
+    def test_parked_twin_without_timestamp_does_not_block(self):
+        """A parked record with no parkedAt has no fresh-park claim: it has
+        been sitting since before the timestamp was recorded, so it stops
+        blocking immediately."""
+        self.state['tasks']['task-1'] = {
+            'id': 'task-1', 'title': 'Distill recent think tank knowledge',
+            'status': 'queued', 'lane': 'parking-lot'}
+        at = int(time.time() * 1000) + 60000
+        self.assertIsNotNone(sim.queue_once(
+            self.state, 'Distill recent think tank knowledge', at))
+
+    def test_unparked_queued_twin_still_blocks(self):
+        """Grace applies to parked cards only: a plain queued twin keeps
+        blocking as before."""
+        self.state['tasks']['task-1'] = {
+            'id': 'task-1', 'title': 'Distill recent think tank knowledge',
+            'status': 'queued',
+            'parkedAt': int(time.time() * 1000) - 40 * 24 * 3600 * 1000}
+        at = int(time.time() * 1000) + 60000
+        self.assertIsNone(sim.queue_once(
+            self.state, 'Distill recent think tank knowledge', at))
+
     def test_queue_work_skips_twin_keeps_rest(self):
         self.state['tasks']['task-1'] = {
             'id': 'task-1', 'title': 'Fix the observatory route',
