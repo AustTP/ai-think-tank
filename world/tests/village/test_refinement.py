@@ -251,6 +251,37 @@ class RefinementResolve(unittest.TestCase):
         self.assertEqual(req['status'], 'accepted')
         self.assertEqual(len(state['workQueue']), 1)
 
+    def test_source_files_reach_the_code_card_instructions(self):
+        # 2026-12-12 (JUNE-145): the issue's sourceFiles (path + per-file
+        # READ directive) reached the backlog request but died at the
+        # code-card mint -- the worker improvised, grepped the wrong tree,
+        # and never opened the named files. The meeting lane already emits
+        # READ: lines; the code card must carry the same contract.
+        state, req = self._convened()
+        req['sourceFiles'] = [
+            {'path': 'world/agents/content_parts/10_body_02.py',
+             'directive': 'READ lines 997-1004, then extend the regex.'},
+            {'path': 'world/tests/agent/test_content_executors_coding.py',
+             'directive': 'READ the existing test conventions.'},
+        ]
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertEqual(req['status'], 'accepted')
+        item = state['workQueue'][0]
+        text = item['instructions'] or ''
+        self.assertIn('READ world/agents/content_parts/10_body_02.py', text)
+        self.assertIn('READ lines 997-1004', text)
+        self.assertIn('READ world/tests/agent/test_content_executors_coding.py',
+                      text)
+
+    def test_source_files_entries_without_paths_are_skipped(self):
+        state, req = self._convened()
+        req['sourceFiles'] = [{'directive': 'no path here'}, None, '']
+        _step(state, None, sim.REFINEMENT_MEET_MS + 2_000_000,
+              decider=_stub_decider('accept'))
+        self.assertEqual(req['status'], 'accepted')
+        self.assertNotIn('READ :', state['workQueue'][0]['instructions'])
+
     def test_player_filed_resolved_issue_keeps_the_judge(self):
         # The player directs their own filings; the deterministic guard
         # applies to agent-filed requests only (the same carve-out the
