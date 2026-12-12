@@ -1044,14 +1044,19 @@ def _db():
             and _db_backend_mod.is_postgres():
         conn = _db_backend_mod.connect(DB_PATH)
     else:
-        conn = sqlite3.connect(DB_PATH)
-    conn.execute('PRAGMA journal_mode=WAL')
+        conn = sqlite3.connect(DB_PATH, timeout=15.0)
     # Default sqlite busy timeout is 5s; under the CI coverage run the suite
     # is slow enough that short cross-test write contention spilled past it
     # (live 2026-12-09 PR #7 coverage gate: 'database is locked' in
     # init_db() during village setUp, cascading 'no such table' after).
     # 15s absorbs the contention instead of failing the whole step.
+    # 2026-12-12 (run 48909327748 / PR #32's gate): the handler must be
+    # installed BEFORE the WAL pragma -- journal_mode on a fresh connection
+    # was the statement that actually locked, still on the default 5s, so
+    # the 15s setting below it never protected it. Connect timeout + handler
+    # first, then WAL.
     conn.execute('PRAGMA busy_timeout=15000')
+    conn.execute('PRAGMA journal_mode=WAL')
     try:
         yield conn
         conn.commit()
