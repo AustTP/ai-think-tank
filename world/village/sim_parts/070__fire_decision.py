@@ -453,6 +453,13 @@ def _failure_is_transient(task):
     note = str(task.get('failNote') or '') + ' ' + str(task.get('blockedReason') or '') \
         + ' ' + str(task.get('note') or '')
     lower = note.lower()
+    # A run the boot reconcile cleared (the process restarted mid-flight, no
+    # report to recover) is pure infra: the card never got to speak for
+    # itself (live 2026-12-11: four restart-orphaned JUNE-139/141 runs froze
+    # their family's re-mints for 24h as 'failures'). Owner direction: the
+    # loop guards must hear the transport, not blame the contract.
+    if task.get('_restartCleared'):
+        return True
     return any(marker in lower for marker in (
         'model connection failed', 'connection reset', 'connection refused',
         'timed out', 'timeout', 'service unavailable',
@@ -498,7 +505,7 @@ def _card_pattern_failures(state, keys, now_ms, window_ms=None):
         ts = int(e.get('ts') or 0)
         if now_ms - ts <= window:
             recent[e.get('taskId') or f"log:{ts}"] = {'ts': ts,
-                                                     'transient': False}
+                                                     'transient': bool(e.get('transient'))}
     return [{'id': k, 'ts': v['ts'], 'transient': v['transient']}
             for k, v in recent.items()]
 
@@ -625,7 +632,12 @@ def _record_repair_failure(state, task, now_ms, related_task_id=None):
              # namespaces the live-row scan no longer splits.
              'keys': _card_pattern_keys(task),
              'taskId': task.get('id'),
-             'ts': int(now_ms)}
+             'ts': int(now_ms),
+             # Transient at record time: the archived task is gone later, so
+             # the ledger union (which no longer has the task row) must carry
+             # the verdict with the entry -- otherwise every restart orphan
+             # archived within minutes re-reads as a strict contract failure.
+             'transient': _failure_is_transient(task)}
     if related_task_id:
         entry['related'] = related_task_id
     log.append(entry)
@@ -662,6 +674,11 @@ def _repair_loop_should_stop(state, title, now_ms):
     # parent entry names the fix it was sent back for (related).
     for e in (state.get('_repairFailureLog') or []):
         if e.get('root') != root:
+            continue
+        # Infra churn (restart orphans, provider outages) must not spend the
+        # repair loop's contract budget: the guard exists to stop a REPEATING
+        # CONTRACT, and a run that was killed mid-flight never repeated one.
+        if e.get('transient'):
             continue
         ts = int(e.get('ts') or 0)
         if now_ms - ts <= REPAIR_LOOP_WINDOW_MS:
