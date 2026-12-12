@@ -338,6 +338,15 @@ def _reconcile_restarted_content_runs(state):
             except Exception:
                 pass
         else:
+            # Infra-casualty marker (owner direction 2026-12-11): the run was
+            # killed by the RESTART, not by the card's contract. Without this
+            # the completion gate's refusal recorded a strict pattern failure,
+            # and 2-4 restart-orphaned runs froze every re-mint of the family
+            # for 24h (live: JUNE-139/141 coding cards -- four orphaned runs
+            # suppressed the issue at refinement as 4 'failures', so the
+            # operator's own re-card was refused). _failure_is_transient reads
+            # this marker; both loop guards count the orphan as transient.
+            task['_restartCleared'] = True
             try:
                 serve.log_action(task.get('assignedTo'), 'content_restart_cleared',
                                  {'taskId': task_id}, authorized=False)
