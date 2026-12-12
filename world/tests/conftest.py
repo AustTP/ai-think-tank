@@ -134,17 +134,45 @@ def _ensure_test_db_schema():
         db_path = str(serve.DB_PATH)
     except Exception:
         db_path = None
-    try:
-        if db_path and os.path.isdir(os.path.dirname(db_path)):
-            if not os.path.exists(db_path):
-                serve.init_db()
-            elif os.path.getsize(db_path) == 0:
-                # An existing-but-empty file (NamedTemporaryFile): still no
-                # schema. Tests that need a virgin DB build their scenario
-                # explicitly (they drop or patch tables themselves).
-                serve.init_db()
-    except Exception:
-        pass
+    if not (db_path and os.path.isdir(os.path.dirname(db_path))):
+        yield
+        return
+
+    def _needs_schema():
+        # A missing or 0-byte file has no schema. An existing file still
+        # counts when the CORE tables are absent: on CI (no live think_tank.db)
+        # every unpatched test shares one conftest-built file, and a mid-suite
+        # loss of that schema (a rolled-back init_db under a transient writer)
+        # otherwise fails every later shared-db test with "no such table" --
+        # the 2026-12-12 probe run cascaded exactly that way after one locked
+        # pragma (action_log for teleport, sessions for the mail API).
+        if not os.path.exists(db_path) or os.path.getsize(db_path) == 0:
+            return True
+        try:
+            with sqlite3.connect(db_path) as _probe:
+                row = _probe.execute(
+                    "SELECT count(*) FROM sqlite_master "
+                    "WHERE type='table' AND name IN ('action_log','kv_state')"
+                ).fetchone()
+            return not row or row[0] < 2
+        except Exception:
+            return False
+
+    # Bounded retries instead of a silent swallow: init_db under a transient
+    # writer can lose its whole transaction (the _db() contextmanager rolls
+    # back on error), and the old `except Exception: pass` left the file
+    # tableless for every test that followed.
+    if not _needs_schema():
+        yield
+        return
+    for _attempt in range(3):
+        try:
+            serve.init_db()
+            if not _needs_schema():
+                break
+        except Exception:
+            pass
+        time.sleep(0.05 * (_attempt + 1))
     yield
 
 
