@@ -411,6 +411,45 @@ class CodingAndReviewTest(_Base):
         self.assertTrue(landed)
         self.assertTrue(landed[0]['ok'])
 
+    def test_coding_bug_card_earns_write_nudge(self):
+        # taskType 'bug' is code_like (core/work_types code_like = {code, bug,
+        # qa}): the JUNE-149 family's cards are bug-typed and the nudge must
+        # fire for them exactly as for code cards.
+        inspect = "pwd; git status -sb; python - <<'PY'\nprint('inspecting')\nPY"
+        edit = ("cat > world/tests/agent/test_written.py << 'EOF'\n"
+                "def test_ok():\n    assert True\nEOF")
+        store = self._coding(
+            {'id': 't1', 'title': 'T', 'projectLabel': 'P', 'taskType': 'bug'},
+            [{'reply': inspect},
+             {'allowed': True, 'exitCode': 0},
+             {'reply': edit},
+             {'allowed': True, 'exitCode': 0},
+             {'reply': 'ok'}, {'allowed': True, 'exitCode': 0}])
+        landed = [c[0][1] for c in store.call_args_list
+                  if c[0][1].get('command') == edit]
+        self.assertTrue(landed)
+        self.assertIn('world/tests/agent/test_written.py', landed[0]['writtenPy'])
+
+    def test_coding_bug_card_runs_scoped_pipeline(self):
+        # A bug card that WRITES runs the real quality pipeline (scoped to the
+        # written files) instead of the non-code skip -- the family's writes
+        # were previously never checked at all.
+        edit = ("cat > world/tests/agent/test_written.py << 'EOF'\n"
+                "def test_ok():\n    assert True\nEOF")
+        store = self._coding(
+            {'id': 't1', 'title': 'T', 'projectLabel': 'P', 'taskType': 'bug'},
+            [{'reply': edit},
+             {'allowed': True, 'exitCode': 0},
+             {'reply': 'ok'}, {'allowed': True, 'exitCode': 0}])
+        landed = [c[0][1] for c in store.call_args_list
+                  if c[0][1].get('writtenPy')]
+        self.assertTrue(landed)
+        # The scoped pipeline probes the written files' existence; the router
+        # is exhausted, so the probe fails closed with the did-not-land note
+        # instead of the old non-code skip.
+        self.assertNotIn('quality pipeline skipped (non-code lane)',
+                         landed[0]['note'])
+
     def _review(self, responses, task=None, screenshot=None):
         task = task or {'id': 't1', 'title': 'T'}
         patches = [
