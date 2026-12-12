@@ -85,6 +85,53 @@ def test_prose_replies_are_never_executed(monkeypatch):
     assert results[0]['ok'] is False
 
 
+def test_tool_call_block_unwraps_command():
+    # Live 2026-12-12 (task-39947): a model answered in its training harness's
+    # tool-call dialect; the executor ran the XML itself as bash and the run
+    # died on 'syntax error near unexpected token'. The block's command
+    # parameter IS the requested shell command.
+    inner = "python3 - <<'PY'\nprint('probe')\nPY"
+    block = ('<function=shell>\n<parameter=command>\n' + inner +
+             '\n</parameter>\n</function>')
+    assert content._parse_tool_call_block(block) == inner
+    # A trailing prose tail after a complete block is harmless: the command
+    # parameter is still unambiguous.
+    assert content._parse_tool_call_block(block + ' trailing prose') == inner
+    for not_a_block in ('', 'cat > a.py << \'EOF\'\nx\nEOF',
+                        '<function=shell>no params'):
+        assert content._parse_tool_call_block(not_a_block) is None, not_a_block
+
+
+def test_tool_call_dialect_reply_executes_unwrapped(monkeypatch):
+    """The same dialect at the executor level: the unwrapped command runs --
+    the XML never reaches bash."""
+    inner = "cat > world/tests/agent/test_written.py << 'EOF'\nassert True\nEOF"
+    block = ('<function=shell>\n<parameter=command>\n' + inner +
+             '\n</parameter>\n</function>')
+    seen = []
+
+    def fake_http(method, base, path, payload, key):
+        if path == '/api/chat':
+            return {'reply': block}
+        seen.append((path, (payload or {}).get('command')))
+        return {'allowed': True, 'exitCode': 0, 'stdout': '', 'stderr': ''}
+
+    monkeypatch.setattr(content._serve, '_http_json', fake_http)
+    monkeypatch.setattr(content._serve, '_coding_tier_slug', lambda: 'model')
+    monkeypatch.setattr(content._serve, 'get_or_create_agent_key', lambda a: 'key')
+    monkeypatch.setattr(content, '_review_sandbox_id', lambda *a: 'sandbox-x')
+    monkeypatch.setattr(content, '_agent_name', lambda *a: 'Ben')
+    monkeypatch.setattr(content, '_run_quality_pipeline',
+                        lambda *a, **k: {'ok': True, 'skipped': True, 'note': 'sk'})
+    task = {'id': 'task-x', 'title': 'Fix the HTML title', 'taskType': 'code'}
+    results = []
+    content._run_coding_content_inner(
+        {}, 'ben', task, result_sink=lambda tid, result: results.append(result))
+    executed = [cmd for path, cmd in seen if path == '/api/execute']
+    assert executed and executed[0] == inner
+    assert '<function=shell>' not in executed[0]
+
+
 def test_coding_run_bumps_heartbeat_before_model_call(monkeypatch):
     seen = []
 

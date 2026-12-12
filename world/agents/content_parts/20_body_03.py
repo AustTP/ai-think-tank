@@ -1030,6 +1030,15 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
         # Only the FIRST real command reply may have a fenced-code wrapper worth
         # stripping; a continuation is raw mid-file text by definition.
         if attempts == 0:
+            # A model answering in its training harness's tool-call dialect
+            # (<function=shell><parameter=command>...) otherwise executes the
+            # XML as bash and burns the run (live: task-39947). Unwrap first --
+            # the inner command IS the requested shell command.
+            _tool_call_cmd = _parse_tool_call_block(reply)
+            if _tool_call_cmd:
+                _coding_debug('toolcall-unwrapped', task, tier_slug,
+                              cmd=_tool_call_cmd[:160])  # pragma: no cover
+                reply = _tool_call_cmd
             try:
                 _sed_module = __import__('core.structured_edits', fromlist=['*'])
                 _sed_data = _sed_module._load(reply)

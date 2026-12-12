@@ -733,6 +733,35 @@ def _is_command_syntax_error(stderr):
         'not found', 'permission denied'))
 
 
+_TOOL_CALL_BLOCK_RE = re.compile(
+    r'<function=([^>\n]+)>\n?(.*?)(?:</function>|\Z)', re.DOTALL)
+_TOOL_CALL_PARAM_RE = re.compile(
+    r'<parameter=([^>\n]+)>\n?(.*?)(?:</parameter>|\Z)', re.DOTALL)
+
+
+def _parse_tool_call_block(reply):
+    """The coding prompt asks for ONE bare shell command, but models sometimes
+    answer in their TRAINING harness's tool-call dialect instead
+    (live 2026-12-12, task-39947: an entire coding run burned on
+    '<function=shell>\\n<parameter=command>python3 - <<PY ...' -- the executor
+    ran the XML itself as bash, died on 'syntax error near unexpected token',
+    the repair loop re-asked twice, got the same dialect, and the mint was
+    dropped sticky). When the reply STARTS with such a block, unwrap its
+    command parameter -- that IS the shell command the prompt asked for, and
+    the model's next turn can simply repeat it in the right shape. Returns
+    None for anything else so probe/structured-edit parsing stays untouched."""
+    text = (reply or '').strip()
+    if not text.startswith('<function='):
+        return None
+    m = _TOOL_CALL_BLOCK_RE.match(text)
+    if not m:
+        return None
+    params = dict((name.strip(), (body or '').strip())
+                  for name, body in _TOOL_CALL_PARAM_RE.findall(m.group(2)))
+    cmd = params.get('command') or params.get('cmd')
+    return cmd or None
+
+
 def _parse_probe_request(reply):
     """Port of tasks.js _parseProbeRequest: a probe request is a JSON object
     whose ONLY recognized key is probeRequest {path, actions, probes}; anything
