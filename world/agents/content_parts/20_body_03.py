@@ -872,6 +872,7 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
         context_summary += '\nActual current Python source files:\n' + python_delivery.context(current_directory, 8000)
     name = _agent_name(snapshot, agent_id)
     tier_slug = _serve._coding_tier_slug()
+    _card_type = task.get('taskType') or 'code'
     if not tier_slug:
         store_result(task.get('id'),
                                           {'note': 'Tried to work on it, but no coding model tier is configured yet.',
@@ -1172,7 +1173,7 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
             _written_py_probe = sorted(set(_extract_written_python_files(command))
                                        | set(structured_paths))
             _written_js_probe = _extract_written_js_files(command)
-            if ((task.get('taskType') or 'code') == 'code'
+            if (_card_type in __import__('core.governance', fromlist=['CODE_TASK_TYPES']).CODE_TASK_TYPES
                     and not _written_py_probe and not _written_js_probe
                     and repair_rounds < MAX_CODE_REPAIR_ROUNDS):
                 repair_rounds += 1
@@ -1249,12 +1250,17 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
     # to the .py files this task actually wrote -- a README-only or single-file
     # change no longer fails on pre-existing findings elsewhere in the sandbox.
     # pytest-cov still runs project-wide (coverage is measured in total).
-    # Lane-aware gate: only code-class work (taskType=='code', defaulting
-    # untyped legacy cards to code) runs the real pipeline. Story/spike/
+    # Lane-aware gate: only code-class work (CODE_TASK_TYPES: code/bug/qa,
+    # defaulting untyped legacy cards to code) runs the real pipeline. A bug
+    # card is code-like by the canonical work-types definition (core/work_types
+    # code_like = {code, bug, qa}) and its honest output is a landed change, so
+    # excluding it skipped flake8/mypy/pytest on every [BUG] card that DID write
+    # (live 2026-12-12: the JUNE-149 hardening family refused on
+    # missing_saved_deliverable with the pipeline never consulted). Story/spike/
     # research cards that land here by mistake (e.g. a research card that
-    # somehow reached _run_coding_content) skip the pipeline instead of failing
-    # flake8/mypy/pytest on prose or empty sandboxes.
-    if (task.get('taskType') or 'code') == 'code':
+    # somehow reached _run_coding_content) still skip the pipeline instead of
+    # failing flake8/mypy/pytest on prose or empty sandboxes.
+    if _card_type in __import__('core.governance', fromlist=['CODE_TASK_TYPES']).CODE_TASK_TYPES:
         if not written and not written_py and not python_task:
             # A code card that produced no Python or JS is not a Python
             # deliverable. Running the whole-tree pipeline here failed every
