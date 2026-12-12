@@ -1056,7 +1056,22 @@ def _db():
     # the 15s setting below it never protected it. Connect timeout + handler
     # first, then WAL.
     conn.execute('PRAGMA busy_timeout=15000')
-    conn.execute('PRAGMA journal_mode=WAL')
+    # The delete->WAL conversion takes an EXCLUSIVE lock and sqlite returns
+    # SQLITE_BUSY for it INSTANTLY -- the busy handler set one line above is
+    # never consulted (live 2026-12-12 probe run 49022200143: 'database is
+    # locked' at this exact line, 5ms into a village setUp whose previous
+    # test's teardown overlapped a short-lived writer). An already-WAL file
+    # makes this pragma a no-op, so a bounded retry is free in the common
+    # case and only pays when a transient writer is mid-txn.
+    for _wal_attempt in range(6):
+        try:
+            conn.execute('PRAGMA journal_mode=WAL')
+            break
+        except sqlite3.OperationalError as _wal_err:
+            if 'database is locked' not in str(_wal_err) \
+                    or _wal_attempt == 5:
+                raise
+            time.sleep(0.05 * (_wal_attempt + 1))
     try:
         yield conn
         conn.commit()
