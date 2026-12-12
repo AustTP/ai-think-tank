@@ -943,7 +943,8 @@ def _sm_replan_stale_work(state, task, now_ms):
     # tool loop (live 2026-12-06: task-38839).
     if not file_work_request(state, filer, title, room, reason=reason,
                              task_type=(task.get('taskType') or None),
-                             approved_tools=(task.get('approvedTools') or [])):
+                             approved_tools=(task.get('approvedTools') or []),
+                             team_id=(team_id or None)):
         return False
     kick_refinement_now(state, team.get('directorId') or team.get('id'), now_ms)
     return True
@@ -993,7 +994,8 @@ def _sm_help_stuck_worker(state, task, now_ms):
     # minted from this request, so the player-approved tools must ride it.
     if not file_work_request(state, filer, title, room, reason=reason,
                              task_type=(task.get('taskType') or None),
-                             approved_tools=(task.get('approvedTools') or [])):
+                             approved_tools=(task.get('approvedTools') or []),
+                             team_id=(team_id or None)):
         return False
     kick_refinement_now(state, team.get('directorId') or team.get('id'), now_ms)
     return True

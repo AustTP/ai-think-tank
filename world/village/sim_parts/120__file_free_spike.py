@@ -129,7 +129,8 @@ def _maybe_file_followup(state, agent_id, completed_task, now_ms):
             return
     file_work_request(
         state, agent_id, title, room_label,
-        reason=f"Completed '{completed_task.get('title') or 'previous task'}' in {room_label} and the remaining backlog there has thinned to {backlog} item(s); this room can absorb another story. {ABSOLUTE_ZERO_SCOPING_GUIDANCE}")
+        reason=f"Completed '{completed_task.get('title') or 'previous task'}' in {room_label} and the remaining backlog there has thinned to {backlog} item(s); this room can absorb another story. {ABSOLUTE_ZERO_SCOPING_GUIDANCE}",
+        team_id=completed_task.get('teamId') or None)
 
 
 def _refinement_decider_default(instructions, criteria, kind=None):

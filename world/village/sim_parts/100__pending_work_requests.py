@@ -30,12 +30,21 @@ def _pending_work_requests(state):
 
 def file_work_request(state, agent_id, title, room, reason=None,
                       task_type=None, deliverable=None,
-                      approved_tools=None):
+                      approved_tools=None, team_id=None):
     """An on-duty agent communicates "this work still needs doing" to the scrum
     master by filing a work-request. Pure intake -- never decides, never queues
     a story by itself; a ceremony grooms it. Dedups a near-identical pending
     request so churn can't spam the backlog. Returns the new request dict, or
     None if a matching pending one already exists / the request is malformed.
+
+    `team_id` is the EXECUTOR team the work belongs to. Without it the request
+    resolves to a team only through the filer's reporting tree
+    (_refinement_team), which fails whenever the filer is a DIRECTOR standing
+    in as the escalation scrum master -- a director is in nobody's
+    direct-reports list, so the request was orphaned and no ceremony ever
+    claimed it (live 2026-12-12: the stuck-help request wrq-1229 filed by team
+    june's director sat pending forever). The machinery sites that can fall
+    back to a director filer pass the task's team explicitly.
 
     `task_type`/`deliverable` are the MINTING site's mechanical hint about the
     work class (2026-12-03, the task-37479 class): a mechanically-minted
@@ -67,6 +76,8 @@ def file_work_request(state, agent_id, title, room, reason=None,
         req['taskType'] = str(task_type).strip()
     if deliverable:
         req['deliverable'] = str(deliverable).strip()
+    if team_id:
+        req['teamId'] = str(team_id).strip()
     if approved_tools:
         if isinstance(approved_tools, str):
             approved_tools = [approved_tools]
