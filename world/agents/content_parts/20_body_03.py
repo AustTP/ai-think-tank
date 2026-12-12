@@ -1155,10 +1155,39 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
             _detail = (' | '.join(_detail_parts) if _detail_parts else 'no output captured')
             store_result(task.get('id'),
                                               {'note': f'execution exited non-zero (code {exec_data.get("exitCode")}), '
-                                                       f'timed out: {bool(exec_data.get("timedOut"))} | {_detail}',
-                                               'command': command, 'ok': False, 'tier': tier_slug,
-                                               'syntaxFailure': _is_command_syntax_error(_err_snip)})
+                                                        f'timed out: {bool(exec_data.get("timedOut"))} | {_detail}',
+                                                'command': command, 'ok': False, 'tier': tier_slug,
+                                                'syntaxFailure': _is_command_syntax_error(_err_snip)})
             return False
+        if ok:
+            # Live failure 2026-12-12 (the JUNE-149 family): a code card's one
+            # command may be pure inspection (git status, AST reads, file cats) --
+            # it executes cleanly, the integrity checks then run on an empty
+            # tree, the quality pipeline is skipped, and the completion gate
+            # refuses the card for a missing deliverable. A read-only command
+            # earns the same in-lane correction a bash syntax error gets: one
+            # bounded nudge that names the gap. Report/research cards that land
+            # here by mistake keep the existing pipeline skip -- they are not
+            # expected to write code.
+            _written_py_probe = sorted(set(_extract_written_python_files(command))
+                                       | set(structured_paths))
+            _written_js_probe = _extract_written_js_files(command)
+            if ((task.get('taskType') or 'code') == 'code'
+                    and not _written_py_probe and not _written_js_probe
+                    and repair_rounds < MAX_CODE_REPAIR_ROUNDS):
+                repair_rounds += 1
+                attempts = 0
+                balanced = False
+                messages.append({'role': 'assistant', 'content': command})
+                messages.append({'role': 'user', 'content': (
+                    'Your command ran cleanly but WROTE NO FILES -- it only inspected the tree '
+                    '(git status, reads, AST checks). The completion gate refuses a code card '
+                    'with no written deliverable. Reply with ONLY one bare shell command that '
+                    'writes the actual change: heredoc(s) updating the named file(s) (and the '
+                    'new test file if the task asks for one), then run the tests. No prose, '
+                    'no fences.')})
+                command = ''
+                continue
         break  # executed successfully; fall through to the integrity checks
 
     # Loop exits via `balanced`+break (the normal case) or by exhausting the

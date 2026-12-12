@@ -360,6 +360,57 @@ class CodingAndReviewTest(_Base):
                 {'id': 't1', 'title': 'T', 'projectLabel': 'P'})
         self.assertTrue(store.call_args[0][1].get('budgetExhausted'))
 
+    def test_coding_readonly_command_earns_write_nudge(self):
+        # Live failure 2026-12-12 (the JUNE-149 family): the model's single
+        # command was pure inspection; it executed cleanly, the pipeline was
+        # skipped, and the gate refused the card for a missing deliverable.
+        # The executor now nudges once and the model's SECOND command writes.
+        inspect = "pwd; git status -sb; python - <<'PY'\nprint('inspecting')\nPY"
+        edit = ("cat > world/tests/agent/test_written.py << 'EOF'\n"
+                "def test_ok():\n    assert True\nEOF")
+        store = self._coding(
+            {'id': 't1', 'title': 'T', 'projectLabel': 'P'},
+            [{'reply': inspect},
+             {'allowed': True, 'exitCode': 0},
+             {'reply': edit},
+             {'allowed': True, 'exitCode': 0},
+             {'reply': 'ok'}, {'allowed': True, 'exitCode': 0}])
+        landed = [c[0][1] for c in store.call_args_list
+                  if c[0][1].get('command') == edit]
+        self.assertTrue(landed)
+        self.assertIn('world/tests/agent/test_written.py', landed[0]['writtenPy'])
+
+    def test_coding_non_code_lane_skips_write_nudge(self):
+        # A report card that lands in the coding lane is not expected to write
+        # code: the read-only command runs once and the result stores directly.
+        marker = "pwd; git status; python - <<'PY'\nprint('inspecting')\nPY"
+        store = self._coding(
+            {'id': 't1', 'title': 'T', 'projectLabel': 'P', 'taskType': 'report'},
+            [{'reply': marker},
+             {'allowed': True, 'exitCode': 0},
+             {'reply': 'SHOULD-NOT-BE-CONSUMED-BY-THE-LANE'},
+             {'reply': 'ok'}, {'allowed': True, 'exitCode': 0}])
+        landed = [c[0][1] for c in store.call_args_list
+                  if c[0][1].get('command') == marker]
+        self.assertTrue(landed)
+        self.assertTrue(landed[0]['ok'])
+
+    def test_coding_write_nudge_is_bounded(self):
+        # A model that keeps replying with inspection commands exhausts the
+        # bounded repair rounds and the run stores the pipeline-skip outcome
+        # instead of looping forever. The router feeds exactly MAX+1 rounds:
+        # an unbounded loop would exhaust it and infra-fail instead.
+        inspect = "pwd; git status; python - <<'PY'\nprint('inspecting')\nPY"
+        responses = []
+        for _ in range(content.MAX_CODE_REPAIR_ROUNDS + 1):
+            responses += [{'reply': inspect}, {'allowed': True, 'exitCode': 0}]
+        store = self._coding(
+            {'id': 't1', 'title': 'T', 'projectLabel': 'P'}, responses)
+        landed = [c[0][1] for c in store.call_args_list
+                  if 'quality pipeline skipped' in str(c[0][1].get('note'))]
+        self.assertTrue(landed)
+        self.assertTrue(landed[0]['ok'])
+
     def _review(self, responses, task=None, screenshot=None):
         task = task or {'id': 't1', 'title': 'T'}
         patches = [
