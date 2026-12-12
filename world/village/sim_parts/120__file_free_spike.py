@@ -875,6 +875,24 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                 instructions += f"\n\nAcceptance criteria:\n{criteria}"
             if never:
                 instructions += f"\n\nNEVER:\n{never}"
+            # Source-file directives (2026-12-12): the issue's sourceFiles
+            # (path + per-file READ directive) reached the request but died at
+            # the code-card mint -- the meeting branch already emits READ:
+            # lines (the scribe must read the real agenda), while the code
+            # card's worker improvised. The live failure: a JUNE-145 coding
+            # card's worker spent its whole run grepping the wrong tree and
+            # reading unrelated archive spikes because the executor prompt
+            # (built from title+instructions) never named the files. Embed
+            # them the same way the meeting lane does so the executor's
+            # backlog line carries the exact targets.
+            for source_file in (req.get('sourceFiles') or [])[:5]:
+                sf_path = source_file.get('path') if isinstance(source_file, dict) else source_file
+                sf_directive = (source_file or {}).get('directive') \
+                    if isinstance(source_file, dict) else None
+                if not sf_path:
+                    continue
+                instructions += f"\n\nREAD {sf_path}" \
+                    + (f": {sf_directive}" if sf_directive else '')
             # Dependency cascade provenance: a card whose ISSUE was filed blocked
             # on another task (issue['dependsOnTask']) carries that dependency
             # onto its real task, so re-opening the dependency ripples a
