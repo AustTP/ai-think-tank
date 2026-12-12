@@ -410,6 +410,9 @@ def _operator_outcome_step(state, now_ms):
         queue_work(state, [card])
 
 
+_GRADUATION_REISSUE_COOLDOWN_MS = 24 * 60 * 60 * 1000
+
+
 def _stale_work_step(state, now, now_ms):
     """SM gap 1: stale in-flight work oversight. Bugs already have a restore
     alarm (RESTORE_TIMEOUT_MS via _escalation_step); a NON-bug task wedged in
@@ -477,9 +480,22 @@ def _stale_work_step(state, now, now_ms):
         except Exception:
             continue
         gkey = 'grad:' + str(task.get('title') or '')[:120]
-        if replan_map.get(gkey, 0) >= 1:
+        # The budget used to be ONE graduation per title root FOREVER (a bare
+        # count of 1 persisted in state), which made it a zombie factory for
+        # recurring cadence families: the daily [AUDIT] telegram card burned
+        # its graduation days ago, and every later member then blocked frozen
+        # (no auto-recovery for status 'blocked') while its live twin
+        # dedup-starved the cadence -- the operator cancelled three members
+        # by hand (39759, 39760, and the 12-day-old 38928 twin). A cadence
+        # card is a NEW attempt each cycle, so the budget is now a cooldown:
+        # one re-issue per title root per window (2026-12-12), not per
+        # eternity. Legacy count entries re-arm once (bounded: each of the
+        # 49 existing keys can graduate at most one more card).
+        stamp = replan_map.get(gkey)
+        if isinstance(stamp, (int, float)) \
+                and now_ms - int(stamp) < _GRADUATION_REISSUE_COOLDOWN_MS:
             continue
-        replan_map[gkey] = 1
+        replan_map[gkey] = now_ms
         queue_work(state, [{
             'title': task.get('title'),
             'reissueOf': task.get('id'),

@@ -66,11 +66,13 @@ class BlockedDeliverableGraduation(unittest.TestCase):
         state = _state(_blocked_card())
         n1 = self._run(state, 2_000_000_000)
         # re-issue lands a new task eventually; simulate re-blocking by
-        # inserting another blocked card with the SAME title
+        # inserting another blocked card with the SAME title. The second
+        # sweep runs INSIDE the graduation cooldown (1e8 ms apart would be
+        # ~27.8h, past the 24h window; 2e7 ms is ~5.6h, inside it).
         second = _blocked_card()
         second['id'] = 'task-b2'
         state['tasks']['task-b2'] = second
-        n2 = self._run(state, 2_100_000_000)
+        n2 = self._run(state, 2_020_000_000)
         self.assertGreaterEqual(n1, 1)
         self.assertEqual(n2, 0)
 
