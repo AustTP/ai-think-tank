@@ -1230,6 +1230,13 @@ def _completion_has_evidence(state, task):
                       or task.get('restoreCheck') or task.get('codePublished'))
         if not ok:
             return False
+        if deliverable == 'code' and task.get('_lastRunOk') is False:
+            # A recorded run failure poisons the artifact evidence: writtenPy
+            # persists the files the run MENTIONED writing even when the
+            # quality pipeline proved none landed (scope-probe note "the
+            # write did not land", live 2026-12-12 task-39972). A failed run
+            # must ride the repair path, not close done on its own probe file.
+            return False
         if deliverable == 'report' and _research_provenance_gap(task):
             return False
         grade = task.get('grade')
@@ -1264,6 +1271,12 @@ def _completion_has_evidence(state, task):
         evidence = bool(task.get('libraryPath') or task.get('writtenPy')
                         or task.get('restoreCheck') or task.get('codePublished'))
         if not evidence:
+            return False
+        if task.get('_lastRunOk') is False:
+            # Same poisoned-evidence rule as the code deliverable above: a
+            # recorded failed run's writtenPy list (probe files, unlanded
+            # writes) must not satisfy the gate -- live 2026-12-12 task-39972
+            # closed done with "the write did not land" in its own note.
             return False
     elif ttype in ('spike', 'report'):
         # Report-lane tasks record reportPath (the file they wrote), not the
