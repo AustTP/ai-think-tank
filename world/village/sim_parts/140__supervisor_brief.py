@@ -1495,7 +1495,8 @@ def _escalate_coaching_loop(state, agent_id, room, grade, now_ms, title):
             reason=(f'{agent_id} has closed below the {_floor:.0f} floor '
                     f'{_maxr}+ times (latest: {title}, {grade}/10). Coaching is '
                     f'not working; the scrum master decides whether to help, re-plan, or reassign.'),
-            task_type='spike', deliverable='report'))
+            task_type='spike', deliverable='report',
+            team_id=(team.get('directorId') or team.get('id')) if team else None))
     _log_governance(state, 'admin', 'coaching_loop_escalated',
                     {'agent': agent_id, 'title': (title or '')[:120], 'room': room,
                      'grade': grade, 'routed': routed})

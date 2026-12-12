@@ -662,5 +662,54 @@ class RefinementEventDriven(unittest.TestCase):
         self.assertIn('dev', state.get('pendingRefinements') or {})
 
 
+class RefinementDirectorFiledRequests(unittest.TestCase):
+    """A work request whose filer is a DIRECTOR (the escalation scrum master
+    fell back to the team's director) resolves to its team only through an
+    explicit teamId: a director is in nobody's direct-reports list, so the
+    reporting-tree fallback in _refinement_team returns None and the request
+    was orphaned -- no ceremony ever claimed it (live 2026-12-12, wrq-1229).
+    file_work_request now carries team_id and the replan sites pass it."""
+
+    def test_file_work_request_stores_team_id(self):
+        state = _seed()
+        req = sim.file_work_request(state, 'dev', 'Replan the stuck card',
+                                    'pressoffice', reason='worker stuck',
+                                    team_id='dev')
+        self.assertIsNotNone(req)
+        self.assertEqual(req['teamId'], 'dev')
+
+    def test_file_work_request_without_team_id_omits_field(self):
+        state = _seed()
+        req = sim.file_work_request(state, 'ben', 'Follow-up work',
+                                    'pressoffice')
+        self.assertIsNotNone(req)
+        self.assertNotIn('teamId', req)
+
+    def test_director_filed_request_with_team_id_is_groomed(self):
+        # filedBy 'dev' is a director: without teamId no team claims it.
+        req = {'id': 'wrq-9', 'filedBy': 'dev', 'title': 'Replan stuck card',
+               'room': 'pressoffice', 'reason': 'A worker is stuck.',
+               'filedAt': 1_000_000, 'status': 'pending', 'teamId': 'dev'}
+        state = _seed()
+        state['backlogRequests'] = [req]
+        state['lastBacklogRefinementAt'] = 1_000_000
+        _step(state, None, 1_000_000 + 1, decider=_stub_decider())
+        pending = (state.get('pendingRefinements') or {}).get('dev')
+        self.assertIsNotNone(pending)
+        self.assertIn('wrq-9', pending['reqIds'])
+
+    def test_director_filed_request_without_team_id_orphans(self):
+        # Documents the live failure the fix addresses: a director-filed
+        # request with no teamId belongs to NO team, so no ceremony convenes.
+        req = {'id': 'wrq-9', 'filedBy': 'dev', 'title': 'Replan stuck card',
+               'room': 'pressoffice', 'reason': 'A worker is stuck.',
+               'filedAt': 1_000_000, 'status': 'pending'}
+        state = _seed()
+        state['backlogRequests'] = [req]
+        state['lastBacklogRefinementAt'] = 1_000_000
+        _step(state, None, 1_000_000 + 1, decider=_stub_decider())
+        self.assertEqual(state.get('pendingRefinements') or {}, {})
+
+
 if __name__ == '__main__':
     unittest.main()
