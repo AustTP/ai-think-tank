@@ -705,6 +705,14 @@ def _requeue_stale_work(state, task):
         'assignedTo': (_carry_pin(state, task, 'assignedTo')
                        or _carry_pin(state, task, '_reassignedTo')),
         'lane': task.get('lane'),
+        # Contract carry (2026-12-13, the JUNE-157 class): the queue round
+        # trip whitelists userStory/acceptanceCriteria/never (see
+        # 030__dispatch_content_work) and the terminal SM replan files them
+        # onto its work request; a re-issue that drops them makes every later
+        # replan re-compose the contract from a truncated ceremony recap.
+        'userStory': task.get('userStory'),
+        'acceptanceCriteria': task.get('acceptanceCriteria'),
+        'never': task.get('never'),
         # Commit-tier grants ride the stale re-issue (see the re-plan
         # whitelist note): a swept card that re-issues without its
         # approvedTools denies the very tools its instructions name.
@@ -749,6 +757,10 @@ def _requeue_failed_work(state, task):
         'assignedTo': (_carry_pin(state, task, 'assignedTo')
                        or _carry_pin(state, task, '_reassignedTo')),
         'lane': task.get('lane'),
+        # Same contract carry as _requeue_stale_work above (2026-12-13).
+        'userStory': task.get('userStory'),
+        'acceptanceCriteria': task.get('acceptanceCriteria'),
+        'never': task.get('never'),
         # Commit-tier grants ride the failed-work re-issue (see the re-plan
         # whitelist note).
         'approvedTools': list(task.get('approvedTools') or []),
@@ -944,7 +956,10 @@ def _sm_replan_stale_work(state, task, now_ms):
     if not file_work_request(state, filer, title, room, reason=reason,
                              task_type=(task.get('taskType') or None),
                              approved_tools=(task.get('approvedTools') or []),
-                             team_id=(team_id or None)):
+                             team_id=(team_id or None),
+                             user_story=task.get('userStory'),
+                             acceptance_criteria=task.get('acceptanceCriteria'),
+                             never=task.get('never')):
         return False
     kick_refinement_now(state, team.get('directorId') or team.get('id'), now_ms)
     return True
@@ -995,7 +1010,10 @@ def _sm_help_stuck_worker(state, task, now_ms):
     if not file_work_request(state, filer, title, room, reason=reason,
                              task_type=(task.get('taskType') or None),
                              approved_tools=(task.get('approvedTools') or []),
-                             team_id=(team_id or None)):
+                             team_id=(team_id or None),
+                             user_story=task.get('userStory'),
+                             acceptance_criteria=task.get('acceptanceCriteria'),
+                             never=task.get('never')):
         return False
     kick_refinement_now(state, team.get('directorId') or team.get('id'), now_ms)
     return True

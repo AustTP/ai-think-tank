@@ -30,7 +30,8 @@ def _pending_work_requests(state):
 
 def file_work_request(state, agent_id, title, room, reason=None,
                       task_type=None, deliverable=None,
-                      approved_tools=None, team_id=None):
+                      approved_tools=None, team_id=None,
+                      user_story=None, acceptance_criteria=None, never=None):
     """An on-duty agent communicates "this work still needs doing" to the scrum
     master by filing a work-request. Pure intake -- never decides, never queues
     a story by itself; a ceremony grooms it. Dedups a near-identical pending
@@ -78,6 +79,24 @@ def file_work_request(state, agent_id, title, room, reason=None,
         req['deliverable'] = str(deliverable).strip()
     if team_id:
         req['teamId'] = str(team_id).strip()
+    # Contract carry (2026-12-13, the JUNE-157 class): a replan/stuck-help
+    # request minted from a card that carried a fully prescriptive contract
+    # must keep it. Without this the SM's own re-groom re-composes the
+    # contract from the ceremony's truncated recap and the replacement card's
+    # executor reads a CUT patch (live: the model answered 'the exact patch,
+    # test class, and acceptance command are truncated or missing from the
+    # supplied task'). List-shaped fields are joined to text so the mint's
+    # f-string embed stays readable.
+    def _join_block(value):
+        if isinstance(value, (list, tuple)):
+            return '\n'.join(str(v) for v in value if v is not None)
+        return value or None
+    if user_story:
+        req['userStory'] = str(user_story)
+    if acceptance_criteria:
+        req['acceptanceCriteria'] = _join_block(acceptance_criteria)
+    if never:
+        req['never'] = _join_block(never)
     if approved_tools:
         if isinstance(approved_tools, str):
             approved_tools = [approved_tools]

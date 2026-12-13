@@ -513,6 +513,29 @@ class SmReplanCarriesApprovedTools(unittest.TestCase):
                           'local_file'])
         self.assertEqual(call.kwargs.get('task_type'), 'spike')
 
+    def test_sm_replan_request_carries_the_contract(self):
+        # A card minted with a fully prescriptive contract (the operator's
+        # 'apply the exact patch' tasks) must pass userStory /
+        # acceptanceCriteria / never onto its replan request: the SM's own
+        # re-groom re-composes the contract from the ceremony's truncated
+        # recap otherwise, and the replacement card's executor reads a CUT
+        # patch (live 2026-12-13: the model answered 'the exact patch,
+        # test class, and acceptance command are truncated or missing from
+        # the supplied task').
+        task = self._task()
+        task['userStory'] = 'As a tank operator, I want to land the credit, so that: PATCH: ' + 'x' * 2500
+        task['acceptanceCriteria'] = ('Given a tee-written .py file, '
+                                      'when the extractor runs, '
+                                      'then the file is credited')
+        task['never'] = '- Do not rewrite the whole target file'
+        state = self._state(task)
+        routed, call = self._file(state, task, sim._sm_replan_stale_work)
+        self.assertTrue(routed)
+        self.assertEqual(call.kwargs.get('user_story'), task['userStory'])
+        self.assertEqual(call.kwargs.get('acceptance_criteria'),
+                         task['acceptanceCriteria'])
+        self.assertEqual(call.kwargs.get('never'), task['never'])
+
     def test_stuck_help_request_carries_grant_and_lane(self):
         task = self._task()
         state = self._state(task)
@@ -522,6 +545,16 @@ class SmReplanCarriesApprovedTools(unittest.TestCase):
                          ['blender_render', 'write_library_file',
                           'local_file'])
         self.assertEqual(call.kwargs.get('task_type'), 'spike')
+
+    def test_stuck_help_request_carries_the_contract(self):
+        task = self._task()
+        task['userStory'] = 'As a tank operator, I want the credit, so that: PATCH ...'
+        task['never'] = ['Do not rewrite the whole file', 'Do not add patterns']
+        state = self._state(task)
+        routed, call = self._file(state, task, sim._sm_help_stuck_worker)
+        self.assertTrue(routed)
+        self.assertEqual(call.kwargs.get('user_story'), task['userStory'])
+        self.assertEqual(call.kwargs.get('never'), task['never'])
 
     def test_file_work_request_stores_tools(self):
         state = {'backlogRequests': []}
@@ -538,3 +571,25 @@ class SmReplanCarriesApprovedTools(unittest.TestCase):
                                      'observatory')
         self.assertIsNotNone(req2)
         self.assertNotIn('approvedTools', req2)
+
+    def test_file_work_request_stores_the_contract(self):
+        # Contract fields ride the request so the refinement mint embeds the
+        # full prescriptive spec into the replacement card's instructions.
+        state = {'backlogRequests': []}
+        req = sim.file_work_request(state, 'sm1', 'replan the patch card',
+                                    'observatory', reason='stale',
+                                    user_story='As a dev, I want X, so that Y: PATCH',
+                                    acceptance_criteria=['Given g', 'When w', 'Then t'],
+                                    never=['Do not rewrite'])
+        self.assertIsNotNone(req)
+        self.assertEqual(req['userStory'], 'As a dev, I want X, so that Y: PATCH')
+        self.assertEqual(req['acceptanceCriteria'], 'Given g\nWhen w\nThen t')
+        self.assertEqual(req['never'], 'Do not rewrite')
+        # No contract -> the fields are simply absent.
+        state2 = {'backlogRequests': []}
+        req2 = sim.file_work_request(state2, 'sm1', 'plain ask',
+                                     'observatory')
+        self.assertIsNotNone(req2)
+        self.assertNotIn('userStory', req2)
+        self.assertNotIn('acceptanceCriteria', req2)
+        self.assertNotIn('never', req2)
