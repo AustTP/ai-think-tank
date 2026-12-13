@@ -502,3 +502,27 @@ class HeredocBalance(unittest.TestCase):
 
     def test_plain_command_has_no_heredocs(self):
         self.assertEqual(content._heredoc_balance('ls -la'), (0, 0, True))
+
+
+class PyWriteIntegrity(unittest.TestCase):
+    def test_extract_written_python_files_all_write_families(self):
+        cmd = ("cat > a.py << EOF\nx\nEOF\n"
+               "cat << 'T' >> b.py\ny\nT\n"
+               "tee c.py << T\nz\nT\n"
+               "tee -a d.py\nw\n"
+               "printf 'print(1)\\n' > e.py\n"
+               "printf \"print(2)\\n\" >> f.py\n"
+               "echo hi > g.py\n"
+               "python3 - <<'PY'\n"
+               "from pathlib import Path\n"
+               "Path('mod.py').write_text('x')\n"
+               "p = Path('deep/nest.py')\n"
+               "p.write_text('y')\n"
+               "open('legacy.py', 'w').write('z')\n"
+               "Path('read_only.py').read_text()\n"
+               "PY")
+        self.assertEqual(content._extract_written_python_files(cmd),
+                         ['a.py', 'b.py', 'c.py', 'd.py', 'deep/nest.py',
+                          'e.py', 'f.py', 'legacy.py', 'mod.py'])
+        self.assertEqual(content._extract_written_python_files('echo hi'), [])
+        self.assertEqual(content._extract_written_python_files("Path('r.py').read_text()"), [])

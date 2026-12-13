@@ -1073,13 +1073,38 @@ def _extract_written_js_files(command):
 
 
 def _extract_written_python_files(command):
-    """Every .py filename a heredoc command wrote via `cat > name.py` or
-    `cat >> name.py`. Mirrors _extract_written_js_files -- used to scope the
-    quality pipeline to the files a task actually touched, so a README-only
-    change doesn't fail on unrelated Python files elsewhere in the sandbox."""
+    """Every .py filename a command wrote: `cat > name.py` / `cat >> name.py`
+    heredocs, heredoc tags before the redirect (`cat << 'EOF' > name.py`),
+    tee (with or without -a), printf > / printf >> redirections, and
+    python-heredoc writes (Path('x.py').write_text / write_bytes, a Path
+    variable assigned then written, and open('x.py', 'w')).
+    Mirrors _extract_written_js_files -- used to scope the quality pipeline
+    to the files a task actually touched, so a README-only change doesn't
+    fail on unrelated Python files elsewhere in the sandbox. The gate reads
+    THIS copy (the service process), so executor sandbox patches only land
+    after a deploy -- live 2026-12-13 (task-40113/40114, JUNE-160/161): the
+    model's correct python-splice writes were never credited and the gate
+    refused them as missing_saved_deliverable."""
+    text = command or ''
     files = set()
-    for m in re.finditer(r"cat\s*>>?\s*([A-Za-z0-9_.\-/]+\.py)\b", command or ''):
+    for m in re.finditer(r"cat\s*>>?\s*([A-Za-z0-9_.\-/]+\.py)\b", text):
         files.add(m.group(1))
+    for m in re.finditer(r"cat\s*<<\s*[^>\n]*?>>?\s*([A-Za-z0-9_.\-/]+\.py)\b", text):
+        files.add(m.group(1))
+    for m in re.finditer(r"\btee\s+(?:-a\s+)?([A-Za-z0-9_.\-/]+\.py)\b", text):
+        files.add(m.group(1))
+    for m in re.finditer(r"printf\s+(?:'[^']*'|\"[^\"]*\")\s*>>?\s*([A-Za-z0-9_.\-/]+\.py)\b", text):
+        files.add(m.group(1))
+    for m in re.finditer(r"Path\(\s*['\"]([^'\"]+\.py)['\"]\s*\)\s*\.write_(?:text|bytes)\(", text):
+        files.add(m.group(1))
+    for m in re.finditer(r"open\(\s*['\"]([^'\"]+\.py)['\"]\s*,\s*['\"]w[bx]?['\"]", text):
+        files.add(m.group(1))
+    assigned = {}
+    for m in re.finditer(r"(\w+)\s*=\s*Path\(\s*['\"]([^'\"]+\.py)['\"]\s*\)", text):
+        assigned[m.group(1)] = m.group(2)
+    for var, path in assigned.items():
+        if re.search(r"\b" + re.escape(var) + r"\s*\.write_(?:text|bytes)\(", text):
+            files.add(path)
     return sorted(files)
 
 
