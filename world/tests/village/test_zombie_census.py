@@ -78,6 +78,35 @@ class ZombieCensus(unittest.TestCase):
         self.assertEqual(details['stuckReview'], 0)
         self.assertEqual(details['agedOpen'], 0)
 
+    def test_terminal_parked_records_are_history_not_the_pile(self):
+        # Live 2026-12-13: the census read "parked: 110" while 109 of the
+        # 110 were cancelled records (escalated-gate closures 080:323 park
+        # with status='cancelled') and the actionable lot was EMPTY. The
+        # digest number must count open parked cards; terminal parked
+        # records ride along as context only, and a terminal-only pile
+        # must stay silent.
+        state = _state({'task-1': _task('task-1', status='cancelled',
+                                        lane='parking-lot', parkedAt=1)})
+        now_ms = int(1e12)
+        with unittest.mock.patch.object(serve, 'log_action') as la:
+            sim._zombie_census_step(state, now_ms)
+        la.assert_not_called()
+
+    def test_terminal_parked_rides_as_context_when_an_open_pile_fires(self):
+        state = _state({
+            'task-1': _task('task-1', status='cancelled', lane='parking-lot',
+                            parkedAt=1),
+            'task-2': _task('task-2', status='needs_review',
+                            createdAt=int(1e12) - 8 * 3600 * 1000,
+                            _peerGate={'approvals': 0})})
+        now_ms = int(1e12)
+        with unittest.mock.patch.object(serve, 'log_action') as la:
+            sim._zombie_census_step(state, now_ms)
+        details = la.call_args[0][2]
+        self.assertEqual(details['parked'], 0)
+        self.assertEqual(details['parkedTerminal'], 1)
+        self.assertEqual(details['stuckReview'], 1)
+
     def test_stuck_review_counts_old_zero_approval_gates(self):
         created = int(1e12) - 12 * 3600 * 1000
         state = _state({

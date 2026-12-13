@@ -268,14 +268,23 @@ def _zombie_census_step(state, now_ms):
     parked = 0
     stuck_review = 0
     aged_open = 0
+    parked_terminal = 0
     seven_days_ms = 7 * 24 * 3600 * 1000
     six_hours_ms = 6 * 3600 * 1000
+    # Terminal parked records (escalated-gate closures 080:323, operator
+    # cancels) are HISTORY, not work: 2026-12-13 the census read
+    # "parked: 110" while 109 of the 110 were cancelled records and the
+    # actionable lot was empty. Only open parked cards are the pile.
+    terminal = ('cancelled', 'abandoned', 'done')
     for t in tasks.values():
         if not isinstance(t, dict):
             continue
         status = t.get('status')
         if t.get('lane') == 'parking-lot':
-            parked += 1
+            if status in terminal:
+                parked_terminal += 1
+            else:
+                parked += 1
         if status in ('queued', 'needs_review'):
             created = t.get('createdAt') or 0
             if created and now_ms - created >= seven_days_ms:
@@ -291,7 +300,7 @@ def _zombie_census_step(state, now_ms):
         from serve import log_action
         log_action('system', 'zombie_census',
                    {'parked': parked, 'stuckReview': stuck_review,
-                    'agedOpen': aged_open},
+                    'agedOpen': aged_open, 'parkedTerminal': parked_terminal},
                    authorized=True)
     except Exception:
         pass  # the census must never break the stale sweep
