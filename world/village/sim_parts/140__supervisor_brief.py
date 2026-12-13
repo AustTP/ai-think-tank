@@ -654,6 +654,35 @@ def _deliverable_evidence_lines(task):
     wiki = (task.get('wikiPage') or '').strip()
     if wiki:
         lines.append('Wiki page: ' + wiki)
+        # A bare page name grades like the 2026-11-07 report-path case: the
+        # judge saw "Wiki page: state-of-knowledge" and no body, and graded a
+        # real distill 0 (live 2026-12-13: every lydia distill closed with a
+        # real 0.0 + grade_artifact_mismatch -- the wiki page it wrote was
+        # invisible to the grade prompt). Read the saved page the same way
+        # the report branch reads the report body. The task record carries
+        # the page id only, so resolve it under any wiki category.
+        body = None
+        try:
+            import serve as _serve_mod
+            base = os.path.join(_serve_mod.LIBRARY_DIR, 'wiki')
+            full = None
+            if os.path.isdir(base):
+                if '/' in wiki:
+                    full = _serve_mod._safe_library_path(
+                        'wiki/' + wiki if not wiki.startswith('wiki/') else wiki)
+                else:
+                    for cat in sorted(os.listdir(base)):
+                        cand = os.path.join(base, cat, f'{wiki}.md')
+                        if os.path.isfile(cand):
+                            full = cand
+                            break
+            if full and os.path.isfile(full):
+                with open(full, encoding='utf-8', errors='ignore') as _wf:
+                    body = _wf.read(_GRADE_BODY_CAP)
+        except Exception:
+            body = None
+        if body:
+            lines.append('Wiki page body (from the saved page):\n' + body)
     urls = task.get('sourceUrls') or []
     if urls:
         lines.append('Sources cited: ' + ', '.join(str(u)[:80] for u in urls[:8]))

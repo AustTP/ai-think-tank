@@ -102,6 +102,33 @@ class ArtifactEvidence(unittest.TestCase):
                 _task(reportPath='archive/gone.md'))
         self.assertIn('Report artifact: archive/gone.md', '\n'.join(lines))
 
+    def test_grade_evidence_reads_the_wiki_page_body(self):
+        # Live 2026-12-13: every lydia distill closed with a real 0.0 grade
+        # and grade_artifact_mismatch -- the evidence lines carried the page
+        # NAME only ("Wiki page: state-of-knowledge"), so the judge never saw
+        # the distilled content and rubber-stamped '0' like the 2026-11-07
+        # report-path case. The page body must ride the prompt.
+        body = '# Think Tank state of knowledge\n\nv187 distilled findings.'
+        with tempfile.TemporaryDirectory() as tmp:
+            cat_dir = os.path.join(tmp, 'wiki', 'think_tank')
+            os.makedirs(cat_dir)
+            with open(os.path.join(cat_dir, 'state-of-knowledge.md'), 'w') as fh:
+                fh.write(body)
+            with mock.patch.object(serve, 'LIBRARY_DIR', tmp):
+                lines = sim._deliverable_evidence_lines(
+                    _task(wikiPage='state-of-knowledge'))
+        joined = '\n'.join(lines)
+        self.assertIn('Wiki page: state-of-knowledge', joined)
+        self.assertIn('v187 distilled findings', joined)
+
+    def test_grade_evidence_survives_a_missing_wiki_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'wiki', 'think_tank'))
+            with mock.patch.object(serve, 'LIBRARY_DIR', tmp):
+                lines = sim._deliverable_evidence_lines(
+                    _task(wikiPage='no-such-page'))
+        self.assertIn('Wiki page: no-such-page', '\n'.join(lines))
+
     def test_grade_evidence_includes_crawl_pass_log(self):
         # The research executor's per-pass counts are the process evidence
         # for an empty scheduled-research run; the merge used to drop them
