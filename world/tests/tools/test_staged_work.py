@@ -295,3 +295,28 @@ def test_staged_work_outside_and_resume_symlink(tmp_path):
         staged_work.Stage(str(tmp_path), 'story-r', resume=resume)
     except ValueError:
         pass
+
+
+def test_change_lane_secret_keys_link_does_not_block_staging(tmp_path, monkeypatch):
+    # The change-lane bridge points a story sandbox's .secret_keys at the host
+    # repo's key material (serve_parts/393_change_lane.py). That
+    # machinery-created root link must not trip the staged-work symlink
+    # safety check: live 2026-12-13, task-40012/40013 died in ~4s with
+    # "Staged work does not follow symbolic links" in every JUNE-153 fix
+    # card staging into the bridged story sandbox.
+    keys_dir = tmp_path / 'host-keys'; keys_dir.mkdir()
+    (keys_dir / 'edek.key').write_text('k')
+    monkeypatch.setattr(staged_work, '_REPO_KEYS_DIR', keys_dir)
+    ws = tmp_path / 'story-k'; ws.mkdir(); (ws / 'm.py').write_text('x = 1')
+    (ws / '.secret_keys').symlink_to(keys_dir, target_is_directory=True)
+    stage = staged_work.Stage(str(tmp_path), 'story-k')
+    assert (stage.original / 'm.py').read_text() == 'x = 1'
+    # Any OTHER symlink at the same spot still fails closed.
+    ws2 = tmp_path / 'story-e'; ws2.mkdir(); (ws2 / 'n.py').write_text('x = 2')
+    (ws2 / '.secret_keys').symlink_to(tmp_path / 'elsewhere-not-keys')
+    try:
+        staged_work.Stage(str(tmp_path), 'story-e')
+        raised = False
+    except ValueError:
+        raised = True
+    assert raised
