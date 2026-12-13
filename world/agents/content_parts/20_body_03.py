@@ -946,12 +946,14 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
         system_prompt += '\n' + __import__('agents.coding_library', fromlist=['*']).GUIDANCE
     else:
         system_prompt += ('CONTRACT EXECUTION MODE: the task text above contains a fully prescriptive '
-                          'patch and the exact acceptance command. Apply the patch as your FIRST shell '
-                          'command and run the acceptance command as your SECOND. Do NOT search the '
+                          'patch and the exact acceptance command. The executor runs ONE command '
+                          'per run, so the contract reply must be the ONE compound command the '
+                          'contract states (apply the patch, then the acceptance check, in that '
+                          'single command). Do NOT search the '
                           'library, do NOT send probeRequest/colabRun JSON, do NOT run inspection '
                           'commands first: every round you spend not writing burns the run budget, and '
                           'runs that end with inspection only are refused. The patch is known-good -- '
-                          'copy it exactly; if the acceptance command fails, fix minimally and re-run it.')
+                          'copy it exactly; if the acceptance check fails, fix minimally and re-run it.')
     if python_task:
         system_prompt += '\n' + python_delivery.GUIDANCE
     # Merge-risk assessment (skill, 2026-11-25): run the five-category

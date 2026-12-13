@@ -611,11 +611,12 @@ CONTRACT_WRITE_NOTHING_NUDGE = (
     'CONTRACT TASK: your command inspected the tree instead of applying the '
     'patch. The task text above carries PATCH STEP 1 -- the exact function '
     'body to install -- and ACCEPTANCE COMMAND -- the exact check to run '
-    'after it. Your next reply must be ONLY the single bash command that '
-    'applies PATCH STEP 1 verbatim (cat > <named file> << \'EOF\' ... EOF '
-    'heredoc, exactly as PATCH STEP 1 states). The ACCEPTANCE COMMAND is your '
-    'reply AFTER the patch lands. No ls, no cat, no git, no inspection of any '
-    'kind: every non-writing reply wastes the run and the card is refused.')
+    'after it. Your next reply must be ONE single bash command that applies '
+    'PATCH STEP 1 verbatim AND then runs ACCEPTANCE COMMAND (the executor '
+    'runs one command per run, so both parts must ride the same reply -- two '
+    'python3 heredocs chained in one command is fine). No ls, no cat, no '
+    'git, no inspection of any kind: every non-writing reply wastes the run '
+    'and the card is refused.')
 MAX_CODE_PROBE_ROUNDS = 3                    # tasks.js:1547 (mirror)
 MAX_CODE_COLAB_ROUNDS = 3                    # code-lane Colab compute rounds (mirrors probe rounds)
 MAX_REVIEW_PROBE_ROUNDS = 2                  # tasks.js (mirror)
