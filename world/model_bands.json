@@ -66,7 +66,7 @@
    "low": 30,
    "sublow": 20,
    "mid": 30,
-   "coding": 30
+   "coding": 25
   },
  "tier_gate_criteria": {
   "high": "High-stakes, one-shot planning or decomposition where getting it wrong wastes every downstream step (e.g. breaking one large vague request into the subtasks everything else depends on).",
