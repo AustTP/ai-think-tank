@@ -283,6 +283,46 @@ class IssueFeedsBacklog(unittest.TestCase):
         # Title is decorated with the issue type.
         self.assertEqual(req['title'], '[STORY] Ship the thing')
 
+    def test_authored_title_survives_as_issuetitle(self):
+        # The filer's authored headline rides the request as issueTitle so
+        # the minted code card carries it verbatim (contract-execution
+        # lane markers key off the executor's backlog_item, which is built
+        # from the card title).
+        state = _state()
+        sim.file_issue(state, 'dev', 'bug', 'Executor regex misses writes',
+                       'machinery', 'player', now_ms=_NOW_MS,
+                       title='Apply the exact patch to _extract_written_python_files')
+        req = state['backlogRequests'][0]
+        self.assertEqual(req['issueTitle'],
+                         'Apply the exact patch to _extract_written_python_files')
+        # The decorated backlog-display title is unchanged.
+        self.assertEqual(req['title'], '[BUG] Executor regex misses writes')
+
+    def test_no_authored_title_leaves_issuetitle_null(self):
+        state = _state()
+        sim.file_issue(state, 'dev', 'story', 'Ship the thing', 'checkout',
+                       'player', now_ms=_NOW_MS)
+        self.assertIsNone(state['backlogRequests'][0]['issueTitle'])
+
+    def test_code_card_mint_carries_authored_title(self):
+        # The refinement code-card mint prefers req['issueTitle'] over the
+        # decorated summary title, so the executor's backlog_item starts
+        # with the filer's exact text.
+        state = _state()
+        state['teams'][0]['scrumMasterId'] = 'priya'
+        state['sim'] = {'owner': 'server', 'rr': {'task': 0}}
+        issue = sim.file_issue(state, 'dev', 'bug', 'Executor regex misses writes',
+                               'machinery', 'player', now_ms=_NOW_MS,
+                               title='Apply the exact patch to _extract_written_python_files')
+        pending = {'reqIds': [r['id'] for r in state['backlogRequests']],
+                   'scrumMasterId': 'priya', 'people': {}}
+        sim._resolve_refinement(state, pending, _NOW_MS + 1000,
+                                decider=lambda instructions, criteria: 'accept')
+        self.assertEqual(len(state['workQueue']), 1)
+        self.assertEqual(state['workQueue'][0]['title'],
+                         'Apply the exact patch to _extract_written_python_files')
+        self.assertEqual(state['workQueue'][0]['issueKey'], issue['key'])
+
     def test_refinement_team_routes_player_filed_issue(self):
         # The player files an issue for the dev team: no director graph to
         # derive a team from, so the explicit teamId must route it home.

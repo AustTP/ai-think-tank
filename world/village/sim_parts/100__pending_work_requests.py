@@ -529,7 +529,12 @@ def file_issue(state, team_id, issue_type, summary, feature, reporter_id,
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     key = next_issue_key(state, team_id)
     story, criteria, never = _normalize_description(description)
-    title = (title or '').strip() or summary
+    # The authored one-line headline stays distinct from the decorated
+    # backlog-display title so a card whose EXECUTOR lane keys off the title
+    # text (contract-execution markers in backlog_item) can carry it:
+    # the code-card mint prefers issueTitle when the filer supplied one.
+    authored_title = (title or '').strip()
+    title = authored_title or summary
     # Same-title guard: an exact title match against an OPEN card in the same
     # team is stamped as a duplicate rather than rejected, so a second agent
     # re-reporting the same gap never silently vanishes -- the record stays,
@@ -611,6 +616,12 @@ def file_issue(state, team_id, issue_type, summary, feature, reporter_id,
         'id': f"iss-{key}",
         'filedBy': reporter_id,
         'title': f"[{issue_type.upper()}] {summary}",
+        # The filer's authored headline, when one was passed: the decorated
+        # backlog-display title is derived from summary, but the minted code
+        # card should carry the exact text the filer wrote (contract-execution
+        # markers key off the executor's backlog_item, which is built from the
+        # card title). None when the filer named no title.
+        'issueTitle': authored_title or None,
         # The room is where the work happens, not a scope gate. JIRA cards
         # default to pressoffice for every type, including spikes and research;
         # the refinement prompt now judges the card on readiness and value

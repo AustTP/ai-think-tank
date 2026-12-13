@@ -919,7 +919,14 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                 if deliverable == 'report' and queue_task_type not in ('spike', 'report', 'research'):
                     queue_task_type = 'spike'
                 queue_work(state, [{
-                    'title': req['title'], 'room': req['room'], 'goal': req.get('title'),
+                    # The filer's authored headline wins over the decorated
+                    # backlog-display title: the coding executor builds its
+                    # backlog line from the card title, and lane markers
+                    # (e.g. the contract-execution 'apply the exact patch'
+                    # prefix) key off that text. Falls back to the decorated
+                    # title for requests that named none.
+                    'title': req.get('issueTitle') or req['title'],
+                    'room': req['room'], 'goal': req.get('title'),
                     'instructions': instructions,
                     'taskType': queue_task_type,
                     'deliverable': deliverable,
