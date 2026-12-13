@@ -137,6 +137,34 @@ class TierFallbackCandidatesTest(unittest.TestCase):
                 'low', pool, {}, {'id': 'picked'}, limit=3)
         self.assertEqual([m['id'] for m in out], ['a', 'b', 'c'])
 
+    def test_floored_band_widens_when_relative_window_is_empty(self):
+        # A steep in-pool score spread leaves the relative window empty;
+        # the chain then wrote zero rows and every transport failure fell
+        # straight into the free pool (live 2026-12-12/13, coding band).
+        # The widening keeps the band's ABSOLUTE floor: candidates below
+        # it stay ineligible even in the widened pass.
+        pool = [{'id': 'a', 'price': 1}, {'id': 'b', 'price': 2},
+                {'id': 'c', 'price': 3}, {'id': 'weak', 'price': 0.1}]
+        scores = {'a': 40.0, 'b': 33.0, 'c': 31.5, 'weak': 5.0}
+        with mock.patch.object(serve, '_best_value_qualifiers_sync',
+                               return_value=[]), \
+             mock.patch.object(serve, 'BAND_MIN_SCORE', {'coding': 30}):
+            out = serve._tier_fallback_candidates(
+                'coding', pool, scores, {'id': 'picked', 'price': 5})
+        self.assertEqual([m['id'] for m in out], ['a', 'b'])
+        self.assertNotIn('weak', [m['id'] for m in out])
+
+    def test_unfloored_band_keeps_empty_chain(self):
+        # Bands without an absolute floor keep the documented short-chain
+        # behavior; the widening must not change their semantics.
+        with mock.patch.object(serve, '_best_value_qualifiers_sync',
+                               return_value=[]), \
+             mock.patch.object(serve, 'BAND_MIN_SCORE', {}):
+            out = serve._tier_fallback_candidates(
+                'low', [{'id': 'a', 'price': 1}], {'a': 40.0},
+                {'id': 'picked', 'price': 5})
+        self.assertEqual(out, [])
+
 
 class SelfeditWindowingTest(unittest.TestCase):
     def _req(self, path='/api/selfedit/fix', headers=None):
