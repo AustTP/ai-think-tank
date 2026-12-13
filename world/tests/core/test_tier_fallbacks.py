@@ -29,20 +29,35 @@ class FallbackCandidateTest(unittest.TestCase):
         self.assertEqual([m['id'] for m in out], ['b', 'c'])
 
     def test_below_gap_capability_pool_yields_empty_chain(self):
-        # Coding/high keep price order OUT of the chain too: an unscored or
-        # below-gap cheapest candidate must not become an alternate that a
-        # real availability failure would route work to (the 2026-11-24
-        # failure ran real work to an unscored toy model).
+        # The strict relative window stays first choice: in-gap qualifiers
+        # fill the chain and below-gap candidates never outrank them. The
+        # widening (2026-12-13, empty coding chain let every transport
+        # failure fall into the free pool) only fires when the window is
+        # EMPTY, and still holds the band's ABSOLUTE floor: an unscored or
+        # sub-floor cheapest candidate must never become an alternate (the
+        # 2026-11-24 failure ran real work to an unscored toy model).
         pool = [_cand('pick', 1.0), _cand('cheap', 0.5), _cand('strong', 9.0)]
         scores = {'pick': 90.0, 'cheap': 10.0, 'strong': 80.0}
         with mock.patch.object(serve, 'BAND_QUALITY_FLOOR_GAP',
-                               {'coding': 1.0, 'low': 1.0}):
+                               {'coding': 1.0, 'high': 1.0}):
             coding = serve._tier_fallback_candidates(
                 'coding', pool, scores, _cand('pick', 1.0))
-            low = serve._tier_fallback_candidates(
-                'low', pool, scores, _cand('pick', 1.0))
-        self.assertEqual(coding, [])
-        self.assertEqual(low, [])
+            high = serve._tier_fallback_candidates(
+                'high', pool, scores, _cand('pick', 1.0))
+        # coding is floored (min_score 30): the empty window widens to the
+        # cheapest scored candidate above the floor ('strong' at 80);
+        # 'cheap' at 10 stays ineligible. high has no absolute floor: an
+        # empty window keeps the documented empty chain.
+        self.assertEqual([m['id'] for m in coding], ['strong'])
+        self.assertEqual(high, [])
+
+    def test_widening_never_admits_sub_floor_candidates(self):
+        pool = [_cand('pick', 1.0), _cand('weak', 0.5)]
+        scores = {'pick': 90.0, 'weak': 29.0}
+        with mock.patch.object(serve, 'BAND_QUALITY_FLOOR_GAP', {'coding': 1.0}):
+            out = serve._tier_fallback_candidates(
+                'coding', pool, scores, _cand('pick', 1.0))
+        self.assertEqual(out, [])
 
     def test_no_pick_no_fallbacks(self):
         self.assertEqual(serve._tier_fallback_candidates(

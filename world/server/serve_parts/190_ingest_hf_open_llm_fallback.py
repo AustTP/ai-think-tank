@@ -456,6 +456,28 @@ def _tier_fallback_candidates(band, pool, scores, picked, limit=3):
             seen.add(m['id'])
         if len(out) >= limit:
             break
+    if not out and scores and BAND_MIN_SCORE.get(band) is not None:
+        # The relative window can come up empty on a band whose pool has a
+        # steep score spread: no candidate lands within the gap of the
+        # pick, the chain writes zero rows, and every live transport
+        # failure then drops straight into the free pool. For a floored
+        # band that is the churn the paid-first directive forbids (live
+        # 2026-12-12/13: 34 coding calls fell through to pool junk in one
+        # night and fed the JUNE-149 family's failure loops; manual
+        # fallback rows were wiped twice by refreshes). Widen to the
+        # cheapest scored candidates that still hold the band's ABSOLUTE
+        # floor -- the same bar the pick itself passed -- instead of the
+        # pick-relative window. The floor stays; only relative closeness
+        # relaxes, and only when the strict window is empty.
+        floor = BAND_MIN_SCORE[band]
+        for m in sorted(pool, key=lambda x: x.get('price', 0)):
+            mid = m.get('id')
+            if not mid or mid in seen or (scores.get(mid) or 0) < floor:
+                continue
+            out.append(m)
+            seen.add(mid)
+            if len(out) >= 2:
+                break
     return out
 
 
