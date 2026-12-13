@@ -938,6 +938,7 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                      'If an existing file has grown large, PREFER adding a new small file (e.g. a separate .js file, linked with its own '
                      '<script src> tag) over rewriting the whole large file -- a full rewrite risks running out of room mid-file and being '
                      'cut off incomplete, which a small new file avoids. '
+                     + WORK_THROUGH_BLOCKERS_PROMPT
                      + CODING_STANDARDS_PROMPT)
     system_prompt += '\n' + __import__('core.structured_edits', fromlist=['*']).GUIDANCE
     system_prompt += '\n' + __import__('agents.coding_handoff', fromlist=['*']).context(
@@ -953,7 +954,8 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                           'library, do NOT send probeRequest/colabRun JSON, do NOT run inspection '
                           'commands first: every round you spend not writing burns the run budget, and '
                           'runs that end with inspection only are refused. The patch is known-good -- '
-                          'copy it exactly; if the acceptance check fails, fix minimally and re-run it.')
+                          'copy it exactly; if the acceptance check fails, fix minimally and re-run it. '
+                          'Also: ' + CONTRACT_WORK_THROUGH_PROMPT)
     if python_task:
         system_prompt += '\n' + python_delivery.GUIDANCE
     # Merge-risk assessment (skill, 2026-11-25): run the five-category

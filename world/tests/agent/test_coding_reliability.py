@@ -186,3 +186,21 @@ def test_contract_write_nothing_nudge_names_the_contract():
     generic = content.WRITE_NOTHING_NUDGE
     assert 'WROTE NO FILES' in generic
     assert 'heredoc' in generic
+
+
+def test_work_through_blockers_directives_require_executed_verification():
+    # Operator (2026-12-13): executors refused correct work on INVENTED
+    # objections (task-40113/40114 applied the known-good contract, then
+    # terra stalled JUNE-161 retries on "the patch credits writes the task
+    # forbids" -- false). An unverifiable objection must never end a run:
+    # the general directive demands a real verifying command in the same
+    # reply, and the contract variant names the acceptance command as the
+    # arbiter and demands the adapted patch still ride ONE command.
+    general = content.WORK_THROUGH_BLOCKERS_PROMPT
+    assert 'DO NOT stop at explaining the problem' in general
+    assert 'same reply' in general
+    assert 'not a blocker' in general
+    contract = content.CONTRACT_WORK_THROUGH_PROMPT
+    assert 'ACCEPTANCE COMMAND is the arbiter' in contract
+    assert 'invented' in contract.lower() or 'you may be wrong' in contract
+    assert 'objection you did not test' in contract

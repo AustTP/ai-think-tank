@@ -617,6 +617,34 @@ CONTRACT_WRITE_NOTHING_NUDGE = (
     'python3 heredocs chained in one command is fine). No ls, no cat, no '
     'git, no inspection of any kind: every non-writing reply wastes the run '
     'and the card is refused.')
+# Work-through-blockers directive (operator, 2026-12-13): live task-40113/40114
+# applied a known-good contract correctly and the models STILL refused on
+# invented objections ("the patch credits writes the task forbids" -- false).
+# An unverifiable objection must never end a run: the acceptance command is
+# the arbiter. Attempt the work, verify the blocker with a real command in
+# the SAME reply, adapt minimally, let the check's output decide.
+WORK_THROUGH_BLOCKERS_PROMPT = (
+    'When something looks blocked, contradictory, or wrong about this task, '
+    'DO NOT stop at explaining the problem and DO NOT refuse -- that is '
+    'itself the failure mode. Work through it: in the same reply that does '
+    'the work, include a real command that tests whether the blocker is '
+    'actually true (read the exact file, run the exact check), then pick the '
+    'smallest approach that still delivers the task and state in one line '
+    'what you adapted and why. A blocker you cannot verify with an executed '
+    'command is not a blocker. An unsatisfying-but-working delivery beats a '
+    'well-argued refusal.')
+CONTRACT_WORK_THROUGH_PROMPT = (
+    'CONTRACT EXECUTION MODE, blocker rule: if you believe the contract '
+    'conflicts with something (the current code, the standards, another '
+    'rule), you may be wrong -- models invent plausible objections. The '
+    'ACCEPTANCE COMMAND is the arbiter, not your reasoning about it. Apply '
+    'the patch AND run the acceptance check in the ONE compound command; if '
+    'the patch will not apply verbatim, apply its INTENT with the smallest '
+    'edit that keeps the acceptance command meaningful, and let the '
+    'check\'s own output decide whether the run succeeded. Never end a run '
+    'with an objection you did not test: an executed failing check is real '
+    'progress a repair round can use; an unexecuted objection is wasted '
+    'work.')
 MAX_CODE_PROBE_ROUNDS = 3                    # tasks.js:1547 (mirror)
 MAX_CODE_COLAB_ROUNDS = 3                    # code-lane Colab compute rounds (mirrors probe rounds)
 MAX_REVIEW_PROBE_ROUNDS = 2                  # tasks.js (mirror)
