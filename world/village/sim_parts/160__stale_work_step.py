@@ -297,6 +297,97 @@ def _zombie_census_step(state, now_ms):
         pass  # the census must never break the stale sweep
 
 
+_PARK_PROMOTION_SWEEP_MS = 60 * 60 * 1000
+_PARK_PROMOTION_PER_PASS = 3
+
+
+def _parking_lot_promotion_step(state, now_ms):
+    """Owner direction 2026-12-13: the parking lot must not be write-only.
+
+    Every parker (aged retirement, replan-cap, failed drop) files cards 'for
+    operator promotion' -- but no promotion path existed anywhere, so the lot
+    only ever grew: ~110 queued cards sat parked while the tank idled on
+    standing work, duty waves stayed thin for hours, and refinement never
+    convened. The lot now drains itself, bounded: once an hour the sweep
+    re-issues the OLDEST parked queued cards (max 3 per pass) onto the live
+    work queue and drops the parked record, the same fast-path shape the
+    stale sweep uses. The re-issue mints a FRESH task on assignment, so the
+    14-day aged line re-arms from the new createdAt -- a promoted card nobody
+    picks parks again in its own time, keeping the loop bounded. Replan caps
+    key on (title, room) and persist, so a repeatedly-failing card still
+    walks the SM replan path instead of spinning. Parked FAILED/BLOCKED/
+    review cards stay put: their own machinery (failed-aging, stuck-gate
+    watchdog) owns them. One log row per promoted card. Pure state mutation;
+    runs every tick, gated internally on its own hourly stamp."""
+    if now_ms - (state.get('_parkLotPromotedAt') or 0) < _PARK_PROMOTION_SWEEP_MS:
+        return 0
+    state['_parkLotPromotedAt'] = now_ms
+    tasks = state.get('tasks')
+    if not isinstance(tasks, dict) or not tasks:
+        return 0
+    parked = sorted(
+        ((t.get('parkedAt') or 0, tid, t) for tid, t in tasks.items()
+         if isinstance(t, dict)
+         and t.get('lane') == 'parking-lot'
+         and t.get('status') == 'queued'),
+        key=lambda x: x[0])
+    if not parked:
+        return 0
+    promoted = 0
+    for _parked_at, tid, task in parked:
+        if promoted >= _PARK_PROMOTION_PER_PASS:
+            break
+        room = task.get('room') or _resolve_assignment_room(task)
+        queue_work(state, [{
+            'title': task.get('title'),
+            # reissueOf marks the SAME work continuing: the card-dedup twin
+            # check must never strand a promotion (same contract as the
+            # stale sweep's re-issue).
+            'reissueOf': tid,
+            'room': room,
+            'instructions': task.get('instructions'),
+            'goal': task.get('goal'),
+            'taskType': task.get('taskType') or 'code',
+            'sizeEstimate': task.get('sizeEstimate'),
+            'teamId': task.get('teamId'),
+            'productId': task.get('productId'),
+            'featureId': task.get('featureId'),
+            'backlogItemId': task.get('backlogItemId'),
+            'sprintId': task.get('sprintId'),
+            'priority': task.get('priority') or WORK_PRIORITY['normal'],
+            'reviewOf': task.get('reviewOf'),
+            'incident': task.get('incident'),
+            'directedTo': task.get('directedTo'),
+            'facilitatorId': _carry_pin(state, task, 'facilitatorId'),
+            'assignedTo': (_carry_pin(state, task, 'assignedTo')
+                           or _carry_pin(state, task, '_reassignedTo')),
+            # The promotion IS the un-park: no lane means the dispatch pick
+            # considers it like any other live card.
+            'lane': None,
+            'userStory': task.get('userStory'),
+            'acceptanceCriteria': task.get('acceptanceCriteria'),
+            'never': task.get('never'),
+            'approvedTools': list(task.get('approvedTools') or []),
+        }])
+        del tasks[tid]
+        promoted += 1
+        try:
+            from serve import log_action
+            created = task.get('createdAt') or 0
+            log_action('system', 'parking_lot_promoted',
+                       {'taskId': tid,
+                        'title': (task.get('title') or '')[:120],
+                        'ageDays': (round((task.get('parkedAt') or now_ms)
+                                          - created) / 86400000.0
+                                    if created else None),
+                        'parkedReason': task.get('parkedReason'),
+                        'note': 'promoted back to the live queue'},
+                       authorized=True)
+        except Exception:
+            pass  # promotion must never break the sweep that runs it
+    return promoted
+
+
 _OPERATOR_OUTCOME_SWEEP_MS = 30 * 60 * 1000
 _OPERATOR_OUTCOME_WINDOW_MS = 7 * 24 * 3600 * 1000
 _OPERATOR_OUTCOME_THRESHOLD = 2
@@ -439,6 +530,7 @@ def _stale_work_step(state, now, now_ms):
     Returns the number of cards re-planned (requeued + SM-routed)."""
     _clear_content_residue(state)
     _zombie_census_step(state, now_ms)
+    _parking_lot_promotion_step(state, now_ms)
     _operator_outcome_step(state, now_ms)
     if now_ms - (state.get('lastStaleWorkSweep') or 0) < STALE_WORK_CADENCE_MS:
         return 0
