@@ -326,7 +326,7 @@ EVALUATOR_PLAYER = 'player'
 # config interface); the VALUES (the actual URLs) are operator data held in the
 # data_sources table, PUT via /api/data-sources with no restart -- these links
 # drift over time and the code must not hard-code them.
-DATA_SOURCE_KEYS = ('aa_leaderboard_url', 'hf_contents_parquet_url', 'hf_contents_source_url', 'mmmu_leaderboard_url', 'mmmu_pro_eval_url', 'frontiercode2_leaderboard_url', 'kingbench4_leaderboard_url')
+DATA_SOURCE_KEYS = ('aa_leaderboard_url', 'hf_contents_parquet_url', 'hf_contents_source_url', 'mmmu_leaderboard_url', 'mmmu_pro_eval_url', 'frontiercode2_leaderboard_url', 'kingbench4_leaderboard_url', 'terminalbench41_leaderboard_url', 'livecodebench_leaderboard_url')
 # KingBench 4 (AICodeKing's six-app coding suite) has no public
 # leaderboard page -- the scores exist ONLY as prose in the video
 # description. Values ride the shared 0-100 scale as points-per-60.
@@ -1407,6 +1407,18 @@ def _ingest_aa_eval_page(models, benchmark_name, metric_key, url):
         return 0
     aa_scores = _aa_eval_scores(page, metric_key)
     if not aa_scores:
+        # 2026-12-13 payload redesign: AA evaluation pages moved the
+        # per-model result into a GENERIC `"score"` field (0-1) inside each
+        # initialModels record -- the metric-specific camelCase key
+        # (`frontierCode20`) the original scraper read is gone, so every
+        # metric-keyed scrape started returning zero rows and the coding
+        # band's scores silently froze. The scored records still carry the
+        # `slug/name/shortName` identity triple adjacently, so the same
+        # nearest-identity walk works; fall back to the generic field so
+        # every AA evaluation page (frontiercode, terminalbench, livecode)
+        # ingests through this one parser.
+        aa_scores = _aa_eval_scores(page, 'score')
+    if not aa_scores:
         return 0
     now = time.time()
     added = 0
@@ -1455,6 +1467,41 @@ def _ingest_frontiercode2_leaderboard(models):
         print('[model-tiers] data source frontiercode2_leaderboard_url unset -- skipping FrontierCode 2.0 backfill', flush=True)
         return 0
     return _ingest_aa_eval_page(models, 'coding_index', 'frontierCode20', url)
+
+
+def _ingest_terminalbench41_leaderboard(models):
+    """Coding-band supply widening (operator request, 2026-12-13): the coding
+    band hung on ONE benchmark (FrontierCode-AA 2.0 -- Cognition's
+    maintainer-merge bar, the most exclusive coding eval AA publishes), so
+    strong mid-price coders that score modestly there (GLM-5.3-Flash: 21.6
+    vs the 25 absolute floor) were locked out of the tier entirely. AA's
+    own Coding Agent Index v2.1 is the equal-weight average of THREE
+    evaluations; ingest the second one -- Terminal-Bench 4.1 (66 agentic
+    terminal tasks, pass@1, broader capability surface) -- as its own
+    `terminal_bench_4_1` benchmark name. The parser is the shared
+    `_ingest_aa_eval_page` with the generic-`score` fallback (2026-12-13).
+    The operator registers the page URL under
+    `terminalbench41_leaderboard_url`; an unset key skips with a log line."""
+    url = _get_data_source('terminalbench41_leaderboard_url')
+    if not url:
+        print('[model-tiers] data source terminalbench41_leaderboard_url unset -- skipping Terminal-Bench 4.1 backfill', flush=True)
+        return 0
+    return _ingest_aa_eval_page(models, 'terminal_bench_4_1', 'score', url)
+
+
+def _ingest_livecodebench_leaderboard(models):
+    """Coding-band supply widening (2026-12-13, same operator request):
+    LiveCodeBench -- competitive-programming style problems refreshed over
+    time, the broadest coding coverage AA publishes for new models. Third
+    link in the widened chain: a model the first two evaluations never
+    scored can still qualify on this one. Benchmark name `livecodebench`;
+    operator key `livecodebench_leaderboard_url`; unset skips with a log
+    line like every other source."""
+    url = _get_data_source('livecodebench_leaderboard_url')
+    if not url:
+        print('[model-tiers] data source livecodebench_leaderboard_url unset -- skipping LiveCodeBench backfill', flush=True)
+        return 0
+    return _ingest_aa_eval_page(models, 'livecodebench', 'score', url)
 
 
 def _kingbench4_parse_scores(text):

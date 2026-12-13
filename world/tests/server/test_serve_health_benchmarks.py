@@ -597,7 +597,13 @@ class CatalogBenchmarkIngest(unittest.TestCase):
         # free-pool DeepSeek models (unscored there) can never hold the
         # coding tier; kingbench4 is the nightly-ingest fallback and
         # intelligence_index the last resort.
-        self.assertEqual(serve.BAND_BENCHMARK['coding'], ('coding_index', 'kingbench4', 'intelligence_index'))
+        # 2026-12-13 (operator): the chain widens past the one exclusive
+        # metric -- AA's own Coding Agent Index v2.1 averages THREE
+        # evaluations, so Terminal-Bench 4.1 and LiveCodeBench join as the
+        # second and third links before the niche kingbench4 fallback.
+        self.assertEqual(serve.BAND_BENCHMARK['coding'],
+                         ('coding_index', 'terminal_bench_4_1', 'livecodebench',
+                          'kingbench4', 'intelligence_index'))
         self.assertEqual(serve.BAND_BENCHMARK['vision'], ('MMMU',))
 
     def test_ingest_scores_then_sync_carries_into_catalog_row(self):
@@ -1103,6 +1109,51 @@ class BenchmarkDataSources(unittest.TestCase):
         resp.__enter__.return_value = resp
         with unittest.mock.patch('urllib.request.urlopen', return_value=resp):
             self.assertEqual(serve._ingest_kingbench4_leaderboard([self._model('m/m')]), 0)
+
+    def test_aa_eval_pages_fall_back_to_the_generic_score_field(self):
+        # 2026-12-13: AA redesigned every evaluation page -- the per-model
+        # result moved into a GENERIC `"score"` field (0-1) and the
+        # metric-specific camelCase key (`frontierCode20`) is gone, so the
+        # original metric-keyed scrape returned zero rows and coding_index
+        # froze. The shared parser must fall back to the generic field; the
+        # widened coding chain's two new pages (Terminal-Bench 4.1,
+        # LiveCodeBench) ride the same path.
+        page = (
+            r'\"slug\":\"deepseek-v4-1-flash\",\"name\":\"DeepSeek V4.1 Flash\",'
+            r'\"shortName\":\"DeepSeek V4.1\",\"deprecated\":false,'
+            r'\"intelligenceIndex\":32.0,\"score\":0.6125,'
+            r'\"slug\":\"z-ai-glm-5-3-flash\",\"name\":\"GLM-5.3 Flash\",'
+            r'\"shortName\":\"GLM-5.3 Flash\",\"deprecated\":false,'
+            r'\"intelligenceIndex\":28.0,\"score\":0.216'
+        )
+        resp = unittest.mock.MagicMock()
+        resp.read.return_value = page.encode()
+        resp.__enter__.return_value = resp
+        self._set(terminalbench41_leaderboard_url='https://aa.test/evaluations/terminalbench-4-1',
+                  livecodebench_leaderboard_url='https://aa.test/evaluations/livecodebench')
+        models = [self._model('deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
+                  self._model('z-ai/glm-5.3-flash', 'GLM-5.3 Flash')]
+        with unittest.mock.patch('urllib.request.urlopen', return_value=resp):
+            self.assertEqual(serve._ingest_terminalbench41_leaderboard(models), 2)
+        with unittest.mock.patch('urllib.request.urlopen', return_value=resp):
+            self.assertEqual(serve._ingest_livecodebench_leaderboard(models), 2)
+        with serve._db() as conn:
+            rows = dict(conn.execute(
+                'SELECT model_id || \'|\' || benchmark, score FROM model_benchmark_scores '
+                "WHERE benchmark IN ('terminal_bench_4_1','livecodebench')").fetchall())
+        # 0-1 fractions scale onto the shared 0-100 band scale.
+        self.assertEqual(round(rows['deepseek/deepseek-v4.1-flash|terminal_bench_4_1'], 4), 61.25)
+        self.assertEqual(round(rows['z-ai/glm-5.3-flash|terminal_bench_4_1'], 4), 21.6)
+        self.assertEqual(round(rows['deepseek/deepseek-v4.1-flash|livecodebench'], 4), 61.25)
+        self.assertEqual(round(rows['z-ai/glm-5.3-flash|livecodebench'], 4), 21.6)
+
+    def test_widened_coding_sources_skip_clean_when_unset(self):
+        # An unset operator key skips with a log line and zero rows, the
+        # fail-open shape every other source keeps.
+        with unittest.mock.patch('urllib.request.urlopen') as urlopen_mock:
+            self.assertEqual(serve._ingest_terminalbench41_leaderboard([self._model('m/m')]), 0)
+            self.assertEqual(serve._ingest_livecodebench_leaderboard([self._model('m/m')]), 0)
+            urlopen_mock.assert_not_called()
 
 
 class ModelTierEndpoints(unittest.TestCase):
