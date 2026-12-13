@@ -461,3 +461,44 @@ class UnifiedContextPriorityFiles(unittest.TestCase):
     def test_no_priority_files_keeps_the_plain_listing(self):
         command = self._captured_command([])
         self.assertNotIn('oversize', command)
+
+
+class HeredocBalance(unittest.TestCase):
+    """The heredoc-balance heuristic gates whether a model reply executes at
+    all. The naive substring count read `<< EOF` inside a quoted python
+    string literal as an unclosed open and refused to execute a fully-formed
+    patch+acceptance command (live 2026-12-13, task-40110 / JUNE-159: the
+    model WROTE the correct splice and acceptance commands; the balance
+    check ate both)."""
+
+    def test_quoted_heredoc_markers_inside_python_are_not_openers(self):
+        acc = ("python3 - << 'PY'\n"
+               "cmd = (\"cat > a.py << EOF\\nx\\nEOF\\n\"\n"
+               "       \"cat << 'T' >> b.py\\ny\\nT\\n\")\n"
+               "print('ok')\n"
+               "PY")
+        opens, closes, balanced = content._heredoc_balance(acc)
+        self.assertEqual((opens, closes), (1, 1))
+        self.assertTrue(balanced)
+
+    def test_real_heredocs_still_balance(self):
+        patch = ("cat > world/agents/content_parts/10_body_02.py << 'EOF'\n"
+                 "<new function body>\n"
+                 "EOF\n"
+                 "python3 -m pytest -q")
+        self.assertTrue(content._heredoc_balance(patch)[2])
+
+    def test_heredoc_tag_before_redirect(self):
+        rev = "cat << 'T' > name.py\nbody line\nT\n"
+        opens, closes, balanced = content._heredoc_balance(rev)
+        self.assertEqual((opens, closes), (1, 1))
+        self.assertTrue(balanced)
+
+    def test_truncated_generation_stays_unbalanced(self):
+        trunc = "cat > f.py << 'EOF'\npartial body without close"
+        opens, closes, balanced = content._heredoc_balance(trunc)
+        self.assertEqual((opens, closes), (1, 0))
+        self.assertFalse(balanced)
+
+    def test_plain_command_has_no_heredocs(self):
+        self.assertEqual(content._heredoc_balance('ls -la'), (0, 0, True))

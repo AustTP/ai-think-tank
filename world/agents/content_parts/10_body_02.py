@@ -693,10 +693,29 @@ def _review_sandbox_id(snapshot, task, agent_id):
 
 
 def _heredoc_balance(command):
-    """Port of tasks.js _heredocBalance: count heredoc-open delimiters and the
-    bare 'EOF' close lines; balanced means either no opens or equal opens/closes."""
-    opens = len(re.findall(r"<<-?\s*'?EOF'?", command or ''))
-    closes = len([ln for ln in (command or '').split('\n') if ln.strip() == 'EOF'])
+    """Balanced means no dangling heredoc opener. Port of tasks.js
+    _heredocBalance with a line-state machine (live 2026-12-13, task-40110 /
+    JUNE-159): the naive substring count read `<< EOF` inside a quoted python
+    string literal as an unclosed heredoc open and refused to execute a
+    fully-formed patch+acceptance command the model had written correctly.
+    An opener is now a line where `<< TAG` is followed only by redirection
+    tokens to end-of-line (a real heredoc opener); the body is consumed until
+    a bare TAG close line, so markers quoted inside another heredoc's body
+    never count. Unbalanced still means cut-off generation."""
+    text = command or ''
+    open_tag = None
+    opens = closes = 0
+    for ln in text.split('\n'):
+        if open_tag is not None:
+            if ln.strip() == open_tag:
+                closes += 1
+                open_tag = None
+            continue
+        m = re.search(r"<<-?\s*'?([A-Za-z_][A-Za-z0-9_]*)'?"
+                      r"(?:\s*\d?>>?\s*[^\s|;&<>]*\s*)*$", ln)
+        if m:
+            opens += 1
+            open_tag = m.group(1)
     return opens, closes, bool(opens == 0 or opens == closes)
 
 
