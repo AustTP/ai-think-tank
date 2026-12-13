@@ -52,9 +52,13 @@ class FallbackCandidateTest(unittest.TestCase):
         self.assertEqual(high, [])
 
     def test_widening_never_admits_sub_floor_candidates(self):
+        # Floor pinned to 30 so the test stays config-independent (the live
+        # coding floor moved to 25 on 2026-12-13 to fix the empty-chain
+        # churn; 'weak' at 29 must still be excluded under the pinned bar).
         pool = [_cand('pick', 1.0), _cand('weak', 0.5)]
         scores = {'pick': 90.0, 'weak': 29.0}
-        with mock.patch.object(serve, 'BAND_QUALITY_FLOOR_GAP', {'coding': 1.0}):
+        with mock.patch.object(serve, 'BAND_QUALITY_FLOOR_GAP', {'coding': 1.0}), \
+             mock.patch.object(serve, 'BAND_MIN_SCORE', {'coding': 30.0}):
             out = serve._tier_fallback_candidates(
                 'coding', pool, scores, _cand('pick', 1.0))
         self.assertEqual(out, [])
