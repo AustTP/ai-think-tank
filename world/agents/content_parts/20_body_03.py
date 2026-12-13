@@ -72,6 +72,17 @@ def _find_dangling_selector_refs(base, key, agent_id, sandbox_id):
 # behind a helper that "%" or f-string formats a shell string -- each step ships
 # as a literal argv list, so nothing an agent writes is ever interpolated into a
 # shell command here.
+def _is_contract_task(backlog_item):
+    """A task whose note carries a fully prescriptive patch (the operator's
+    'apply the exact patch' contracts, 2026-12-13). Contract tasks run in
+    CONTRACT EXECUTION MODE: the directive block leads the system prompt and
+    the library GUIDANCE is dropped, because the observed failure class was
+    runs burning their whole budget on library searches and inspection
+    before ever writing (task-40072: eight libraryRequest rounds, zero
+    writes, refusal)."""
+    return bool(re.search(r'apply the exact patch', backlog_item or '', re.I))
+
+
 # The standard clause appended to every Work Room coding system prompt (Cut 4).
 # It tells the agent what the OBJECTIVE quality gate (below) will hold it to --
 # instruction, not a weakening of the gate. Tests assert on this constant so the
@@ -880,6 +891,15 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
         return False
     colab_available = bool(_serve.COLAB_CLI_AVAILABLE and _serve.COLAB_ENABLED)
 
+    # Contract-execution mode (2026-12-13, live JUNE-149..154 lineage): when
+    # the task note carries a fully prescriptive patch, the models still
+    # spent their whole run budget on library searches and inspection
+    # (task-40072: eight libraryRequest rounds, two inspections, refusal
+    # with zero writes) because the standard prompt's probe/colab/library
+    # affordances invite exploration. Lead with a hard directive and drop
+    # the library GUIDANCE for these tasks: the contract already contains
+    # everything the model needs.
+    _contract_mode = _is_contract_task(backlog_item)
     system_prompt = (f'You are {name}, a developer on a small team building {project_label or "a real, working small web application for the team"}. '
                      f'Current project state:\n{context_summary or "(nothing written yet -- you may be starting the first file.)"}\n\n'
                      f'Your task right now: {backlog_item}\n\n'
@@ -914,7 +934,16 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
     system_prompt += '\n' + __import__('core.structured_edits', fromlist=['*']).GUIDANCE
     system_prompt += '\n' + __import__('agents.coding_handoff', fromlist=['*']).context(
         snapshot, task, workspace_resolver=lambda item: _review_sandbox_id(snapshot, item, agent_id))
-    system_prompt += '\n' + __import__('agents.coding_library', fromlist=['*']).GUIDANCE
+    if not _contract_mode:
+        system_prompt += '\n' + __import__('agents.coding_library', fromlist=['*']).GUIDANCE
+    else:
+        system_prompt += ('CONTRACT EXECUTION MODE: the task text above contains a fully prescriptive '
+                          'patch and the exact acceptance command. Apply the patch as your FIRST shell '
+                          'command and run the acceptance command as your SECOND. Do NOT search the '
+                          'library, do NOT send probeRequest/colabRun JSON, do NOT run inspection '
+                          'commands first: every round you spend not writing burns the run budget, and '
+                          'runs that end with inspection only are refused. The patch is known-good -- '
+                          'copy it exactly; if the acceptance command fails, fix minimally and re-run it.')
     if python_task:
         system_prompt += '\n' + python_delivery.GUIDANCE
     # Merge-risk assessment (skill, 2026-11-25): run the five-category

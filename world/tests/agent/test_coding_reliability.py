@@ -160,3 +160,13 @@ def test_coding_run_bumps_heartbeat_before_model_call(monkeypatch):
         {}, 'ben', {'id': 'task-hb', 'title': 'Fix the page', 'taskType': 'code'},
         result_sink=lambda tid, result: None)
     assert seen
+
+
+def test_contract_task_detection():
+    # The operator's prescriptive contracts carry the marker; ordinary task
+    # notes and titles must not trip the mode.
+    assert content._is_contract_task('do X. Apply the exact patch below; do not inspect first.')
+    assert content._is_contract_task('APPLY THE EXACT PATCH from the note.')
+    assert not content._is_contract_task('Extend _extract_written_python_files to credit tee writes.')
+    assert not content._is_contract_task('')
+    assert not content._is_contract_task(None)
