@@ -7,6 +7,8 @@ import shutil
 import json
 import uuid
 
+import agents.staged_work as staged_work
+
 
 def has_web_assets(directory):
     if not os.path.isdir(directory):
@@ -34,7 +36,9 @@ def fork_checkpoint(root, old_workspace, workspace, checkpoint):
     if metadata.get('workspace') != old_workspace or not digest or metadata.get('baseDigest') != digest:
         return None
     for directory, dirs, files in os.walk(source):
-        if any(Path(directory, name).is_symlink() for name in dirs + files):
+        if any(Path(directory, name).is_symlink()
+               and not staged_work.is_machinery_keys_link(Path(directory, name))
+               for name in dirs + files):
             raise ValueError('Checkpoint contains a symbolic link.')
     identifier = 'stage-' + uuid.uuid4().hex
     shutil.copytree(source, base / identifier)
@@ -89,7 +93,9 @@ def prepare(state, task, root):
             original = Path(root).resolve() / source
             if original.is_dir() and not original.is_symlink():
                 for directory, dirs, files in os.walk(original):
-                    if any(Path(directory, name).is_symlink() for name in dirs + files):
+                    if any(Path(directory, name).is_symlink()
+                           and not staged_work.is_machinery_keys_link(Path(directory, name))
+                           for name in dirs + files):
                         raise ValueError('Story workspace seeds cannot contain symbolic links.')
                 shutil.copytree(original, destination, ignore=shutil.ignore_patterns('.git', '__pycache__', '.pytest_cache', '.mypy_cache'))
     ensure_test_directory(root, sandbox)

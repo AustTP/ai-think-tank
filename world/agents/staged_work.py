@@ -8,6 +8,25 @@ from pathlib import Path
 
 import agents.work_reuse as work_reuse
 
+# The change-lane bridge points a story sandbox's .secret_keys at the host
+# repo's key material (serve_parts/393_change_lane.py, added 2026-12-11 so
+# Fernet-path tests pass inside sandbox slices). That link is
+# machinery-created at the workspace ROOT, so it must not trip the staged
+# workspace's symlink safety check -- live 2026-12-13, task-40012/40013: the
+# JUNE-153 fix cards staged into the bridged story sandbox and died in ~4s
+# with "Staged work does not follow symbolic links". Only the exact repo
+# keys link is exempt; every other symlink still fails closed.
+_REPO_KEYS_DIR = Path(__file__).resolve().parents[2] / '.secret_keys'
+
+
+def is_machinery_keys_link(path):
+    try:
+        if path.name != '.secret_keys' or not path.is_symlink():
+            return False
+        return path.resolve() == _REPO_KEYS_DIR
+    except OSError:
+        return False
+
 
 class Stage:
     def __init__(self, root, workspace, resume=None):
@@ -37,7 +56,9 @@ class Stage:
                 '"evals/*", "sandboxes/*", "agents/*", "think-tank-db-backups/*", ".git/*"]\n',
                 encoding='utf-8')
         for directory, dirs, files in os.walk(self.original):
-            if any(Path(directory, name).is_symlink() for name in dirs + files):
+            if any(Path(directory, name).is_symlink()
+                   and not is_machinery_keys_link(Path(directory, name))
+                   for name in dirs + files):
                 raise ValueError('Staged work does not follow symbolic links.')
         self.before = work_reuse.tree_digest(str(self.original))
         if self.before is None:
@@ -53,7 +74,9 @@ class Stage:
                     source = candidate
                     self.resumed_from = resume
         for directory, dirs, files in os.walk(source):
-            if any(Path(directory, name).is_symlink() for name in dirs + files):
+            if any(Path(directory, name).is_symlink()
+                   and not is_machinery_keys_link(Path(directory, name))
+                   for name in dirs + files):
                 raise ValueError('Repair checkpoints must not contain symbolic links.')
         shutil.copytree(source, self.directory,
                         ignore=shutil.ignore_patterns('__pycache__', '.pytest_cache', '.mypy_cache'))
