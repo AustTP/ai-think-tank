@@ -353,6 +353,18 @@ _OPEN_TWIN_STATUSES = frozenset(
 # namespace.
 _PARKED_DEDUP_GRACE_MS = 3 * 24 * 3600 * 1000
 
+# A blocked card (completion refused, awaiting the graduation machinery)
+# holds the namespace for a SHORT grace only. Live 2026-12-13: nora's hourly
+# telegram-digest audit blocked at 21:24 with its graduation cooldown (24h
+# per title root, 160:513) not expiring until 17:24 tomorrow -- and 'blocked'
+# is an open-twin status, so every hourly mint dedup-refused against it and
+# the cadence starved for ~20h (the exact 2026-12-11 parking-lot-twin
+# failure mode, now via the graduation cooldown instead of operator parking).
+# Past the grace the blocked card stops blocking new work: its own recovery
+# path (the graduation re-issue) is untouched, and a fresh cadence member
+# runs the work normally. Mirrors _PARKED_DEDUP_GRACE_MS.
+_BLOCKED_DEDUP_GRACE_MS = 2 * 60 * 60 * 1000
+
 
 def _find_open_twin(state, key):
     """The one open card (queued / waiting / being worked / blocked) with the
@@ -374,6 +386,11 @@ def _find_open_twin(state, key):
                 parked_at = t.get('parkedAt')
                 if not isinstance(parked_at, (int, float)) \
                         or now_ms - parked_at >= _PARKED_DEDUP_GRACE_MS:
+                    continue
+            if t.get('status') == 'blocked':
+                blocked_at = t.get('blockedAt')
+                if not isinstance(blocked_at, (int, float)) \
+                        or now_ms - blocked_at >= _BLOCKED_DEDUP_GRACE_MS:
                     continue
             return {'where': 'task', 'id': tid, 'title': t.get('title') or ''}
     return None

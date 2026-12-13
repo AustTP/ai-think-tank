@@ -181,10 +181,49 @@ class QueueDedupTest(unittest.TestCase):
         self.assertIsNone(sim.queue_once(
             self.state, 'Distill recent think tank knowledge', at))
 
+    def test_blocked_twin_within_grace_still_blocks(self):
+        """A freshly refused card still holds the namespace: the graduation
+        machinery gets a short window of exclusivity before the cadence
+        mints over it (2026-12-13)."""
+        self.state['tasks']['task-1'] = {
+            'id': 'task-1', 'title': 'Distill recent think tank knowledge',
+            'status': 'blocked',
+            'blockedAt': int(time.time() * 1000) - 30 * 60 * 1000}
+        at = int(time.time() * 1000) + 60000
+        self.assertIsNone(sim.queue_once(
+            self.state, 'Distill recent think tank knowledge', at))
+
+    def test_blocked_twin_past_grace_stops_blocking(self):
+        """A blocked card whose graduation cooldown (24h per title root)
+        has not expired must not starve a recurring cadence: hourly mints
+        dedup-refused against one refused digest audit for ~20h (live
+        2026-12-13, task-40134). Past the 2h grace the blocked card stops
+        blocking; its graduation re-issue is untouched."""
+        self.state['tasks']['task-1'] = {
+            'id': 'task-1', 'title': 'Distill recent think tank knowledge',
+            'status': 'blocked',
+            'blockedAt': int(time.time() * 1000) - 3 * 60 * 60 * 1000}
+        at = int(time.time() * 1000) + 60000
+        self.assertIsNotNone(sim.queue_once(
+            self.state, 'Distill recent think tank knowledge', at))
+
+    def test_blocked_twin_without_timestamp_does_not_block(self):
+        """A blocked record with no blockedAt has no fresh-refusal claim:
+        it has been sitting since before the timestamp was recorded, so it
+        stops blocking immediately."""
+        self.state['tasks']['task-1'] = {
+            'id': 'task-1', 'title': 'Distill recent think tank knowledge',
+            'status': 'blocked'}
+        at = int(time.time() * 1000) + 60000
+        self.assertIsNotNone(sim.queue_once(
+            self.state, 'Distill recent think tank knowledge', at))
+
     def test_queue_work_skips_twin_keeps_rest(self):
         self.state['tasks']['task-1'] = {
             'id': 'task-1', 'title': 'Fix the observatory route',
-            'status': 'blocked'}
+            'status': 'blocked',
+            # A FRESH refusal holds the namespace (grace not expired).
+            'blockedAt': int(time.time() * 1000)}
         added = sim.queue_work(self.state, [
             {'title': 'Fix the observatory route'},
             {'title': 'Fix the observatory route', 'force': True},
