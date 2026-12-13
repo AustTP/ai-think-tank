@@ -16,6 +16,14 @@ def test_shell_command_recognition():
     assert content._looks_like_shell('python -c "print(1)"')
     assert content._looks_like_shell("mkdir -p tests && cat > tests/test_a.py << 'EOF'\nEOF")
     assert content._looks_like_shell('./run.sh')
+    # Read-only inspection replies are shell too (2026-12-13, task-40062):
+    # a bare grep was classified not-shell and burned both correction
+    # rounds before the model gave up claiming it "can't inspect".
+    assert content._looks_like_shell(
+        "grep -n -A 100 -B 12 'def _extract_written_python_files' world/agents/content_parts/10_body_02.py")
+    assert content._looks_like_shell(
+        "rg -n '_extract_written_python_files' world --glob '*.py'")
+    assert content._looks_like_shell('find . -name test_*.py | head -20')
     for bad in ('Let me explain the fix first.',
                 'Here is the code you asked for:',
                 '{"edits": [], "commands": []}',

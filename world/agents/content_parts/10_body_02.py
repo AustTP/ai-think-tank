@@ -717,6 +717,14 @@ def _looks_like_shell(command):
         'sh', 'bash', 'node', 'npm', 'npx', 'git', 'ls', 'cd', 'pwd',
         'patch', 'tar', 'unzip', 'install', 'pytest', 'flake8', 'mypy',
         'bandit', 'coverage', 'true', 'set', 'export', 'if', 'for', 'while',
+        # Read-only inspection binaries (2026-12-13, task-40062/40064): a
+        # bare `grep`/`rg`/`find` inspection reply was classified not-shell,
+        # burning both correction rounds and teaching the model it "can't
+        # inspect the target file". The list gates PLAUSIBILITY, not
+        # permissions -- the sandbox runs these the same way it runs bash.
+        'grep', 'rg', 'find', 'head', 'tail', 'wc', 'diff', 'stat', 'sort',
+        'uniq', 'awk', 'cut', 'tr', 'xargs', 'env', 'which', 'file', 'date',
+        'sleep', 'seq', 'test',
     }
     if first in known or first.startswith('./') or first.startswith('/'):
         return True
