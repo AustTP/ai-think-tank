@@ -98,6 +98,21 @@ class CompletionEvidence(unittest.TestCase):
         self.assertTrue(sim._completion_has_evidence({}, {
             'taskType': 'bug', 'room': 'pressoffice', 'codePublished': True}))
 
+    def test_recorded_failed_run_poisons_written_file_evidence(self):
+        # A run the quality pipeline REFUSED (scope probe: "none of the scoped
+        # files exist -- the write did not land", live 2026-12-12 task-39972)
+        # leaves its heredoc-written probe file in writtenPy. That list must
+        # not satisfy the gate: the failed run rides the repair path instead.
+        for shape in ({'taskType': 'bug', 'room': 'pressoffice'},
+                      {'taskType': 'code', 'room': 'pressoffice',
+                       'deliverable': 'code'}):
+            task = dict(shape, writtenPy=['/tmp/inspect_10.py'],
+                        _lastRunOk=False)
+            self.assertFalse(sim._completion_has_evidence({}, task))
+            # A fresh successful run overwrites the verdict and completes.
+            task['_lastRunOk'] = True
+            self.assertTrue(sim._completion_has_evidence({}, task))
+
     def test_bug_card_with_report_deliverable_accepts_a_saved_report(self):
         # A bug whose remedy is a report is minted with deliverable='report';
         # the gate follows the explicit contract, not the type or title.

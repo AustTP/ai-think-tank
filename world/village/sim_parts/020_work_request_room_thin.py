@@ -894,6 +894,16 @@ def _apply_content_result(state, task, result, now_ms=None):
     note = result.get('note')
     if note:
         task['note'] = note
+    # Recorded run verdict rides with the task: the completion gate must know
+    # whether THIS run succeeded, or a written-file list a FAILED run left
+    # behind satisfies the evidence rule and closes a card whose change never
+    # landed (live 2026-12-12, task-39972: the quality pipeline's scope probe
+    # found "none of the scoped files exist -- the write did not land", yet
+    # the heredoc-written /tmp probe file still satisfied writtenPy and the
+    # card closed done). Only an explicit ok is recorded: absent ok is not a
+    # failure verdict, and a fresh run overwrites the stale one.
+    if 'ok' in result:
+        task['_lastRunOk'] = result.get('ok')
     # Shared findings buffer (2026-11-27, arXiv 2610.31355 "Muffin"): a
     # real completion drops ONE finding into the request's append-only
     # buffer (agents/findings_buffer, library/findings/<root>.jsonl), so a
