@@ -595,6 +595,27 @@ def _run_research_bare_content(snapshot, agent_id, task, base_ctx=None):
 WORKROOM_SANDBOX_ID = 'workroom-shared'      # index.html WORKROOM_SANDBOX_ID
 CODE_CONTINUATION_ATTEMPTS = 4               # raised from the tasks.js:1536 mirror's 2 (live 2026-12-11: every JUNE-138/139 coding worker burned its 2 turns on orientation alone -- claim, ls, note-only refusal within 60s -- so no organic codePublished completion can fit; the server lane runs test-first fixes on this repo, which needs more turns than the client's single-file mirror; 4 keeps the 32k-token ceiling bounded)
 MAX_CODE_REPAIR_ROUNDS = 2                    # invalid command / shell syntax / missing tests
+
+# Write-nothing nudges (2026-12-13, task-40109 / JUNE-158): even with the
+# contract directive in the prompt, the executor opened with a bare `ls -la`
+# and the generic nudge did not convert it. A contract task's nudge names the
+# contract itself and forbids inspection outright.
+WRITE_NOTHING_NUDGE = (
+    'Your command ran cleanly but WROTE NO FILES -- it only inspected the tree '
+    '(git status, reads, AST checks). The completion gate refuses a code card '
+    'with no written deliverable. Reply with ONLY one bare shell command that '
+    'writes the actual change: heredoc(s) updating the named file(s) (and the '
+    'new test file if the task asks for one), then run the tests. No prose, '
+    'no fences.')
+CONTRACT_WRITE_NOTHING_NUDGE = (
+    'CONTRACT TASK: your command inspected the tree instead of applying the '
+    'patch. The task text above carries PATCH STEP 1 -- the exact function '
+    'body to install -- and ACCEPTANCE COMMAND -- the exact check to run '
+    'after it. Your next reply must be ONLY the single bash command that '
+    'applies PATCH STEP 1 verbatim (cat > <named file> << \'EOF\' ... EOF '
+    'heredoc, exactly as PATCH STEP 1 states). The ACCEPTANCE COMMAND is your '
+    'reply AFTER the patch lands. No ls, no cat, no git, no inspection of any '
+    'kind: every non-writing reply wastes the run and the card is refused.')
 MAX_CODE_PROBE_ROUNDS = 3                    # tasks.js:1547 (mirror)
 MAX_CODE_COLAB_ROUNDS = 3                    # code-lane Colab compute rounds (mirrors probe rounds)
 MAX_REVIEW_PROBE_ROUNDS = 2                  # tasks.js (mirror)

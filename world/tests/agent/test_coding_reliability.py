@@ -170,3 +170,19 @@ def test_contract_task_detection():
     assert not content._is_contract_task('Extend _extract_written_python_files to credit tee writes.')
     assert not content._is_contract_task('')
     assert not content._is_contract_task(None)
+
+
+def test_contract_write_nothing_nudge_names_the_contract():
+    # Live 2026-12-13 (task-40109, JUNE-158): even with the contract
+    # directive in the prompt, the executor opened with a bare `ls -la` and
+    # the generic write-nothing nudge did not convert it -- the model
+    # re-inspected. A contract task's nudge must point at the contract's own
+    # PATCH STEP 1 / ACCEPTANCE COMMAND markers and forbid inspection
+    # outright, while the generic nudge keeps its original wording.
+    nudge = content.CONTRACT_WRITE_NOTHING_NUDGE
+    assert 'PATCH STEP 1' in nudge
+    assert 'ACCEPTANCE COMMAND' in nudge
+    assert 'No ls' in nudge
+    generic = content.WRITE_NOTHING_NUDGE
+    assert 'WROTE NO FILES' in generic
+    assert 'heredoc' in generic

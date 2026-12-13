@@ -900,6 +900,14 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
     # the library GUIDANCE for these tasks: the contract already contains
     # everything the model needs.
     _contract_mode = _is_contract_task(backlog_item)
+    if _contract_mode:
+        # Visibility for the operator's contract pipeline: which cards
+        # actually run under CONTRACT EXECUTION MODE (JUNE-149..158 lineage).
+        try:
+            _serve.log_action(agent_id, 'contract_mode_engaged',
+                              {'taskId': task.get('id')}, authorized=False)
+        except Exception:
+            pass
     system_prompt = (f'You are {name}, a developer on a small team building {project_label or "a real, working small web application for the team"}. '
                      f'Current project state:\n{context_summary or "(nothing written yet -- you may be starting the first file.)"}\n\n'
                      f'Your task right now: {backlog_item}\n\n'
@@ -1218,13 +1226,16 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                 attempts = 0
                 balanced = False
                 messages.append({'role': 'assistant', 'content': command})
-                messages.append({'role': 'user', 'content': (
-                    'Your command ran cleanly but WROTE NO FILES -- it only inspected the tree '
-                    '(git status, reads, AST checks). The completion gate refuses a code card '
-                    'with no written deliverable. Reply with ONLY one bare shell command that '
-                    'writes the actual change: heredoc(s) updating the named file(s) (and the '
-                    'new test file if the task asks for one), then run the tests. No prose, '
-                    'no fences.')})
+                if _contract_mode:
+                    # Live 2026-12-13 (task-40109, JUNE-158): even with the
+                    # contract directive leading the prompt, the executor
+                    # opened with a bare `ls -la` and the generic nudge did
+                    # not convert it -- the model re-inspected. A contract
+                    # task's nudge must name the contract itself and forbid
+                    # inspection outright.
+                    messages.append({'role': 'user', 'content': CONTRACT_WRITE_NOTHING_NUDGE})
+                else:
+                    messages.append({'role': 'user', 'content': WRITE_NOTHING_NUDGE})
                 command = ''
                 continue
         break  # executed successfully; fall through to the integrity checks
