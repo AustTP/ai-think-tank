@@ -822,14 +822,19 @@ class FetchOpenRouterCatalog(unittest.TestCase):
         }]}).encode()
         resp.__enter__.return_value = resp
         resp.__exit__.return_value = False
-        with unittest.mock.patch.object(
+        with unittest.mock.patch.object(serve, '_load_env', return_value={}), \
+             unittest.mock.patch.object(
                 serve.urllib.request, 'urlopen', return_value=resp):
             out = serve._fetch_openrouter_catalog_sync()
         self.assertEqual(len(out), 1)
         row = out[0]
         self.assertEqual(row['id'], 'x')
-        self.assertEqual(row['pricing'],
-                         {'prompt': '0.001', 'completion': '0.002'})
+        # OpenRouter's published 5.5% credit-purchase fee rides the catalog:
+        # the listed per-token price carries the multiplier verbatim.
+        self.assertAlmostEqual(float(row['pricing']['prompt']),
+                               0.001055, places=12)
+        self.assertAlmostEqual(float(row['pricing']['completion']),
+                               0.00211, places=12)
         self.assertEqual(row['context_length'], 4096)
 
     def test_unpriceable_row_is_dropped(self):
