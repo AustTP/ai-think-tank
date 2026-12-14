@@ -23,6 +23,36 @@ _GITHUB_SEARCH_TOOL = {
 _GITHUB_TOOL_NAMES = ('github_get_repo', 'github_list_issues', 'github_get_issue', 'github_search_code', 'github_get_ci_run')
 
 
+def _ci_log_excerpt(text, max_chars=8000):
+    """Pull the failing surface of a CI job log: every error/warning line with
+    a couple of lines of context, plus the job's tail. Live 2026-12-14: a CI
+    fix loop ran all night on guesses because the investigation could not read
+    the log (the public run page shows 'Sign in to view logs' to a headless
+    fetch and the run list carries only status/conclusion)."""
+    lines = (text or '').splitlines()
+    if not lines:
+        return ''
+    hot = [i for i, ln in enumerate(lines)
+           if ('##[error]' in ln or '##[warning]' in ln or 'FAILED' in ln
+               or 'ERROR:' in ln or 'Error:' in ln or 'error:' in ln
+               or 'exit code' in ln or 'FAILED ' in ln)]
+    if not hot:
+        return '\n'.join(lines[-80:])[:max_chars]
+    take = set()
+    for i in hot:
+        for j in range(max(0, i - 2), min(len(lines), i + 3)):
+            take.add(j)
+    take.update(range(max(0, len(lines) - 12), len(lines)))
+    out = []
+    last = None
+    for i in sorted(take):
+        if last is not None and i - last > 1:
+            out.append(f'[{i - last - 1} lines skipped]')
+        out.append(lines[i])
+        last = i
+    return '\n'.join(out)[:max_chars]
+
+
 def _make_github_tools_executor(agent_id, key):
     """github_get_repo / github_list_issues / github_get_issue / github_search_code
     -- thin wrappers over the shared _serve._api_execute chokepoint (registry-
@@ -148,7 +178,68 @@ def _make_github_tools_executor(agent_id, key):
                          'branch': r.get('head_branch'),
                          'sha': (r.get('head_sha') or '')[:12],
                          'created': r.get('created_at')} for r in raw]
-            return json.dumps({'runs': runs}, indent=1)[:4000]
+            result = {'runs': runs}
+            # include_log (2026-12-14): status/conclusion alone left the fix
+            # loop guessing. Open the failed run's jobs and pull the failing
+            # job's log excerpt. All three calls are read-only GETs.
+            if args.get('include_log'):
+                result['failing_jobs'] = []
+                result['log_excerpt'] = None
+                if not any(str(r.get('conclusion') or '') == 'failure' for r in runs):
+                    # Nothing red in the returned window: a second fetch could
+                    # only look at NEWER runs, and a fix premise anchored on an
+                    # all-green window is void already. Answer without a call.
+                    result['log_excerpt'] = 'no failed run in the returned window'
+                else:
+                    runs_list_url = f'{base}/repos/{q(owner, safe="")}/{q(repo, safe="")}/actions/runs?per_page=20'
+                    if branch:
+                        runs_list_url += f'&branch={q(branch, safe="")}'
+                    list_data, list_error = _get(runs_list_url, 'list workflow runs to open a failing log')
+                    target = None
+                    for r in ((list_data or {}).get('workflow_runs') or []):
+                        if sha and (r.get('head_sha') or '').startswith(sha):
+                            target = r
+                            break
+                    if target is None:
+                        for r in ((list_data or {}).get('workflow_runs') or []):
+                            if r.get('conclusion') == 'failure':
+                                target = r
+                                break
+                    if target is None:
+                        result['log_excerpt'] = ('no workflow run matched'
+                                                 + (f' sha {sha}' if sha else ' with conclusion=failure')
+                                                 + ' in the latest 20 runs')
+                    else:
+                        result['run'] = {'id': target.get('id'), 'url': target.get('html_url'),
+                                         'sha': (target.get('head_sha') or '')[:12]}
+                        jobs_data, jobs_error = _get(
+                            f'{base}/repos/{q(owner, safe="")}/{q(repo, safe="")}/actions/runs/{target.get("id")}/jobs?per_page=20',
+                            'list jobs of a failing workflow run')
+                        if jobs_error:
+                            result['log_excerpt'] = f'jobs fetch failed: {jobs_error}'
+                        else:
+                            jobs = (jobs_data or {}).get('jobs') or []
+                            result['failing_jobs'] = [
+                                {'name': j.get('name'), 'conclusion': j.get('conclusion'),
+                                 'url': j.get('html_url')}
+                                for j in jobs if j.get('conclusion') not in ('success', 'skipped', None)][:3]
+                            job = next((j for j in jobs if j.get('conclusion') == 'failure'),
+                                       next((j for j in jobs if j.get('conclusion') not in ('success', 'skipped', None)), None))
+                            if job is None:
+                                result['log_excerpt'] = 'no failed job in this run (it may have been cancelled)'
+                            else:
+                                logs_out = _serve._api_execute(
+                                    agent_id, key,
+                                    f'{base}/repos/{q(owner, safe="")}/{q(repo, safe="")}/actions/jobs/{job.get("id")}/logs',
+                                    'GET', None, {'Accept': 'text/plain'}, 'read the failing CI job log')
+                                if logs_out.get('ok') is not True:
+                                    result['log_excerpt'] = ('log fetch failed: '
+                                                             + str(logs_out.get('error') or logs_out.get('reason') or 'no body'))
+                                elif not logs_out.get('textBody'):
+                                    result['log_excerpt'] = 'log fetch returned no body'
+                                else:
+                                    result['log_excerpt'] = _ci_log_excerpt(logs_out['textBody'])
+            return json.dumps(result, indent=1)[:12000]
         raise ValueError(f'unknown tool: {name}')
     return execute_tool
 

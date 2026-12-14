@@ -214,8 +214,18 @@ def _api_execute(agent_id, agent_key, url, method='GET', req_body=None, req_head
         pass
     _api_accrue(spend_kind, ctype, parsed_json)
     _api_accrue_daily_call(service)
+    # textBody (2026-12-14): parsed_json is None for non-JSON responses, so a
+    # curated executor could not reach a text/plain body at all (the raw text
+    # only existed inside the model-facing wrap). Curated read tools that need
+    # a plain-text body -- github_get_ci_run's failing-job log fetch -- read
+    # this field. Redacted by the same rule _api_build_text applies; JSON and
+    # HTML responses keep data/parsed_json as the only body carrier.
+    text_body = None
+    if parsed_json is None and 'html' not in ctype and result.get('body'):
+        text_body = _redact_secrets(result['body'])
     return {'ok': True, 'allowed': True, 'textForModel': wrapped, 'modelInstruction': instruction,
             'status': result['status'], 'service': (service or {}).get('name'), 'data': parsed_json, 'wrapped_json': wrapped,
+            'textBody': text_body,
             'priceQuote': price_quote, 'actualUsd': actual_usd, 'finalUrl': result.get('finalUrl') or url}
 
 

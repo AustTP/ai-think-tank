@@ -448,6 +448,48 @@ class SpikeExecutorBranches(unittest.TestCase):
             out = ex('github_get_ci_run', {'owner': 'o', 'repo': 'r', 'sha': 'ab043a4'})
             self.assertIn('"gate"', out)
             self.assertIn('/commits/ab043a4/check-runs', api.call_args[0][2])
+        # include_log (2026-12-14): on a failed run, fetch the failing job's
+        # log excerpt through the jobs + job-log endpoints. All read-only.
+        # Call order: primary runs query, log-flow runs list, jobs, job log.
+        runs_payload = {'ok': True, 'data': {'workflow_runs': [
+            {'id': 444, 'name': 'ci', 'status': 'completed',
+             'conclusion': 'failure', 'head_branch': 'main',
+             'head_sha': 'ab043a46f4ab0b102502e46d5ef8914e0539057b',
+             'created_at': '2026-12-14T04:59:31Z', 'html_url': 'u444'}]},
+            'textForModel': '', 'modelInstruction': ''}
+        with mock.patch.object(serve, '_api_execute', side_effect=[
+                runs_payload,
+                dict(runs_payload),
+                {'ok': True, 'data': {'jobs': [
+                    {'id': 555, 'name': 'gate', 'conclusion': 'failure', 'html_url': 'j555'},
+                    {'id': 556, 'name': 'suite', 'conclusion': 'success', 'html_url': 'j556'}]},
+                 'textForModel': '', 'modelInstruction': ''},
+                {'ok': True,
+                 'textBody': 'step a ok\nstep b ok\n2026 ##[error]AssertionError: nope\n'
+                             'step c failed\n' + ''.join(f'frame {i}\n' for i in range(30)),
+                 'textForModel': '', 'modelInstruction': ''}]) as api:
+            out = ex('github_get_ci_run', {'owner': 'o', 'repo': 'r', 'include_log': True})
+            self.assertIn('"failure"', out)
+            self.assertIn('u444', out)          # run opened by the log flow
+            self.assertIn('"gate"', out)        # failing job named
+            self.assertIn('AssertionError: nope', out)  # error line kept
+            self.assertIn('lines skipped', out)         # context compression
+            urls = [c[0][2] for c in api.call_args_list]
+            self.assertIn('/actions/runs?per_page=10', urls[0])   # primary runs query
+            self.assertIn('/actions/runs?per_page=20', urls[1])   # log-flow runs list
+            self.assertIn('/actions/runs/444/jobs', urls[2])
+            self.assertIn('/actions/jobs/555/logs', urls[3])
+            # a green run with include_log still answers without a log fetch
+        with mock.patch.object(serve, '_api_execute', side_effect=[
+                {'ok': True, 'data': {'workflow_runs': [
+                    {'id': 222, 'name': 'ci', 'status': 'completed',
+                     'conclusion': 'success', 'head_branch': 'main',
+                     'head_sha': '7a9660a27694953e907de91ce68e15bb55381306',
+                     'created_at': '2026-12-14T13:48:00Z'}]},
+                 'textForModel': '', 'modelInstruction': ''}]) as api:
+            out = ex('github_get_ci_run', {'owner': 'o', 'repo': 'r', 'include_log': True})
+            self.assertIn('no failed run in the returned window', out)
+            self.assertEqual(api.call_count, 1)
 
     def test_make_pixellab_tools_executor(self):
         ex = content._make_pixellab_tools_executor('ben', 'k')

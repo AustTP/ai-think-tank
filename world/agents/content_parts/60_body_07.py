@@ -1223,7 +1223,9 @@ _GITHUB_CI_RUN_TOOL = {
             "the latest runs on a branch. Returns each run's id, status, conclusion, and head SHA. "
             "Use this BEFORE investigating a CI failure: it also shows whether a NEWER green run "
             "on the same branch already supersedes the red one (a stale premise). Authenticated "
-            "-- no rate-limit retries needed."
+            "-- no rate-limit retries needed. On a failed run, set include_log=true to also fetch "
+            "the failing job's log excerpt (the ##[error] lines with context) so the root cause "
+            "is visible without player help."
         ),
         'parameters': {
             'type': 'object',
@@ -1233,6 +1235,7 @@ _GITHUB_CI_RUN_TOOL = {
                 'sha': {'type': 'string', 'description': 'Optional commit SHA to look up (short or full).'},
                 'branch': {'type': 'string', 'description': 'Optional branch name; omit to list the latest runs across branches.'},
                 'limit': {'type': 'integer', 'description': 'Max runs to return (default 10, max 20).'},
+                'include_log': {'type': 'boolean', 'description': 'On a failed run, also fetch the failing job log excerpt (default false).'},
             },
             'required': ['owner', 'repo'],
         },
