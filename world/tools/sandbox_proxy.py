@@ -28,12 +28,13 @@ choice.
 """
 import os
 import json
+import os
 import re
 import socket
 import threading
 import time
 
-PROXY_PORT = 8899
+PROXY_PORT = int(os.environ.get('PROXY_PORT') or '8899')
 
 # Deliberately a fixed, auditable list -- Python/Node/Debian's real
 # package ecosystems plus GitHub (for git-based dependencies), not "the

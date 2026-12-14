@@ -500,16 +500,23 @@ def _rule_proposals():
     return _load_rule_proposals()
 
 
-SANDBOX_NETWORK = 'ai-think-tank-sandbox-net'  # internal -- no route to the internet at all
-EGRESS_NETWORK = 'ai-think-tank-egress-net'    # normal -- real internet access, only the proxy container touches it
-PROXY_CONTAINER = 'ai-think-tank-egress-proxy'
+SANDBOX_NETWORK = os.environ.get('SANDBOX_NETWORK') or 'ai-think-tank-sandbox-net'  # internal -- no route to the internet at all
+EGRESS_NETWORK = os.environ.get('EGRESS_NETWORK') or 'ai-think-tank-egress-net'    # normal -- real internet access, only the proxy container touches it
+# Per-instance egress identity (2026-12-14): when serve.py runs as a village
+# worker container, its env-file overrides these so each village manages its
+# OWN proxy container, port, and grants file. Without an override a village
+# would race the control plane managing the same fixed-name proxy (two
+# processes both doing the stale-config recreate below) and share one grants
+# map with it. Same-trust-domain sandboxes can still reach any dual-homed
+# proxy on the sandbox network; the isolation story is unchanged.
+PROXY_CONTAINER = os.environ.get('EGRESS_PROXY_CONTAINER') or 'ai-think-tank-egress-proxy'
 # Shared JEV-approved-egress grants file (2026-10-08): a short-lived, scoped
 # {host: expiry} map written by serve.py when Jev approves a browser action
 # to a non-allowlisted host, and mounted into the egress proxy container so
 # the browser can actually reach it. Removed when the run finishes; the proxy
 # re-reads it on every connection and ignores expired grants.
-EGRESS_GRANTS_PATH = os.path.join(ROOT, 'sandbox_egress_grants.json')
-PROXY_PORT = 8899
+EGRESS_GRANTS_PATH = os.environ.get('EGRESS_GRANTS_PATH') or os.path.join(ROOT, 'sandbox_egress_grants.json')
+PROXY_PORT = int(os.environ.get('EGRESS_PROXY_PORT') or '8899')
 
 
 def _sandbox_proxy_source():
@@ -592,6 +599,7 @@ def ensure_sandbox_networking():
             '--network', SANDBOX_NETWORK,
             '-e', f'SANDBOX_EGRESS_EXTRA_HOSTS={desired_extra_hosts}',
             '-e', f'SANDBOX_EGRESS_GRANTS_PATH={EGRESS_GRANTS_PATH}',
+            '-e', f'PROXY_PORT={PROXY_PORT}',
             '-v', f'{_sandbox_proxy_source()}:/proxy.py:ro',
             '-v', f'{EGRESS_GRANTS_PATH}:{EGRESS_GRANTS_PATH}:ro',
             SANDBOX_IMAGE, 'python3', '/proxy.py',

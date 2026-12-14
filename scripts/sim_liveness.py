@@ -83,6 +83,12 @@ def main(argv=None):
     parser.add_argument('--pause-file', default=DEFAULT_PAUSE_FILE,
                         help='touch this file to suppress restarts for maintenance')
     parser.add_argument('--service', default='think-tank.service')
+    parser.add_argument('--missing-ok', action='store_true',
+                        help='a MISSING heartbeat file is idle, not wedged '
+                             '(village workers before their first team '
+                             'move-in: the sim idles on an empty DB and '
+                             'writes nothing). An existing-but-stale file '
+                             'still restarts.')
     parser.add_argument('--boot-grace-s', type=int, default=DEFAULT_BOOT_GRACE_S,
                         help='skip the restart when the service started less '
                              'than this many seconds ago (0 disables)')
@@ -92,6 +98,10 @@ def main(argv=None):
 
     if args.pause_file and Path(args.pause_file).exists():
         print(f'sim liveness check paused by {args.pause_file}')
+        return 0
+    if args.missing_ok and not Path(args.heartbeat).exists():
+        print(f'sim heartbeat: no file yet at {args.heartbeat} (missing-ok: '
+              'idle before first tick)')
         return 0
     fresh, detail = heartbeat_is_fresh(args.heartbeat, args.max_age_s)
     if fresh:
