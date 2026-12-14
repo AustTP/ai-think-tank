@@ -98,6 +98,21 @@ class GovernanceEscalationGap(SimIsolation):
         consensus = (state.get('consensusRelay') or {}).get('consensus') or ''
         self.assertNotIn('weak trailing grade', consensus)
 
+    def test_consensus_relay_never_points_at_a_retired_room(self):
+        # 2026-12-14: the weatherstation entry predated its 2026-11-27
+        # retirement and sat at priority 3 forever. A room that can never
+        # receive work is permanently 'starved', so the relay named it in
+        # every minted card for 17 days while observatory (real demand) lost
+        # the reverse-alphabetical tie-break. The relay must only consider
+        # delegatable rooms, however stale the roadmap entry is.
+        state = {'roadmap': {'weatherstation': {'priority': 3},
+                             'observatory': {'priority': 3}}}
+        sim._consensus_relay_step(state, 2)
+        relay = state.get('consensusRelay') or {}
+        self.assertEqual(relay.get('room'), 'observatory')
+        self.assertIn('observatory', relay.get('consensus') or '')
+        self.assertNotIn('weatherstation', relay.get('consensus') or '')
+
     # --- _escalate_coaching_loop / _director_for ----------------------------
     def test_escalate_coaching_loop_director_for_missing(self):
         state = {'agentRoster': [], 'teams': [], 'agents': {}}
@@ -162,6 +177,17 @@ class GovernanceEscalationGap(SimIsolation):
             sim._roadmap_step(state, now_ms)
         self.assertEqual(state['roadmap']['observatory']['priority'], 3)
         self.assertEqual(state['roadmap']['observatory']['demand'], 0)
+
+    def test_roadmap_step_prunes_retired_room_entries(self):
+        # A stale pre-retirement entry must be deleted at recompute, not left
+        # to sit at its old priority (2026-12-14 weatherstation incident).
+        now_ms = 604_800_001
+        state = {'lastRoadmapReviewAt': 0,
+                 'roadmap': {'weatherstation': {'priority': 3},
+                             'observatory': {'priority': 1}}}
+        sim._roadmap_step(state, now_ms)
+        self.assertNotIn('weatherstation', state['roadmap'])
+        self.assertIn('observatory', state['roadmap'])
 
     # --- _escalation_decider_default ----------------------------------------
     def test_escalation_decider_default_import_error(self):

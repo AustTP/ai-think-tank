@@ -68,6 +68,12 @@ def _roadmap_step(state, now_ms):
         return
     state['lastRoadmapReviewAt'] = now_ms
     roadmap = state.setdefault('roadmap', {})
+    # Prune retired rooms, don't just skip them (2026-12-14: the weatherstation
+    # entry predated its 2026-11-27 retirement and sat at priority 3 forever --
+    # a room that can never receive work is permanently 'starved', so every
+    # consumer from the consensus relay down kept pointing fresh work at it).
+    for retired in [r for r in list(roadmap) if r not in VALUED_QUEUE_ROOMS]:
+        del roadmap[retired]
     for room in VALUED_QUEUE_ROOMS:
         gm = _room_trailing_grade(state, room)
         demand = _roadmap_release_demand(state, room)
@@ -109,7 +115,12 @@ def _consensus_relay_step(state, now_ms):
     no Jev spend. A no-op until a roadmap exists, so a fresh think tank never
     fabricates a consensus that isn't grounded."""
     roadmap = state.get('roadmap') or {}
-    ranked = sorted(((roadmap[r].get('priority') or 0, r) for r in roadmap),
+    # The relay may only point at rooms that can receive work. The roadmap is
+    # pruned weekly (see _roadmap_step), but the relay recomputes on every pass
+    # -- so a stale or hand-edited retired-room entry would still win the
+    # ranking for up to a week. Filter at the source of truth the relay reads.
+    ranked = sorted(((roadmap[r].get('priority') or 0, r) for r in roadmap
+                     if r in VALUED_QUEUE_ROOMS),
                     reverse=True)
     if not ranked:
         return
