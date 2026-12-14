@@ -28,7 +28,6 @@ choice.
 """
 import os
 import json
-import os
 import re
 import socket
 import threading
