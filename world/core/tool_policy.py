@@ -10,7 +10,13 @@ cannot silently become replayable or low-trust.
 _READ_ONLY_TOOLS = frozenset({
     'search_library', 'read_library_file', 'search_web', 'browse_page',
     'github_get_repo', 'github_search_code', 'github_list_issues',
-    'github_get_issue', 'read_ais_feed', 'read_market_feed',
+    'github_get_issue',
+    # CI run status/conclusion lookup (live 2026-12-14: a spike chasing a red
+    # CI run got the hard refusal -- the name starts with 'github_', not
+    # 'get_', so it fell through to commit-tier and the whole night's fix
+    # loop ran blind). One authenticated GET against the check-runs /
+    # workflow-runs API; no mutations, no side effects. Standing read.
+    'github_get_ci_run', 'read_ais_feed', 'read_market_feed',
     'read_live_feed', 'read_rss_feed', 'read_weather', 'read_google_sheet',
     'read_live_coverage', 'mcp_list_servers', 'mcp_list_tools', 'mcp_read',
     'list_event_streams', 'list_object_stores',
