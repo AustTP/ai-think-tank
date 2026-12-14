@@ -653,6 +653,13 @@ async def _model_tier_refresh_loop():
     while True:
         await asyncio.sleep(MODEL_TIER_REFRESH_INTERVAL_S)
         try:
+            # Pinned free-endpoint freshness rides the sweep (operator,
+            # 2026-12-14): a vendor that removes a free model must not keep
+            # the pool dialing a dead name between nightly checks.
+            await asyncio.to_thread(_freepool_reconcile)
+        except Exception as e:
+            print(f'[free-pool] reconcile failed: {e}', flush=True)
+        try:
             await _tier_refresh_logged('scheduled full re-pick')
         except Exception as e:
             # A refresh failure is not fatal -- keep the previous tiers and

@@ -100,6 +100,10 @@ async def _lifespan(app):
     prune_task = asyncio.create_task(_log_prune_loop())
     disk_task = asyncio.create_task(_disk_hygiene_loop())
     tier_refresh_task = asyncio.create_task(_model_tier_refresh_loop())
+    # Pinned free-endpoint freshness (operator, 2026-12-14): one pass shortly
+    # after boot (the tier sweep's first pass is 6h out), then alongside the
+    # sweep cadence.
+    freepool_reconcile_task = asyncio.create_task(_freepool_reconcile_loop())
     score_ingest_task = asyncio.create_task(_score_ingest_loop())
     # External watches (owner expansion, 2026-10-27): dead-man switch ping,
     # new free-model discovery, weekly OSV dependency audit, GitHub CI/issue
@@ -260,6 +264,7 @@ async def _lifespan(app):
     disk_task.cancel()
     tier_refresh_task.cancel()
     score_ingest_task.cancel()
+    freepool_reconcile_task.cancel()
     tier_boot_backfill_task.cancel()
     if photo_watch_task is not None:
         photo_watch_task.cancel()

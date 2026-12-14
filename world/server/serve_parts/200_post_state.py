@@ -906,3 +906,17 @@ def _all_teams_busy_in_sprint(state):
         if tid not in active_team_ids:
             return False
     return True
+
+
+@app.post('/api/freepool/reconcile')
+async def freepool_reconcile_endpoint(request: Request):
+    """Operator-gated run-now of the pinned-model freshness check. Returns the
+    per-endpoint result and the current stale set."""
+    authed, _actor = _operator_gate(request)
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    results = await asyncio.to_thread(_freepool_reconcile)
+    _freepool_health_load()
+    stale = sorted(n for n, r in _freepool_health_state['endpoints'].items()
+                   if isinstance(r, dict) and r.get('stale'))
+    return JSONResponse({'ok': True, 'results': results, 'stale': stale})

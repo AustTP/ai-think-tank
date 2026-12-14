@@ -624,6 +624,12 @@ def _freepool_ready(ep, band):
             f"{ep['service']}:{ep['api_key_env']}" if ep.get('api_key_env')
             else ep['service']):
         return False
+    # Pinned-model freshness (2026-12-14): an endpoint whose model vanished
+    # from the provider's listing is skipped until a reconcile finds it back.
+    _freepool_health_load()
+    health = _freepool_health_state['endpoints'].get(ep['name']) or {}
+    if isinstance(health, dict) and health.get('stale'):
+        return False
     if is_model_circuit_broken(f'@freepool:{band}:{ep["name"]}'):
         return False
     now = time.time()
@@ -1182,3 +1188,164 @@ def _freepool_status():
     except Exception:
         pass
     return out
+
+
+# ---- pinned-model freshness (operator, 2026-12-14) --------------------------
+# Free offerings change: a vendor adds models, removes them, or stops serving
+# one free. A pinned model id that vanished keeps the pool dialing a dead name
+# -- every cooldown expiry re-trips the circuit breaker (2026-12-14 live:
+# nous-hy4-flash, nous-longcat-2.5, numes-glm-5.3 x2, groq-qwen3.8-27b all
+# cycling 900s cooldowns all day). The reconcile checks each pinned endpoint
+# against its provider's live /models listing, marks an endpoint STALE after
+# two consecutive misses, and _freepool_ready skips stale endpoints until a
+# later check finds the model listed again. Gemini-auto and openrouter_free
+# endpoints gather their models live per call and need no check. Fail-open
+# everywhere: a fetch or parse error is 'unverified this round', never a
+# removal -- the check must never redirect or break traffic.
+
+_FREEPOOL_HEALTH_KEY = 'freepoolEndpointHealth'
+_FREEPOOL_RECONCILE_TIMEOUT_S = 10
+_freepool_health_lock = threading.Lock()
+_freepool_health_state = {'loaded': False, 'endpoints': {}}
+
+
+def _freepool_health_load():
+    if _freepool_health_state['loaded']:
+        return
+    try:
+        raw = _get_setting(_FREEPOOL_HEALTH_KEY, None)
+        data = json.loads(raw) if raw else {}
+        _freepool_health_state['endpoints'] = data if isinstance(data, dict) else {}
+    except Exception:
+        _freepool_health_state['endpoints'] = {}
+    _freepool_health_state['loaded'] = True
+
+
+def _freepool_health_save():
+    with _freepool_health_lock:
+        try:
+            _set_setting(_FREEPOOL_HEALTH_KEY, json.dumps(
+                _freepool_health_state['endpoints'], sort_keys=True))
+        except Exception:
+            pass  # fail-open: accounting must never break the pool
+
+
+def _freepool_models_url(base_url):
+    """chat/completions URL -> the provider's OpenAI-compatible /models
+    listing URL."""
+    base = (base_url or '').rstrip('/')
+    if base.endswith('/chat/completions'):
+        base = base[:-len('/chat/completions')]
+    return base + '/models'
+
+
+def _freepool_model_missing(ep, listing_ids):
+    """True when the endpoint's pinned model id is absent from the live
+    listing. Three passes: exact id, then basename variants (a vendor that
+    renames its namespace, drops a ':free' suffix, or reshuffles org/slug)."""
+    pinned = (ep.get('model') or '').strip()
+    if not pinned or pinned in listing_ids:
+        return False
+    base = pinned.rsplit('/', 1)[-1]
+    variants = {base, base.split(':')[0], pinned.split(':')[0]}
+    for lid in listing_ids:
+        lbase = lid.rsplit('/', 1)[-1]
+        if lbase in variants or lbase.split(':')[0] in variants:
+            return False
+    return True
+
+
+def _freepool_reconcile():
+    """One reconcile pass over every pinned free endpoint. Returns a summary
+    dict; never raises, never redirects traffic."""
+    cfg = _free_pool_cfg() or {}
+    _freepool_health_load()
+    now = time.time()
+    results = {}
+    for ep in (cfg.get('endpoints') or []):
+        name = ep.get('name') or ''
+        if ep.get('openrouter_free') or (ep['service'] == 'gemini'
+                                         and (ep.get('model') or 'auto') == 'auto'):
+            continue
+        key = (_load_env().get(ep.get('api_key_env') or '') or '').strip()
+        url = _freepool_models_url(ep.get('base_url'))
+        result = 'ok'
+        detail = ''
+        try:
+            req = urllib.request.Request(url, method='GET')
+            if key:
+                req.add_header('Authorization', f'Bearer {key}')
+            # House identity (2026-12-14): groq's WAF 403s the default
+            # Python-urllib UA (live-confirmed: same key 200 via curl, 403
+            # via the urllib default), which would leave every groq
+            # endpoint permanently 'unverified'.
+            req.add_header('User-Agent', 'AIThinkTankAgent/1.0')
+            with _safe_urlopen(req, timeout=_FREEPOOL_RECONCILE_TIMEOUT_S) as resp:
+                # 4 MiB cap: one provider's listing mirrors OpenRouter's
+                # verbose shape (nous, live 2026-12-14) and overflows 256 KiB
+                # mid-JSON; a truncated parse is an unverified round, never a
+                # removal, but a cap that fits saves the noise.
+                body = json.loads(resp.read(4 * 1024 * 1024).decode(errors='replace'))
+            ids = [str(m.get('id') or '') for m in (body.get('data') or [])
+                   if isinstance(m, dict)]
+            if _freepool_model_missing(ep, ids):
+                result = 'missing'
+                detail = f"pinned model {ep.get('model')!r} not in {len(ids)} listed ids"
+        except urllib.error.HTTPError as e:
+            # A key or root problem is an endpoint failure, not evidence the
+            # model was removed -- count neither way.
+            result = 'unverified'
+            detail = f'HTTP {e.code} from {url}'
+        except Exception as e:
+            result = 'unverified'
+            detail = f'{type(e).__name__}: {e}'
+        results[name] = (result, detail)
+        with _freepool_health_lock:
+            rec = _freepool_health_state['endpoints'].setdefault(name, {})
+            was_stale = bool(rec.get('stale'))
+            rec['last_checked'] = now
+            rec['last_result'] = result
+            rec['detail'] = detail[:200]
+            if result == 'ok':
+                rec['missing_streak'] = 0
+                rec['stale'] = False
+            elif result == 'missing':
+                rec['missing_streak'] = int(rec.get('missing_streak') or 0) + 1
+                rec['stale'] = rec['missing_streak'] >= 2
+            # 'unverified' leaves the streak and stale flag untouched.
+            if not was_stale and rec.get('stale'):
+                log_action(None, 'freepool_model_stale',
+                           {'endpoint': name, 'service': ep.get('service'),
+                            'model': ep.get('model'), 'detail': detail[:160]},
+                           authorized=False)
+                try:
+                    with _db() as conn:
+                        recent = conn.execute(
+                            "SELECT 1 FROM health_alerts WHERE category = 'free-pool' "
+                            'AND ts > ? LIMIT 1', (now - 12 * 3600,)).fetchone()
+                        if not recent:
+                            conn.execute(
+                                'INSERT INTO health_alerts (category, severity, message, ts) '
+                                'VALUES (?, ?, ?, ?)',
+                                ('free-pool', 'warning',
+                                 f'Free-pool endpoint {name} pinned model '
+                                 f"{ep.get('model')!r} missing from the provider's live "
+                                 'listing twice in a row; the endpoint is skipped until '
+                                 'the model returns. Update model_providers.json.', now))
+                except Exception:
+                    pass
+    _freepool_health_save()
+    return results
+
+
+async def _freepool_reconcile_loop():
+    """One freshness pass shortly after boot (the tier sweep's first pass is
+    6h out), then on the sweep cadence. A failed pass is loud but never
+    fatal -- the pool keeps serving with its current health picture."""
+    await asyncio.sleep(90)
+    while True:
+        try:
+            await asyncio.to_thread(_freepool_reconcile)
+        except Exception as e:
+            print(f'[free-pool] reconcile failed: {e}', flush=True)
+        await asyncio.sleep(MODEL_TIER_REFRESH_INTERVAL_S)
