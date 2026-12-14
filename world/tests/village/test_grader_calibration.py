@@ -67,7 +67,6 @@ def _state():
 class ArtifactEvidence(unittest.TestCase):
     def test_evidence_signals(self):
         for field, value in (('deliverableText', 'The page contents.'),
-                             ('note', 'Wrote the page.'),
                              ('writtenPy', ['a.py']),
                              ('libraryPath', 'library/x'),
                              ('reportPath', 'archive/2026-report-task-1.md'),
@@ -75,6 +74,14 @@ class ArtifactEvidence(unittest.TestCase):
                              ('sourceUrls', ['https://example.test'])):
             self.assertTrue(sim._artifact_evidence_present(_task(**{field: value})),
                             field)
+        # A bare completion note is grade-prompt evidence but NOT an audit
+        # anchor: it can honestly describe zero output (live 2026-12-13
+        # task-40147, a distill whose synthesis returned nothing usable --
+        # the judge's 0 was correct, the note must not flag it suspect).
+        self.assertFalse(
+            sim._artifact_evidence_present(
+                _task(note='Wrote the page.', wikiPage='')),
+            'note')
 
     def test_work_order_alone_is_not_artifact_evidence(self):
         self.assertFalse(sim._artifact_evidence_present(
@@ -237,6 +244,19 @@ class CalibrationAudit(unittest.TestCase):
         self.assertFalse(entry['gradeSuspect'])
         plans = (s.get('growthPlans') or {}).get('w1') or []
         self.assertEqual(len(plans), 1)
+
+    def test_zero_on_note_only_record_is_a_legitimate_grade(self):
+        # Live 2026-12-13 (task-40147): a distill whose synthesis call
+        # returned nothing usable completed with ONLY an honest note; the
+        # judge's 0 was a correct verdict on a zero-output run, and the
+        # mismatch audit must not flag it suspect (the note is prompt
+        # evidence, not an artifact anchor).
+        s = self._grade(0.0, wikiPage='', deliverableText='',
+                        note='Distilled 25 finding(s), but the synthesis call '
+                             'returned nothing usable.')
+        entry = s['completedDeliverables'][0]
+        self.assertFalse(entry['gradeSuspect'])
+        self.assertEqual(entry['grade'], 0.0)
 
     def test_fabricated_fallback_is_never_suspect(self):
         # An outage fallback (gradeIsReal False) already carries its own

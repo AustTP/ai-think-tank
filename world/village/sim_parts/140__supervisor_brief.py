@@ -923,14 +923,18 @@ def _team_health_review(state, team_ids, now_ms):
 
 
 def _artifact_evidence_present(task):
-    """True when the task record carries real ARTIFACT evidence a grader
-    could actually have judged -- deliverable text, completion note, written
-    files, library/wiki/source pointers -- beyond the work order itself
-    (mirror of _deliverable_evidence_lines minus its first section)."""
+    """Whether the task record carries SUBSTANTIVE deliverable evidence the
+    grader could actually have judged -- deliverable text, written files,
+    library/wiki/source pointers -- beyond the work order itself (mirror of
+    _deliverable_evidence_lines minus its first section). The completion
+    NOTE stays grade-prompt evidence but is NOT an audit anchor: a note can
+    honestly describe zero output (live 2026-12-13 task-40147: a distill
+    whose synthesis call returned nothing usable closed with only that
+    note, the judge's 0 was correct, and the audit flagged it suspect
+    because the note counted as 'artifact evidence')."""
     if not isinstance(task, dict):
         return False
     return bool((task.get('deliverableText') or '').strip()
-                or (task.get('note') or '').strip()
                 or task.get('writtenPy')
                 or (task.get('libraryPath') or '').strip()
                 or (task.get('reportPath') or '').strip()
