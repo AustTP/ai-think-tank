@@ -86,6 +86,7 @@ PROVIDER_CATALOGS = {
     'nous': '_fetch_nous_catalog_sync',
     'deeprelay': '_fetch_deeprelay_catalog_sync',
     'martllm': '_fetch_martllm_catalog_sync',
+    'explabs': '_fetch_explabs_catalog_sync',
 }
 
 # Tier-distinct rule (operator, 2026-11-24): sublow/low/mid/high are distinct
@@ -159,6 +160,15 @@ def _sync_provider_catalog_rows(provider, models):
                 prompt_price = float(m['pricing']['prompt'])
                 completion_price = float(m['pricing']['completion'])
             except (KeyError, TypeError, ValueError):
+                continue
+            if prompt_price < 0 or completion_price < 0:
+                # ELI-41: vendor router/meta products (openrouter/auto,
+                # typesafe/jev-router at -$2,000,000/M) carry negative list
+                # prices. Never persist them -- a negative row cannot be
+                # servable, and the raw slice was landing in
+                # model_provider_catalog anyway. Not added to `keep`, so a
+                # previously stored negative row is purged by this
+                # provider's grace sweep on the next cycle.
                 continue
             keep.add(mid)
             arch = m.get('architecture') or {}
@@ -450,9 +460,14 @@ def _tier_fallback_candidates(band, pool, scores, picked, limit=3):
         return []
     seen = {picked['id']}
     out = []
-    for m in _best_value_qualifiers_sync(pool, scores or {},
-                                         BAND_QUALITY_FLOOR_GAP.get(band),
-                                         min_score=BAND_MIN_SCORE.get(band)):
+    # ELI-42: the chain uses the SAME walk order as the pick (speed tie-break
+    # plus host preference), so the first alternate is what the pick would
+    # try next -- a multi-host leg within the premium beats a cheaper
+    # single-host one when the pick itself rests on one vendor.
+    for m in _tier_walk_order(_best_value_qualifiers_sync(pool, scores or {},
+                                                         BAND_QUALITY_FLOOR_GAP.get(band),
+                                                         min_score=BAND_MIN_SCORE.get(band)),
+                              band):
         if m['id'] not in seen:
             out.append(m)
             seen.add(m['id'])
@@ -609,11 +624,13 @@ def _union_dialing_catalog(per_provider, only_provider=None):
 
     source = [p for p in providers if not _capped(p)] or providers
     best = {}
+    listing = {}
     for provider in source:
         for model in per_provider.get(provider) or []:
             mid = model.get('id')
             if not mid:
                 continue
+            listing.setdefault(mid, set()).add(provider)
             try:
                 price = float(model['pricing']['prompt']) + float(model['pricing']['completion'])
             except (KeyError, TypeError, ValueError):
@@ -624,7 +641,15 @@ def _union_dialing_catalog(per_provider, only_provider=None):
             fresh['provider'] = provider
             fresh['_dial_provider'] = provider
             best[mid] = (price, fresh)
-    return [model for _price, model in best.values()]
+    out = []
+    for _price, model in best.values():
+        # ELI-42 host-count tiebreak: how many servable providers list this
+        # model at all (the cheapest listing's provider may differ). A
+        # single-host cheapest qualifier is one vendor outage away from
+        # taking the whole band down; the walk prefers multi-host models.
+        model['hosts'] = sorted(listing.get(model['id'], set()))
+        out.append(model)
+    return out
 
 
 # --- Cap-crossing watch -----------------------------------------------------
@@ -941,7 +966,7 @@ async def refresh_model_tiers():
                 print(f'[model-tiers] {band}: no evaluation score on file for '
                       'the band benchmark chain; keeping the previous pick', flush=True)
                 continue
-            for candidate in _speed_tie_order(
+            for candidate in _tier_walk_order(
                     _best_value_qualifiers_sync(
                         wide_pool, wide_scores, BAND_QUALITY_FLOOR_GAP.get(band),
                         min_score=wide_min_score),
@@ -988,7 +1013,7 @@ async def refresh_model_tiers():
                     candidate_pool, scores, BAND_QUALITY_FLOOR_GAP.get(band),
                     min_score=BAND_MIN_SCORE.get(band) if scores else None)
                 _alt = None
-                for _cand in _speed_tie_order(_ranked, band):
+                for _cand in _tier_walk_order(_ranked, band):
                     if _cand['id'] == picked['id']:
                         continue
                     if _band_pick_conflict(band, _cand['id'], chosen):

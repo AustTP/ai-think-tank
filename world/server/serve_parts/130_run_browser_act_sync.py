@@ -753,7 +753,7 @@ _MODEL_DATA_DENY_HOSTS = ('openrouter.ai', 'api.straitly.ai', 'api.martllm.com')
 # (<NAME>_SPEND_CAP_USD) enforced at the transport; the tier pick layer
 # reads the same registry to re-select from a provider with spend left.
 DEFAULT_DIALING_PROVIDER = 'openrouter'
-DIALING_PROVIDERS = ('openrouter', 'straitly', 'cheaperinference', 'nous', 'deeprelay', 'martllm')
+DIALING_PROVIDERS = ('openrouter', 'straitly', 'cheaperinference', 'nous', 'deeprelay', 'martllm', 'explabs')
 # `settlement` marks how a vendor prices its calls (2026-11-13):
 #   * absent          -- prepaid key (the normal shape; spend caps only)
 #   * 'mpp'           -- per-call machine payments: a 402 with a
@@ -790,6 +790,14 @@ _PROVIDER_DIALING = {
         # the same /v1/models and /v1/chat/completions bodies, own key.
         'base_url': 'https://api.martllm.com/v1/chat/completions',
         'api_key_env': 'MARTLLM_API_KEY',
+    },
+    'explabs': {
+        # Experiential Labs (api.experientiallabs.ai) — OpenAI-compatible
+        # chat completions verified live 2026-12-14 (HTTP 200, usage.cost
+        # 0.0 on the :free tier). Free plan: 1M tokens/day shared across
+        # the vendor's free models, resetting 00:00 UTC; $0/mo.
+        'base_url': 'https://api.experientiallabs.ai/v1/chat/completions',
+        'api_key_env': 'EXPLABS_API_KEY',
     },
 }
 

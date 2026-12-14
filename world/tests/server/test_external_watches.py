@@ -162,37 +162,38 @@ class DeadmanTests(TempWatchFiles):
 
 
 class FreeModelDiscoveryTests(TempWatchFiles):
+    def _run(self, rows):
+        # Discovery reads the union provider catalog through _db (the widened
+        # watch, 2026-12-14). Re-add the rows' providers to the trimmed test
+        # registry the same way the core discovery tests do.
+        serve.PROVIDER_CATALOGS = {
+            **serve.PROVIDER_CATALOGS, **{p: None for p, _ in rows}}
+        ctx = mock.MagicMock()
+        ctx.__enter__.return_value.execute.return_value.fetchall.return_value = rows
+        with mock.patch.object(serve, '_db', return_value=ctx):
+            return serve._free_model_discovery_once()
+
     def test_diff_reports_only_new_free_models(self):
-        catalog = [
-            {'id': 'vendor/free-a', 'pricing': {'prompt': '0', 'completion': '0'}},
-            {'id': 'vendor/paid', 'pricing': {'prompt': '0.000001', 'completion': '0.000002'}},
-            {'id': 'vendor/free-b', 'pricing': {'prompt': '0', 'completion': '0'}},
-            {'id': 'vendor/zero-with-junk', 'pricing': {}},
-        ]
+        rows = [('openrouter', 'vendor/free-a'),
+                ('openrouter', 'vendor/free-b')]
         # first-ever run baselines the whole catalog silently
-        with mock.patch.object(serve, '_fetch_openrouter_catalog_sync',
-                               lambda: catalog):
-            self.assertEqual(serve._free_model_discovery_once(), [])
+        self.assertEqual(self._run(rows), [])
         data = json.load(open(serve.WATCH_FREE_MODELS_PATH))
         self.assertEqual(sorted(data['seen']),
-                         ['vendor/free-a', 'vendor/free-b'])
+                         ['openrouter:vendor/free-a', 'openrouter:vendor/free-b'])
         # a model that appears AFTER the baseline is the news
-        catalog = catalog + [
-            {'id': 'vendor/free-c', 'pricing': {'prompt': '0', 'completion': '0'}}]
-        with mock.patch.object(serve, '_fetch_openrouter_catalog_sync',
-                               lambda: catalog):
-            fresh = serve._free_model_discovery_once()
-        self.assertEqual(fresh, ['vendor/free-c'])
+        self.assertEqual(self._run(rows + [('nous', 'vendor/free-c')]),
+                         ['nous:vendor/free-c'])
         # and it is not news the second time
-        with mock.patch.object(serve, '_fetch_openrouter_catalog_sync',
-                               lambda: catalog):
-            self.assertEqual(serve._free_model_discovery_once(), [])
+        self.assertEqual(
+            self._run(rows + [('nous', 'vendor/free-c')]), [])
 
-    def test_paid_alone_reports_nothing(self):
-        catalog = [{'id': 'vendor/paid', 'pricing': {'prompt': '1', 'completion': '2'}}]
-        with mock.patch.object(serve, '_fetch_openrouter_catalog_sync',
-                               lambda: catalog):
-            self.assertEqual(serve._free_model_discovery_once(), [])
+    def test_paid_or_unpriced_rows_never_baseline(self):
+        # Price filtering now lives in the SQL: zero-priced rows are the
+        # only candidates, and a read that returns none (all paid, or a
+        # failed fetch) must not create a baseline at all.
+        self.assertEqual(self._run([]), [])
+        self.assertFalse(os.path.exists(serve.WATCH_FREE_MODELS_PATH))
 
 
 class OsvAuditTests(TempWatchFiles):

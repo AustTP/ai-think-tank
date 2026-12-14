@@ -443,6 +443,12 @@ DEEPRELAY_SPEND_CAP_USD = float(_load_env().get('DEEPRELAY_SPEND_CAP_USD', '5') 
 # endpoint, so this cap is the only ceiling -- raise it once the operator
 # reports the funded amount.
 MARTLLM_SPEND_CAP_USD = float(_load_env().get('MARTLLM_SPEND_CAP_USD', '5') or 0)
+# Experiential Labs (operator key 2026-12-14): $0/mo free plan, 1M tokens
+# per day shared across the vendor's :free models (resetting 00:00 UTC).
+# The vendor's own daily token cap is the real brake; this $1 ceiling only
+# bounds the blast radius if the vendor ever bills a listing it did not
+# price at 0 (no balance endpoint is exposed).
+EXPLABS_SPEND_CAP_USD = float(_load_env().get('EXPLABS_SPEND_CAP_USD', '1') or 0)
 # The shared model-router pool (operator, 2026-11-13): OpenRouter and
 # Straitly draw from ONE monthly budget -- not a hard half each. Either
 # router may spend the whole pool; THIS gate at the transport is the binding

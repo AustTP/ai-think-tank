@@ -102,6 +102,37 @@ class ProviderSliceRows(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertEqual(purged, 0)
 
+    def test_negative_price_never_lands_and_purges_a_stored_row(self):
+        # ELI-41: typesafe/jev-router listed at -$2,000,000/M and the raw
+        # slice landed in model_provider_catalog anyway. A negative listing
+        # is never servable: it must not persist, and a previously stored
+        # negative row (pre-clamp) is purged by this provider's grace sweep.
+        stale = _stale()
+        sane = _model('fresh/a', 1, 1)
+        negative = _model('jev-router', -2000000, -2000000)
+        purged = serve._sync_provider_catalog_rows(
+            'straitly', [sane, negative])
+        with serve._db() as conn:
+            rows = conn.execute('SELECT model_id FROM model_provider_catalog').fetchall()
+        self.assertEqual(rows, [('fresh/a',)])
+        # the negative listing never entered `keep`, so a stale negative row
+        # would be swept; here there was none to sweep, so nothing purged.
+        self.assertEqual(purged, 0)
+        # ...and a pre-clamp stored negative row is dropped on this cycle.
+        with serve._db() as conn:
+            conn.execute(
+                'INSERT INTO model_provider_catalog (provider, model_id, name, '
+                'context_length, prompt_price, completion_price, price_per_m, '
+                'image_capable, last_seen) '
+                "VALUES (?, 'openrouter/auto', 'auto', NULL, -2, -2, -4000000, 0, ?)",
+                ('openrouter', stale))
+        serve._sync_provider_catalog_rows('openrouter', [sane])
+        with serve._db() as conn:
+            neg = conn.execute(
+                'SELECT price_per_m FROM model_provider_catalog '
+                "WHERE model_id = 'openrouter/auto'").fetchall()
+        self.assertEqual(neg, [])
+
 
 class MergeCatalogs(unittest.TestCase):
     """_merge_provider_catalogs: union by id, cheapest price wins, providers
@@ -289,6 +320,104 @@ class StraitlyFetcher(unittest.TestCase):
                                         side_effect=OSError('boom')):
             with self.assertRaises(OSError):
                 serve._fetch_straitly_catalog_sync()
+
+
+class PurchaseFeeInflation(unittest.TestCase):
+    """The credit-purchase fee (operator, 2026-12-14): openrouter and
+    martllm charge a purchase fee on credit top-ups (both 5.5% published),
+    so their catalog offerings carry the effective per-token price and the
+    tier picks compare true cost. Free rows stay free; the env override
+    retunes or disables (0) the fee without a restart."""
+
+    def _fetch(self, wrapper, env, rows):
+        payload = json.dumps({'data': rows}).encode()
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return payload
+
+        with unittest.mock.patch.object(
+                serve, '_load_env', return_value=env), \
+             unittest.mock.patch.object(serve.urllib.request, 'urlopen',
+                                        return_value=Resp()):
+            return wrapper()
+
+    def test_openrouter_rows_carry_the_card_fee(self):
+        rows = [
+            {'id': 'vendor/paid', 'context_length': 128000,
+             'pricing': {'prompt': '0.000002', 'completion': '0.000004'}},
+            {'id': 'vendor/free:free', 'context_length': 128000,
+             'pricing': {'prompt': '0', 'completion': '0'}},
+        ]
+        data = self._fetch(serve._fetch_openrouter_catalog_sync,
+                           {'OPENROUTER_API_KEY': ''}, rows)
+        paid = data[0]
+        # $2/M listed * 1.055 == $2.11/M effective (per-token 2.11e-6)
+        self.assertAlmostEqual(float(paid['pricing']['prompt']),
+                               2.11e-6, places=12)
+        self.assertAlmostEqual(float(paid['pricing']['completion']),
+                               4.22e-6, places=12)
+        free = data[1]
+        self.assertEqual(float(free['pricing']['prompt']), 0.0)
+        self.assertEqual(float(free['pricing']['completion']), 0.0)
+
+    def test_env_override_retunes_the_fee(self):
+        rows = [{'id': 'vendor/paid',
+                 'pricing': {'prompt': '0.000002', 'completion': '0.000004'}}]
+        # 0 disables: the catalog returns to pure listed prices.
+        data = self._fetch(serve._fetch_openrouter_catalog_sync,
+                           {'OPENROUTER_PURCHASE_FEE_PCT': '0'}, rows)
+        self.assertAlmostEqual(float(data[0]['pricing']['prompt']),
+                               2e-6, places=12)
+        # 10 overrides the published default.
+        data = self._fetch(serve._fetch_openrouter_catalog_sync,
+                           {'OPENROUTER_PURCHASE_FEE_PCT': '10'}, rows)
+        self.assertAlmostEqual(float(data[0]['pricing']['prompt']),
+                               2.2e-6, places=12)
+
+    def test_martllm_rows_carry_the_purchase_fee(self):
+        rows = [{'id': 'z-ai/glm-5.3-flash', 'type': 'chat',
+                 'display_name': 'GLM', 'context_length': 128000,
+                 'pricing': {'prompt': '0.0000001', 'completion': '0.0000004',
+                             'unit': '1M tokens'},
+                 'architecture': {'input_modalities': ['text'],
+                                  'output_modalities': ['text']}}]
+        data = self._fetch(serve._fetch_martllm_catalog_sync,
+                           {'MARTLLM_API_KEY': 'k'}, rows)
+        self.assertAlmostEqual(float(data[0]['pricing']['prompt']),
+                               1.055e-7, places=14)
+        self.assertAlmostEqual(float(data[0]['pricing']['completion']),
+                               4.22e-7, places=14)
+
+    def test_feeless_provider_wins_when_the_fee_erases_the_gap(self):
+        # The point of the fee, seen through the real pipeline: the openrouter
+        # FETCHER already multiplied its listed $0.90/M by 1.055 ($0.9495/M
+        # effective) before the merge, so straitly's fee-free $0.93/M listing
+        # -- 3% HIGHER listed than OpenRouter -- is the genuinely cheaper leg.
+        listed = {
+            'openrouter': [{'id': 'x/m', 'pricing': {'prompt': '0.0000009',
+                                                     'completion': '0'}}],
+            'straitly': [{'id': 'x/m', 'pricing': {'prompt': '0.00000093',
+                                                   'completion': '0'}}],
+        }
+        union, _keep = serve._merge_provider_catalogs(listed)
+        self.assertEqual(float(union[0]['pricing']['prompt']), 9e-7)
+        # ...with the fee applied upstream, the winner flips to straitly.
+        effective = {
+            'openrouter': [{'id': 'x/m', 'pricing': {'prompt': '0.0000009495',
+                                                     'completion': '0'}}],
+            'straitly': [{'id': 'x/m', 'pricing': {'prompt': '0.00000093',
+                                                   'completion': '0'}}],
+        }
+        union, _keep = serve._merge_provider_catalogs(effective)
+        self.assertEqual(float(union[0]['pricing']['prompt']), 9.3e-7)
+        self.assertEqual(union[0]['providers'], ['openrouter', 'straitly'])
 
 
 def _dr_row(mid, cat='chat', prompt=132, completion=396, ctx=1048576,
@@ -638,8 +767,12 @@ class MartllmFetcher(unittest.TestCase):
         self.assertEqual([m['id'] for m in data], ['z-ai/glm-5.3-flash'])
         entry = data[0]
         self.assertEqual(entry['name'], 'DeepSeek V4 Flash')
-        self.assertAlmostEqual(float(entry['pricing']['prompt']), 1e-7, places=12)
-        self.assertAlmostEqual(float(entry['pricing']['completion']), 4e-7, places=12)
+        # MartLLM's published 5.5% credit-purchase fee rides the catalog:
+        # $0.1/M listed -> $0.1055/M effective (per-token 1.055e-7).
+        self.assertAlmostEqual(float(entry['pricing']['prompt']),
+                               1.055e-7, places=14)
+        self.assertAlmostEqual(float(entry['pricing']['completion']),
+                               4.22e-7, places=14)
         self.assertEqual(entry['architecture']['input_modalities'], ['text'])
         self.assertEqual(entry['context_length'], 128000)
 
@@ -672,6 +805,109 @@ class MartllmTransport(unittest.TestCase):
             'MARTLLM_API_KEY')
         self.assertEqual(serve._fetch_martllm_catalog_sync.__name__,
                          '_fetch_martllm_catalog_sync')
+
+
+class ExplabsFetcher(unittest.TestCase):
+    """_fetch_explabs_catalog_sync: fail-open without the key, USD-per-M
+    top-level pricing translated to per-token, and the require_flag filter
+    that drops the vendor's non-chat endpoints (decisions/transcribe/tts/
+    embed/image) even when they carry prices."""
+
+    def test_missing_key_is_empty_not_error(self):
+        with unittest.mock.patch.object(serve, '_load_env', return_value={}):
+            self.assertEqual(serve._fetch_explabs_catalog_sync(), [])
+
+    def _fetch(self, rows):
+        payload = json.dumps({'data': rows}).encode()
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return payload
+
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured['url'] = req.full_url
+            captured['auth'] = req.headers.get('Authorization')
+            return Resp()
+
+        with unittest.mock.patch.object(
+                serve, '_load_env',
+                return_value={'EXPLABS_API_KEY': 'k'}), \
+             unittest.mock.patch.object(serve.urllib.request, 'urlopen',
+                                        fake_urlopen):
+            data = serve._fetch_explabs_catalog_sync()
+        return data, captured
+
+    def test_rows_translate_and_non_chat_rows_drop(self):
+        rows = [
+            {'id': 'gpt-6-luna:free', 'supports_completions': True,
+             'context_window_tokens': 1050000,
+             'input_cost_per_million_tokens_usd': 0,
+             'output_cost_per_million_tokens_usd': 0,
+             'input_modalities': ['text', 'image']},
+            {'id': 'claude-haiku-5.5', 'supports_completions': True,
+             'input_cost_per_million_tokens_usd': 0.1,
+             'output_cost_per_million_tokens_usd': 0.5,
+             'input_modalities': ['text']},
+            # priced but not chat-dialable (verified live: 400 "answers
+            # through the Decisions API, not chat")
+            {'id': 'gpt-6-luna-decisions:free', 'supports_completions': False,
+             'input_cost_per_million_tokens_usd': 0,
+             'output_cost_per_million_tokens_usd': 0,
+             'input_modalities': ['text']},
+            # chat-capable but unpriced (vendor nulls) -> unpriceable, skipped
+            {'id': 'beam-1p0-501b-a23b', 'supports_completions': True,
+             'input_cost_per_million_tokens_usd': None,
+             'output_cost_per_million_tokens_usd': None,
+             'input_modalities': ['text']},
+        ]
+        data, captured = self._fetch(rows)
+        self.assertEqual(captured['url'], 'https://api.experientiallabs.ai/v1/models')
+        self.assertEqual(captured['auth'], 'Bearer k')
+        self.assertEqual([m['id'] for m in data],
+                         ['gpt-6-luna:free', 'claude-haiku-5.5'])
+        free = data[0]
+        self.assertEqual(float(free['pricing']['prompt']), 0.0)
+        self.assertEqual(float(free['pricing']['completion']), 0.0)
+        self.assertEqual(free['context_length'], 1050000)
+        self.assertEqual(free['architecture']['input_modalities'],
+                         ['text', 'image'])
+        haiku = data[1]
+        # $0.10 per M tokens == 1e-7 per token (price_unit 1e-6 on USD-per-M)
+        self.assertAlmostEqual(float(haiku['pricing']['prompt']), 1e-7, places=12)
+        self.assertAlmostEqual(float(haiku['pricing']['completion']), 5e-7, places=12)
+
+
+class ExplabsTransport(unittest.TestCase):
+    """The dialing side: registry, key env and the cap constant."""
+
+    def test_transport_and_cap_registered(self):
+        self.assertIn('explabs', serve.DIALING_PROVIDERS)
+        # (the conftest autouse fixture trims PROVIDER_CATALOGS to
+        # openrouter-only in tests; the registry entry is asserted through
+        # the spec + wrapper contract below)
+        entry = serve._PROVIDER_DIALING['explabs']
+        self.assertEqual(entry['base_url'],
+                         'https://api.experientiallabs.ai/v1/chat/completions')
+        self.assertEqual(entry['api_key_env'], 'EXPLABS_API_KEY')
+        self.assertTrue(hasattr(serve, 'EXPLABS_SPEND_CAP_USD'))
+
+    def test_spec_and_catalog_fetcher_registered(self):
+        self.assertEqual(
+            serve._PROVIDER_CATALOG_SPECS['explabs']['url'],
+            'https://api.experientiallabs.ai/v1/models')
+        self.assertEqual(
+            serve._PROVIDER_CATALOG_SPECS['explabs']['key_env'],
+            'EXPLABS_API_KEY')
+        self.assertEqual(serve._fetch_explabs_catalog_sync.__name__,
+                         '_fetch_explabs_catalog_sync')
 
 
 if __name__ == '__main__':

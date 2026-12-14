@@ -188,6 +188,31 @@ def _free_models_from_catalog(catalog):
     return [m for m in free if m]
 
 
+def _free_models_union_from_db():
+    """Free models across EVERY dialing provider (operator, 2026-12-14): the
+    tier machinery already refreshes model_provider_catalog from all six
+    vendor catalogs, so a zero-priced row anywhere is a new free offering
+    candidate. Ids are provider-tagged ('openrouter:z-ai/glm-5.3:free') so
+    the same model sold free by two vendors tracks independently."""
+    try:
+        with _db() as conn:
+            rows = conn.execute(
+                'SELECT provider, model_id FROM model_provider_catalog '
+                'WHERE price_per_m = 0').fetchall()
+    except Exception:
+        return []
+    return sorted({f'{p}:{m}' for p, m in rows if p and m})
+
+
+def _baseline_is_provider_tagged(seen):
+    known = tuple(PROVIDER_CATALOGS)
+    for entry in seen[:10]:
+        if isinstance(entry, str) and \
+                entry.split(':', 1)[0] in known:
+            return True
+    return False
+
+
 async def _free_model_discovery_loop():
     while True:
         try:
@@ -198,8 +223,7 @@ async def _free_model_discovery_loop():
 
 
 def _free_model_discovery_once():
-    catalog = _fetch_openrouter_catalog_sync()
-    free = _free_models_from_catalog(catalog)
+    free = _free_models_union_from_db()
     data = _load_watch_file(WATCH_FREE_MODELS_PATH, None)
     if data is None and not free:
         # A failed/empty fetch must not become the baseline: it would make
@@ -212,16 +236,36 @@ def _free_model_discovery_once():
         _save_watch_file(WATCH_FREE_MODELS_PATH, {
             'updatedAt': time.time(), 'seen': sorted(free), 'new': []})
         return []
-    seen = set(data.get('seen') or [])
-    fresh = [m for m in free if m not in seen]
-    if fresh:
-        merged = sorted(set(list(data.get('seen') or []) + free))[-_FREE_MODELS_SEEN_MAX:]
+    seen_raw = list(data.get('seen') or [])
+    if seen_raw and not _baseline_is_provider_tagged(seen_raw):
+        # Migration (2026-12-14): the pre-union baseline held plain
+        # OpenRouter ids. Re-key them under 'openrouter:', merge in the
+        # other providers' current free offerings SILENTLY -- history and
+        # present state become the baseline; only future appearances are
+        # news.
+        merged = sorted({f'openrouter:{s}' for s in seen_raw} | set(free))
         _save_watch_file(WATCH_FREE_MODELS_PATH, {
-            'updatedAt': time.time(), 'seen': merged, 'new': fresh})
+            'updatedAt': time.time(),
+            'seen': merged[-_FREE_MODELS_SEEN_MAX:], 'new': []})
+        return []
+    seen = set(seen_raw)
+    fresh = [m for m in free if m not in seen]
+    # A vendor dropping SOME models while others remain is a real removal
+    # worth surfacing (a returning model is a candidate to re-add to the
+    # pool). A total-empty read is indistinguishable from a failed fetch,
+    # so it never touches the baseline -- see the guard above.
+    gone = sorted(seen - set(free)) if free else []
+    if fresh or gone:
+        merged = sorted((seen - set(gone)) | set(free))[-_FREE_MODELS_SEEN_MAX:]
+        _save_watch_file(WATCH_FREE_MODELS_PATH, {
+            'updatedAt': time.time(), 'seen': merged,
+            'new': fresh, 'gone': gone})
         log_action(None, 'free_model_discovered',
-                   {'models': fresh[:20], 'note': 'new :free models on the '
-                    'OpenRouter catalog -- candidates for the free pool; '
-                    'adding them is an owner decision'}, authorized=False)
+                   {'models': fresh[:20], 'gone': gone[:20],
+                    'note': 'new free models on a dialing provider '
+                    'catalog -- candidates for the free pool; adding or '
+                    'removing them is an owner decision'},
+                   authorized=False)
     return fresh
 
 

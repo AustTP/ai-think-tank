@@ -856,16 +856,18 @@ def _tier_watch_moves_sync():
                 min_score=BAND_MIN_SCORE.get(band))
             if not qualifiers:
                 continue
-            # Mirror the pick's own order (BP-63 speed tie-break inside the
-            # cheapest qualifier's price parity band): the watch fires only
-            # on a candidate a fresh pick would try FIRST. Without the
-            # mirror, a speed pick (slightly pricier, clearly faster) would
-            # look like a perpetually available "cheaper qualifier" and
-            # re-trigger a probe + re-pick on every watch cycle. A within-
-            # band speed pick is a policy choice, not an open value window.
-            # The band passes through untouched, so for any band outside
-            # TIER_SPEED_BANDS both sides see the plain price order.
-            top = _speed_tie_order(qualifiers, band)[0]
+            # Mirror the pick's own order (_tier_walk_order: BP-63 speed
+            # tie-break inside the cheapest qualifier's price parity band,
+            # plus the ELI-42 host tiebreak): the watch fires only on a
+            # candidate a fresh pick would try FIRST. Without the mirror, a
+            # speed or host pick (slightly pricier, faster or redundant)
+            # would look like a perpetually available "cheaper qualifier"
+            # and re-trigger a probe + re-pick on every watch cycle. A
+            # within-band speed/host pick is a policy choice, not an open
+            # value window. The band passes through untouched, so for any
+            # band outside TIER_SPEED_BANDS both sides see the plain price
+            # order unless a host leg is at stake.
+            top = _tier_walk_order(qualifiers, band)[0]
             if top['id'] != slug and top['price'] < price - 1e-9:
                 moves.add(band)  # a better-in-policy qualifier appeared -- take the window
             break

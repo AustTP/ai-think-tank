@@ -387,6 +387,17 @@ TIER_SPEED_TIE_PARITY = 0.15  # share of the cheapest qualifier's price inside w
 # audit columns still cover every band, so relative latencies are learned
 # for free and a future widening of this tuple is evidence-based.
 TIER_SPEED_BANDS = ('low', 'coding')
+
+# Host-count tiebreak (ELI-42, operator 2026-12-14): a band whose cheapest
+# qualifier is served by exactly ONE provider dies with that provider -- the
+# 2026-12-14 morning state, one flaky Straitly leg taking every coding call
+# down with it. When the cheapest qualifier is single-host, a multi-host
+# qualifier within TIER_HOST_PREMIUM of its price leads the walk instead:
+# the band buys a redundant leg for a bounded premium. Pure reorder -- never
+# adds, drops or re-scores a candidate, never pins a band to a provider,
+# never moves a price ceiling or a benchmark bar. A band whose only
+# qualifiers are single-host keeps plain cheapest-first.
+TIER_HOST_PREMIUM = 0.25  # share of the cheapest qualifier's price a second provider leg is worth
 MODEL_LATENCY_WINDOW_S = 7 * 86400    # recency window the median reads
 MODEL_LATENCY_MIN_SAMPLES = 5         # below this a model has no usable speed opinion
 MODEL_LATENCY_FETCH_LIMIT = 400       # most recent rows read per median query
@@ -504,6 +515,36 @@ def _speed_tie_order(qualifiers, band):
             + [m for m in qualifiers if m not in near])
 
 
+def _host_preferred_order(qualifiers):
+    """ELI-42 host tiebreak on top of the price/speed order: if the cheapest
+    qualifier is served by a single provider while another qualifier within
+    TIER_HOST_PREMIUM is served by two or more, the cheapest multi-host
+    qualifier leads the walk. Returns the SAME members, possibly reordered;
+    lists without host stamps (legacy candidates, tests) pass through
+    unchanged, and a multi-host cheapest qualifier never moves."""
+    if len(qualifiers) < 2:
+        return list(qualifiers)
+    cheapest = qualifiers[0]
+    if len(cheapest.get('hosts') or []) >= 2:
+        return list(qualifiers)
+    limit = cheapest['price'] * (1 + TIER_HOST_PREMIUM)
+    multi = [m for m in qualifiers
+             if len(m.get('hosts') or []) >= 2 and m['price'] <= limit]
+    if not multi:
+        return list(qualifiers)
+    lead = min(multi, key=lambda m: m['price'])
+    return [lead] + [m for m in qualifiers if m is not lead]
+
+
+def _tier_walk_order(qualifiers, band):
+    """The order a band's pick actually walks: BP-63 speed reorder (parity
+    anchored on the true cheapest qualifier) with the ELI-42 host tiebreak
+    applied on top. ONE shared order for the pick, the re-pick walks, the
+    fallback chains and the price watch, so every consumer of a band's
+    qualifiers agrees on what a fresh pick would try first."""
+    return _host_preferred_order(_speed_tie_order(qualifiers, band))
+
+
 def get_model_benchmark_scores():
     with _db() as conn:
         rows = conn.execute(
@@ -578,7 +619,7 @@ async def _best_value_pick(candidates, scores, floor_gap=None, band=None,
     # fallback (fixed 2026-11-13). A candidate may carry its OWN `provider`
     # key (the refresh's cross-provider dial annotation): it wins over the
     # pool-level default.
-    for candidate in _speed_tie_order(
+    for candidate in _tier_walk_order(
             _best_value_qualifiers_sync(candidates, scores, floor_gap,
                                         min_score=min_score), band):
         if await asyncio.to_thread(_verify_model_works_sync, candidate['id'],
@@ -602,6 +643,11 @@ _PROVIDER_CATALOG_SPECS = {
         'key_env': None,
         'items_path': 'data',
         'price_unit': 1.0,     # already per token
+        # Published purchase fee (2026-12-14): 5.5% on card credit purchases
+        # ($0.80/purchase minimum); 5% on crypto -- the tank's operator buys
+        # by card, and the env override below can carry any rate change.
+        'purchase_fee_env': 'OPENROUTER_PURCHASE_FEE_PCT',
+        'purchase_fee_default': 5.5,
         'price_input': ('pricing', 'prompt'),
         'price_output': ('pricing', 'completion'),
         'context_path': ('context_length',),
@@ -679,12 +725,39 @@ _PROVIDER_CATALOG_SPECS = {
         'key_env': 'MARTLLM_API_KEY',
         'items_path': 'data',
         'chat_types': ('chat',),
+        # Published purchase fee (2026-12-14): a payment processing fee of
+        # 5.5% + $0.50 is added when you add credit, lower at higher ranks
+        # (down to 1.9% + $0.50); the tank's tier models the percentage.
+        'purchase_fee_env': 'MARTLLM_PURCHASE_FEE_PCT',
+        'purchase_fee_default': 5.5,
         'price_unit': 1.0,
         'price_input': ('pricing', 'prompt'),
         'price_output': ('pricing', 'completion'),
         'context_path': ('context_length',),
         'modalities_path': ('architecture', 'input_modalities'),
         'name_path': ('display_name',),
+    },
+    'explabs': {
+        # Experiential Labs (api.experientiallabs.ai) — OpenAI-compatible
+        # /v1/models and /v1/chat/completions, both verified live
+        # 2026-12-14 (325-row catalog; a :free chat POST returned 200 with
+        # usage.cost 0.0). Prices ride the row top level in USD per
+        # MILLION tokens (input_cost_per_million_tokens_usd), so
+        # price_unit 1e-6 makes them per-token. Rows whose
+        # supports_completions flag is off are decisions/transcribe/tts/
+        # image/embed endpoints the chat transport cannot dial (verified
+        # live: gpt-6-luna-decisions:free answers 400 "answers through
+        # the Decisions API, not chat"), so they are dropped before
+        # pricing via require_flag. The free plan's :free rows price 0.
+        'url': 'https://api.experientiallabs.ai/v1/models',
+        'key_env': 'EXPLABS_API_KEY',
+        'items_path': 'data',
+        'price_unit': 1e-6,
+        'price_input': ('input_cost_per_million_tokens_usd',),
+        'price_output': ('output_cost_per_million_tokens_usd',),
+        'require_flag': ('supports_completions',),
+        'context_path': ('context_window_tokens',),
+        'modalities_path': ('input_modalities',),
     },
 }
 
@@ -728,6 +801,23 @@ def _fetch_provider_catalog_sync(spec):
     rows = payload.get(spec.get('items_path', 'data')) or []
     chat_types = spec.get('chat_types')
     unit = float(spec.get('price_unit', 1.0))
+    # Credit-purchase fee (operator, 2026-12-14): OpenRouter charges 5.5% on
+    # card credit purchases ($0.80/purchase minimum), MartLLM 5.5% + $0.50.
+    # Every dollar of served tokens cost that much more to OBTAIN, so the
+    # catalog carries the effective per-token price and the tier picks
+    # compare true cost -- a fee-free provider's equal-or-slightly-pricier
+    # listing can be the genuinely cheaper leg. Free rows stay free
+    # (0 * fee == 0). Per-call receipts and live credit balances stay at
+    # vendor truth: the fee was paid when the credits were bought, not per
+    # token, so accounting keeps measuring the credits account itself.
+    fee_pct = float(spec.get('purchase_fee_default', 0) or 0)
+    if spec.get('purchase_fee_env'):
+        try:
+            fee_pct = float(_load_env().get(spec['purchase_fee_env'])
+                            or spec.get('purchase_fee_default', 0) or 0)
+        except (TypeError, ValueError):
+            pass
+    fee = 1.0 + fee_pct / 100.0
     out = []
     for m in rows:
         if not isinstance(m, dict) or not m.get('id'):
@@ -745,9 +835,19 @@ def _fetch_provider_catalog_sync(spec):
                 type_value = m.get('type')
             if type_value not in chat_types:
                 continue
+        if 'require_flag' in spec:
+            # A vendor row may carry a capability flag the mapped transport
+            # needs (explabs: supports_completions). A row without it is
+            # not dialable through the mapped endpoint even when priced,
+            # so it is skipped rather than ingested as a dead candidate.
+            try:
+                if not _spec_dig(m, spec['require_flag']):
+                    continue
+            except (KeyError, TypeError):
+                continue
         try:
-            prompt = float(_spec_dig(m, spec['price_input'])) * unit
-            completion = float(_spec_dig(m, spec['price_output'])) * unit
+            prompt = float(_spec_dig(m, spec['price_input'])) * unit * fee
+            completion = float(_spec_dig(m, spec['price_output'])) * unit * fee
         except (KeyError, TypeError, ValueError):
             continue
         if 'modalities_path' in spec:
@@ -818,6 +918,13 @@ def _fetch_martllm_catalog_sync():
     fail-open as the rest of the registry: an unconfigured provider
     contributes nothing to the sync instead of failing the whole refresh."""
     return _fetch_provider_catalog_sync(_PROVIDER_CATALOG_SPECS['martllm'])
+
+
+def _fetch_explabs_catalog_sync():
+    """Empty list when EXPLABS_API_KEY is unset -- same per-provider
+    fail-open as the rest of the registry: an unconfigured provider
+    contributes nothing to the sync instead of failing the whole refresh."""
+    return _fetch_provider_catalog_sync(_PROVIDER_CATALOG_SPECS['explabs'])
 
 
 def _bucket_models_by_price(models):
