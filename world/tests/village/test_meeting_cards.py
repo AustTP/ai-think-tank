@@ -500,7 +500,13 @@ class MeetingExecutor(unittest.TestCase):
         stored = self._run()
         self.assertEqual(len(stored), 1)
         self.assertEqual(stored[0][0], 'task-1')
-        self.assertEqual(stored[0][1], {'note': _MINUTES, 'ok': True})
+        # ELI-38/39: the note keeps the full minutes AND points at the
+        # persisted Library copy agents can re-read verbatim.
+        note = stored[0][1]['note']
+        self.assertTrue(note.startswith(_MINUTES))
+        self.assertIn('\n\nFull minutes saved to: ', note)
+        self.assertIn('/minutes/task-1.json', note)
+        self.assertTrue(stored[0][1]['ok'])
 
     def test_one_completion_names_the_facilitator_and_attendees(self):
         state = _seed()
@@ -686,8 +692,10 @@ class MeetingExecutor(unittest.TestCase):
         self.assertIn('full transcript', messages[0]['content'])
         self.assertNotIn('Follow this playbook', messages[0]['content'])
         self.assertNotIn('[FULL TRANSCRIPT]', messages[1]['content'])
-        self.assertEqual(stored.call_args[0][1]['note'],
-                         'Theo: We should ship it.\nNora: Agreed.')
+        note = stored.call_args[0][1]['note']
+        self.assertTrue(note.startswith('Theo: We should ship it.\nNora: Agreed.'))
+        self.assertIn('\n\nFull minutes saved to: ', note)
+        self.assertIn('/minutes/task-1.json', note)
 
     def test_budget_exhausted_meeting_fails_closed_before_any_call(self):
         state = _seed()

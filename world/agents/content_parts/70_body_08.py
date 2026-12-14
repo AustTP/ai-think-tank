@@ -652,8 +652,18 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
         {'role': 'user', 'content': user},
     ], max_tokens, service='meeting', task_id=task.get('id'))
     if minutes:
+        # ELI-38/39 (operator, 2026-12-14): the card note alone gets
+        # truncated by downstream digests -- persist the FULL minutes to
+        # the Library and point the note at the file so any agent can
+        # re-read the discussion verbatim. Fail-open: a Library write
+        # failure must not fail the meeting close.
+        import agents.minutes_persist as _minutes_persist
+        saved = _minutes_persist.persist_meeting_minutes(
+            task.get('id'), minutes)
+        note = minutes + (f'\n\nFull minutes saved to: {saved}'
+                          if saved else '')
         _sim_module._store_content_result(task.get('id'), {
-            'note': minutes, 'ok': True,
+            'note': note, 'ok': True,
         })
         return
     _sim_module._store_content_result(task.get('id'), {
