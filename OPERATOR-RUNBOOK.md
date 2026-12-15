@@ -41,7 +41,8 @@ Last checked: 2026-12-15.
 - Player sessions: cookie name `ai_think_tank_session` (world/core/auth.py:30).
   Sessions persist in a `sessions` table with `expires_at`; a server restart
   does not invalidate them. The current session id is kept operator-side
-  outside this repo.
+  outside this repo. `POST /login` mints one
+  (world/server/serve_parts/430_jev_model_get.py:279).
 - Agent auth: `X-Agent-Key` header against the `agent_keys` table.
 - Agent-tier issue filing (ELI-40, world/server/serve_parts/220_create_issue.py):
   when `_operator_gate` fails, a valid agent key files the issue AS its owner --
@@ -148,7 +149,21 @@ Last checked: 2026-12-15.
 
 ## 6. CI gate semantics
 
-Last checked: 2026-12-15.
+Last checked: 2026-12-15 (guard list), 2026-12-15 (coverage detail).
+
+Full guard inventory (.github/workflows/ci.yml, in order): gitleaks secret
+scan (:57); environment template guard (:62, tests/core/test_env_template.py
+-- every env var used by code must appear in .env.template); growth guard
+(:66, scripts/check_file_growth.py); module boundaries (:69,
+scripts/check_module_boundaries.py); business process map (:72,
+scripts/check_business_processes.py); eval cases dry-run (:75,
+evals/run_evals.py); model configuration (:78, scripts/check_models.py);
+flake8 over world/ (:81); mypy on serve.py sim.py content.py selfedit.py
+(:85); bandit same four files (:89); route auth reachability release gate
+(:102 -- every HTTP route must reach an explicit authorization decision:
+deny-by-default middleware, in-handler gate, or the reviewed allowlist in
+world/tools/route_auth_audit.py); then the test shards and the coverage
+gate (:319).
 
 - The gate job (.github/workflows/ci.yml:319-322) runs
   `bash world/tests/run_cov_all_py.sh` then `node world/tests/js_coverage.mjs`.
@@ -167,6 +182,13 @@ Last checked: 2026-12-15.
   in the log may be warnings-summary attributions, not failures. Check for
   actual `FAILED` lines before chasing ghosts.
 - JS side is node world/tests/js_coverage.mjs, currently 98%.
+- Finding the endpoint that owns a route: world/serve.py exec's every file in
+  `world/server/serve_parts/` in sorted-filename order (serve.py:26-32); the
+  numeric filename prefixes are load order. grep for the route string across
+  serve_parts to find the owner.
+- Incident tooling: `kill -USR1 <tank pid>` dumps all python thread stacks to
+  stderr (registered via faulthandler, serve.py:22-23) -- standing tool for
+  diagnosing RSS spins and wedges.
 
 ## 7. Runtime fleet (systemd + containers)
 
@@ -241,6 +263,9 @@ Last checked: 2026-12-15.
 Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
 
 - Runtime addresses/hosts, session ids, keys: operator-local notes only.
+- Architecture, JEV policy model, tier system, budget controls, security
+  design, data model: DESIGN.md. Run-it instructions, repo layout, operator
+  knobs: README.md. This runbook holds the sharp edges those two omit.
 - Process design, roles beyond dispatch mechanics: BUSINESS-PROCESSES.md.
 - Anything not yet exercised by the operator: endpoint behaviors beyond the
   surveyed set in section 2 were not read line-by-line; anchors let you.
@@ -256,3 +281,8 @@ Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
   disk_hygiene 06:10), .env/.env.template guard, world/grants.json
   switchboard + live grant endpoints, settings-table knobs, and the
   knowledge-source local-origin rule (repo root ungranted; ks-2 lesson).
+- 2026-12-15 (second audit, repo side): full CI guard inventory added to
+  section 6; serve_parts exec-order convention + route-ownership grep tip;
+  kill -USR1 stack-dump tooling; /login endpoint; cross-references to
+  README.md and DESIGN.md in coverage notes. Honest note: the first pass
+  surveyed the host thoroughly but the repo only partially.
