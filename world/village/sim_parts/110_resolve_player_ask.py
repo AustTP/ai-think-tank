@@ -239,7 +239,12 @@ def _mail_card_update(state, to_id, kind, key, title, team_name, extra=''):
         if kind == 'request_carded':
             text = (f'Your card {label}"{title_bit}" was groomed into the '
                     f'sprint by {team_name or "the team"} -- it is queued and '
-                    'starts when a worker picks it up.')
+                    'starts when a worker picks it up.'
+                    + (f' {extra}' if extra else ''))
+        elif kind == 'request_stale_accepted':
+            text = (f'Your card {label}"{title_bit}" was accepted by '
+                    f'{team_name or "the team"} but no task was minted from it'
+                    + (f': {extra}' if extra else '.'))
         elif kind == 'request_declined':
             text = (f'Your card {label}"{title_bit}" was groomed out during '
                     f'backlog refinement by {team_name or "the team"}'
@@ -267,7 +272,12 @@ def _mail_card_update(state, to_id, kind, key, title, team_name, extra=''):
     if kind == 'request_carded':
         text = (f'Your card {label}"{title_bit}" was groomed into the '
                 f'sprint by {team_name or "the team"} -- it is queued and '
-                'starts when a worker picks it up.')
+                'starts when a worker picks it up.'
+                + (f' {extra}' if extra else ''))
+    elif kind == 'request_stale_accepted':
+        text = (f'Your card {label}"{title_bit}" was accepted by '
+                f'{team_name or "the team"} but no task was minted from it'
+                + (f': {extra}' if extra else '.'))
     elif kind == 'request_declined':
         text = (f'Your card {label}"{title_bit}" was groomed out during '
                 f'backlog refinement by {team_name or "the team"}'

@@ -784,6 +784,11 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
         # requests keep the real judge: the operator directs those, the
         # same carve-out the triage cascade uses.
         resolved_issue_status = None
+        # DEV-259: False unless the judge (or the outage fallback) rejected a
+        # player-authored card and the operator override flipped it to accept.
+        # Lives ABOVE the guard branches so the carryaway details block can
+        # read it on every path.
+        judge_objected_to_player_card = False
         if req.get('issueKey') and filed_by != 'player':
             _linked_issue = (state.get('issues') or {}).get(req.get('issueKey'))
             if _linked_issue and _linked_issue.get('status') in ('done', 'closed'):
@@ -826,6 +831,21 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                 # delegatable-room gap (same determinism as the governance fallback --
                 # better to ship one well-scoped card than to silently drop a filed gap).
                 choice = 'accept' if req.get('room') in VALUED_QUEUE_ROOMS else 'reject'
+            # DEV-259 (operator, 2026-12-15): a reject on a player-authored
+            # (operator-directed) card is an objection to RECORD, never a
+            # decision to ENFORCE -- "the judge either accepts it or escalates
+            # to the player with a stated reason; never a bare reject". The
+            # operator's order ships: the choice flips to accept, and the
+            # objection rides the carded mail + the carryaway log so the
+            # player sees the stated objection and can kill the linked issue
+            # if they disagree. The deterministic guards above (pattern
+            # suppression / resolved issue) still win: those are budget and
+            # dedup protection, not judgment calls. An unavailable judge is
+            # equally not consent to drop an operator order.
+            if (player_authored and choice == 'reject'
+                    and not suppression and not resolved_issue_status):
+                choice = 'accept'
+                judge_objected_to_player_card = True
         # Item 4: the grooming choice also picks the spend band. 'accept_generous'
         # (a HIGH-VALUE story) doubles the type-default ceiling; 'accept' is the
         # standard band; the rejected branch never touches it. An explicit
@@ -847,6 +867,9 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
             _overrun_factor_for(state, req.get('room'), req))
         if choice in ('accept', 'accept_generous'):
             req['status'] = 'accepted'
+            # DEV-259 criterion 2: the accepted-at stamp starts the 30-minute
+            # stale-mint clock the sweep (`_stale_accepted_sweep`) reads.
+            req['acceptedAt'] = now_ms
             meeting_card = (req.get('issueType') or '').strip().lower() == 'meeting'
             if meeting_card:
                 # Meeting cards are scheduled directly (facilitator +
@@ -978,7 +1001,12 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                 _mail_card_update(
                     state, filed_by, 'request_carded', req.get('issueKey'),
                     req.get('title'),
-                    (_team_row(state, pending.get('teamId')) or {}).get('name'))
+                    (_team_row(state, pending.get('teamId')) or {}).get('name'),
+                    extra=('groom-judge objection: judged duplicate, trivial, '
+                           'out of scope, or already roadmap-covered. Your order '
+                           'was minted anyway (operator authority override) -- '
+                           'close the linked issue if you disagree.'
+                           if judge_objected_to_player_card else ''))
         else:
             req['status'] = 'rejected'
             # BP-62: the decline is also the response the requester asked for.
@@ -1007,6 +1035,11 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
             # a rising reject rate is the think tank's own early warning that its
             # proposals are trending trivial/ill-scoped.
             details['selfProposedRejected'] = True
+        if judge_objected_to_player_card:
+            # DEV-259: the judge wanted this operator card OUT; the mint carried
+            # anyway. Durable so the reject-bias stays measurable per the issue's
+            # acceptance criteria.
+            details['playerOverrideAccepted'] = True
         _log_governance(state, scrum_master_id, 'refinement_carryaway', details)
     # Sprint rollover re-plan: cards that rolled over from this team's closed
     # sprint are re-assigned to a fresh, least-loaded free member so the carried
@@ -1070,6 +1103,61 @@ def kick_refinement_now(state, team_id, now_ms=None):
     return True
 
 
+# DEV-259 criterion 2: an accepted work request whose card never minted.
+STALE_ACCEPTED_MS = 30 * 60 * 1000
+_STALE_SWEEP_CADENCE_MS = 5 * 60 * 1000
+
+
+def _stale_accepted_sweep(state, now_ms):
+    """DEV-259 (operator, 2026-12-15): an ACCEPTED work request that minted no
+    task within 30 minutes is flagged to its filer -- once, never nagging.
+    The live failure: iss-ELI-46 sat `accepted` for hours with no task minted
+    and nobody was told. Scope: issue-filed requests only -- an issueKey is
+    the falsifiable identity a mint can be checked against (task records
+    carry issueKey); an issue-less agent request cannot be checked without
+    risking a false flag. Flagging (not auto-reminting) is deliberate: the
+    mint path is the ceremony's own field assembly, and a blind re-queue
+    risks double-minting a card whose task record was merely pruned."""
+    last = state.get('lastStaleAcceptedSweepAt') or 0
+    if now_ms - last < _STALE_SWEEP_CADENCE_MS:
+        return
+    state['lastStaleAcceptedSweepAt'] = now_ms
+    minted_keys = set()
+    for task in (state.get('tasks') or {}).values():
+        if isinstance(task, dict) and task.get('issueKey'):
+            minted_keys.add(str(task['issueKey']))
+    for req in (state.get('backlogRequests') or []):
+        if req.get('status') != 'accepted' or req.get('staleFlaggedAt'):
+            continue
+        if not req.get('issueKey'):
+            continue
+        if str(req['issueKey']) in minted_keys:
+            continue
+        accepted_at = req.get('acceptedAt')
+        if accepted_at is None:
+            # Pre-stamp legacy accepted requests start their 30-minute grace
+            # period at first sight; they flag on a later pass if still
+            # unminted.
+            req['acceptedAt'] = now_ms
+            continue
+        if now_ms - accepted_at < STALE_ACCEPTED_MS:
+            continue
+        req['staleFlaggedAt'] = now_ms
+        filed_by = req.get('filedBy')
+        if filed_by:
+            _mail_card_update(
+                state, filed_by, 'request_stale_accepted', req.get('issueKey'),
+                req.get('title'),
+                (_team_row(state, req.get('teamId')) or {}).get('name'),
+                extra=('no task was minted from the accepted card within 30 '
+                       'minutes. Re-file the issue or ask the team to groom '
+                       'again to retry.'))
+        _log_governance(state, None, 'stale_accepted_flagged',
+                        {'request': req.get('id'),
+                         'issueKey': req.get('issueKey'),
+                         'title': (req.get('title') or '')[:120]})
+
+
 def _refinement_step(state, now, now_ms, decider=None, reader=None):
     """One backlog-refinement pass, called from _task_cycle ungated (each team's
     ceremony is the point even on a quiet think tank). EVENT-DRIVEN: there is no
@@ -1083,6 +1171,10 @@ def _refinement_step(state, now, now_ms, decider=None, reader=None):
     busy never blocks), and (b) convenes a new ceremony for every team with
     pending requests AND a free facilitator. Never convenes an empty meeting;
     defers a team in an active sprint (it refines at close)."""
+    # DEV-259 criterion 2 runs before the ceremony advance: an accepted
+    # request whose card never minted must not wait for the next weekly
+    # groom to be noticed.
+    _stale_accepted_sweep(state, now_ms)
     pending_map = state.setdefault('pendingRefinements', {})
     # (a) Advance every in-flight ceremony. Embark on one pass, then RELEASE on
     # the immediately-following pass -- the scrum master groomed everything
