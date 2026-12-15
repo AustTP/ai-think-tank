@@ -296,6 +296,18 @@ file's header documents its own rules. Grouped by behavior:
   external services for the generic api_call tool (base_url, credential
   source, allowed paths, spend rule); service_costs.json prices metered
   endpoints -- add a price BEFORE first call or nothing accrues.
+- OpenRouter spend floor (operator directive 2026-12-15): when the OpenRouter
+  balance is at/below the $5 pivot floor (OPENROUTER_PIVOT_FLOOR_USD,
+  world/server/serve_parts/130_run_browser_act_sync.py:818), ONLY the sublow
+  band and the JEV lane may accrue on the account. Enforced by shipped
+  machinery, no dialing needed: the 60s balance watch re-picks every other
+  band's tier onto a funded provider (tier_provider pin or registry order,
+  190_ingest_hf_open_llm_fallback.py:504-540), the call-time pivot redirects
+  any straggler paid OpenRouter dial to straitly (130:~1560), free routes
+  accrue $0 and stay, and JEV dials OpenRouter's decisions endpoint directly
+  with its own chain and lane cap (160_local_file_tool.py:739), never
+  pivoting. The 402 burst at a crossing is the migration moment (in-flight
+  picks), not a policy violation.
 - Boot-seeded registries (runtime edits live in the DB table, file is the
   seed): rss_feeds.json, ws_feeds.json, watchlist.json (research topics;
   agent-added topics are appended BACK into the file).
