@@ -28,8 +28,11 @@ surface. The certification element is the Last checked discipline above.
 - 4. Database cheat-sheet (tank-pg)
 - 5. Ingest layout (world/tools)
 - 6. CI gate semantics
-- 7. Coverage notes (what this runbook does not answer)
-- 8. Change log
+- 7. Runtime fleet (systemd + containers)
+- 8. Host crontab
+- 9. Env file, grants, live-state knobs
+- 10. Coverage notes (what this runbook does not answer)
+- 11. Change log
 
 ## 1. Identities and auth
 
@@ -165,7 +168,75 @@ Last checked: 2026-12-15.
   actual `FAILED` lines before chasing ghosts.
 - JS side is node world/tests/js_coverage.mjs, currently 98%.
 
-## 7. Coverage notes (what this runbook does not answer)
+## 7. Runtime fleet (systemd + containers)
+
+Last checked: 2026-12-15.
+
+Unit sources of truth: `library/projects/systemd/` (installed copies under
+/etc/systemd/system/).
+
+- `think-tank.service`: the tank itself -- container image
+  `ai-think-tank-server:latest` running `python3 serve.py 8936
+  --host=$TANK_HOST`; drop-in override sets `TimeoutStopSec=8min`
+  (a sim tick needs the grace). Operator restart:
+  `sudo systemctl restart think-tank.service`.
+- `think-tank-daily-restart.timer`: restarts the tank daily 09:15 UTC.
+- `think-tank-restart.timer`: weekly restart Sun 04:15 America/New_York.
+- `think-tank-db-backup.timer`: Sun 03:00 America/New_York,
+  `scripts/pg_backup_weekly.sh` -- pg_dump custom format into
+  `think-tank-db-backups/`; the VM runs pg_dump 18 via Docker
+  (`PG_DUMP_BIN="$HOME/bin/pg_dump18"`).
+- `think-tank-watchdog.timer` (2-minute cadence): 
+  `/usr/local/bin/think-tank-watchdog.sh` -- external HTTP probe of the tank
+  URL, restarts the service on wedge, escalates to Telegram (reads
+  TELEGRAM_* from the .env), crash-loop guard: after 3 restarts within an
+  hour it alerts instead of restarting.
+- `think-tank-sim-watchdog.timer`: `scripts/sim_liveness.py --restart` --
+  reads the atomic sim heartbeat written each tick phase and restarts from
+  OUTSIDE the process; the in-process watchdog cannot recycle a writer wedged
+  on the DB link.
+- Container fleet (docker ps): ai-think-tank-server, ai-think-tank-egress-proxy,
+  ai-think-tank-work-sandbox, tank-pg (postgres:18 on 127.0.0.1:5433),
+  tank-searxng (127.0.0.1:8888), bgutil-provider (yt-dlp POT provider,
+  127.0.0.1:4416), idea-auth.
+
+## 8. Host crontab
+
+Last checked: 2026-12-15.
+
+- `20 5,11,17,23 * * *`: /home/ubuntu/bin/oci_cost_monitor.py (venv
+  /home/ubuntu/.venvs/ocimon) -- OCI spend reads + rogue-instance sweep;
+  alerts to health_alerts + Telegram; state in
+  /home/ubuntu/.cache/oci_cost_monitor.json; prints "ok: ..." on quiet days.
+- `10 6 * * *`: /home/ubuntu/bin/disk_hygiene.sh.
+- `0 6 * * *` / `10 6 * * *`: the think-tank daily ingest crons (section 5).
+- Logs: operator-side files (oci_cost_monitor.log, disk_hygiene.log,
+  /tmp/opencode/*_daily.log); cron entries live only in `crontab -l`, not in
+  the repo.
+
+## 9. Env file, grants, live-state knobs
+
+Last checked: 2026-12-15.
+
+- `world/.env` (gitignored) is the runtime secret surface: TANK_HOST,
+  TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_CHAT_IDS (comma-separated numeric
+  allowlist), provider keys. `.env.template` is the checked-in shape and is
+  enforced by the CI "Environment template guard" step: new env vars must be
+  added to the template. A stale `.env.bak-pwrotate` exists operator-side.
+- `world/grants.json` is the operator-edited JSON switchboard for agent
+  access (file grants + app grants); edits apply WITHOUT a server restart.
+  The same grants can be changed live via player-only `POST /api/file-grants`
+  / app-grants endpoints (world/server/serve_parts/220_create_issue.py:369-...);
+  `GET /api/file-grants` lists the merged view. Knowledge sources of type
+  'local' must sit inside a granted folder (169_knowledge_sources.py:79-84);
+  the repo root is NOT granted, only paths like library/ -- use a github
+  origin for repo docs.
+- Live sim-state knobs live in the `settings` table (key/value): jev_model,
+  tier_provider, triage_cascade_enabled, credits_pause_state,
+  allowlist_grants, url_trust_cache, panel_review_policy, and friends. Read,
+  do not hand-edit; the sim owns writes.
+
+## 10. Coverage notes (what this runbook does not answer)
 
 Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
 
@@ -174,8 +245,14 @@ Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
 - Anything not yet exercised by the operator: endpoint behaviors beyond the
   surveyed set in section 2 were not read line-by-line; anchors let you.
 
-## 8. Change log
+## 11. Change log
 
 - 2026-12-15: created. Sections 1-7 checked against the code on this date.
   Source incidents: ELI-45 field-shape loss, 401 from wrong cookie name,
   60d73489 coverage-gate red, mc_agents.team_id empty, price_catalog miss.
+- 2026-12-15 (audit pass): added sections 7-9 after surveying the host --
+  systemd unit family (daily/weekly restarts, weekly pg_dump backup, two
+  watchdogs), container fleet, full crontab (oci monitor 4x daily,
+  disk_hygiene 06:10), .env/.env.template guard, world/grants.json
+  switchboard + live grant endpoints, settings-table knobs, and the
+  knowledge-source local-origin rule (repo root ungranted; ks-2 lesson).
