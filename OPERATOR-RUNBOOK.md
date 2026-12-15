@@ -308,6 +308,34 @@ file's header documents its own rules. Grouped by behavior:
   with its own chain and lane cap (160_local_file_tool.py:739), never
   pivoting. The 402 burst at a crossing is the migration moment (in-flight
   picks), not a policy violation.
+- Paper-vs-real budget rule (operator directive 2026-12-15, "I currently only
+  have funds in Straitly"): the ledger rollups are ESTIMATES
+  (tokens x catalog price_per_m); only Straitly and OpenRouter expose live
+  credit endpoints, every other dialing marketplace is fail-open with
+  estimate-only spend (_provider_balance_exhausted,
+  130_run_browser_act_sync.py:870-883). On 2026-12-15 the shared pool gate
+  tripped at $100.04 of paper December spend (martllm $43.79 + straitly
+  $38.57 + nous $16.74 + cheaperinference $0.50 + deeprelay $0.43) while
+  straitly's own API reported $0.00 used of $6.96 -- the paper ledger
+  blocked paid calls the real budget could afford. Fix shipped in .env:
+  MODEL_ROUTER_POOL_USD=0 (gate off; cap 0 = disabled,
+  world/integrations/bank_parts/00_header.py:755-761) and
+  SPEND_CAP_USD=0 (global paper cap off; it sat at $97.71/$100 and would
+  have re-created the outage within ~$2). The binding budget is now each
+  provider's LIVE prepaid balance, checked at dial time
+  (_straitly_has_budget, 130_run_browser_act_sync.py:886-892: stops when
+  straitly credits hit 0), plus per-provider disaster brakes. Funded set =
+  straitly only: NOUS/MARTLLM/DEEPRELAY/EXPLABS_SPEND_CAP_USD=0.01 (trips
+  instantly, tier picker skips), CHEAPERINFERENCE already tripped at
+  $0.50/$0.50, STRAITLY stays 100 as brake. Fairness across lanes is the
+  shipped machinery: groomer-stamped per-task budgetUsd
+  (world/integrations/bank_parts/00_header.py:381-392) + free-first pool.
+  Straitly quirks: /api/v1/credits AND /v1/chat/completions BOTH work
+  (verified 2026-12-15); the credits response's total_usage stays 0.00
+  forever -- watch total_credits DRAIN, not usage. Caps and the pool gate
+  are bound at import (100_teams_missing_scrum_master.py:419-451): .env
+  edits need a server restart; SPEND_CAP_USD alone is live-reloadable via
+  POST /api/env/reload (world/core/env_reload.py:36).
 - Boot-seeded registries (runtime edits live in the DB table, file is the
   seed): rss_feeds.json, ws_feeds.json, watchlist.json (research topics;
   agent-added topics are appended BACK into the file).
