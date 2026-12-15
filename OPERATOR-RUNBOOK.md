@@ -31,8 +31,9 @@ surface. The certification element is the Last checked discipline above.
 - 7. Runtime fleet (systemd + containers)
 - 8. Host crontab
 - 9. Env file, grants, live-state knobs
-- 10. Coverage notes (what this runbook does not answer)
-- 11. Change log
+- 10. The world/*.json config fleet (config-not-code)
+- 11. Coverage notes (what this runbook does not answer)
+- 12. Change log
 
 ## 1. Identities and auth
 
@@ -178,6 +179,16 @@ gate (:319).
 - The script shards pytest per test directory because a single-process
   coverage run collides on sqlite write contention (script header, three
   incidents). Keep that structure when adding test dirs.
+- Guard internals: growth guard = line budgets for the two monolith files in
+  scripts/file_budgets.json; raising a budget is a same-commit edit with the
+  reason in the commit message. Module boundaries = a RATCHET on the
+  package-import graph (core/server/village/agents/integrations/tools): the
+  exact legacy cross-package edges are allowlisted in the script; a new
+  cross-package internal import fails CI. Model configuration check =
+  validates world/model_bands.json against the tiers actually selected in
+  think_tank.db. Business process map = every BP section needs a
+  `**Last checked:**` date and Appendix C code paths must resolve in the
+  repo.
 - Test failures inside the gate's shards can masquerade: pytest failure lists
   in the log may be warnings-summary attributions, not failures. Check for
   actual `FAILED` lines before chasing ghosts.
@@ -258,21 +269,57 @@ Last checked: 2026-12-15.
   allowlist_grants, url_trust_cache, panel_review_policy, and friends. Read,
   do not hand-edit; the sim owns writes.
 
-## 10. Coverage notes (what this runbook does not answer)
+## 10. The world/*.json config fleet (config-not-code)
+
+Last checked: 2026-12-15. This is the operator's main tuning surface; each
+file's header documents its own rules. Grouped by behavior:
+
+- Live gates (edit + `POST /api/policy/reload` or save; no restart):
+  tool_descriptions.json (overrides tool DESCRIPTIONS only; schemas/handlers
+  stay in code), escalation_kinds.json (per-kind auto-resolve trust floors;
+  a corrupt edit falls back to shipped defaults, never weaker), 
+  browse_policy.json (always-block categories + standing read-only hosts),
+  redaction.json (regex shapes scrubbed from logs/wiki/reports -- a MISSING
+  shape means a leaked key lands verbatim, so add shapes before new key
+  formats), plain_writing.json (banned phrases injected into every prose
+  call), actions.json (action-name taxonomies; an action in code but not
+  here is silently dropped from accounting; the passport hash-chain list
+  deliberately stays in serve.py).
+- Model routing: model_providers.json (per-band endpoint overrides,
+  base_url/model/api_key_env/price_per_m, free_pool layering, pool_key rate
+  pools, gemini "auto" model rotation) and model_bands.json (price bands,
+  benchmark fallback chains, quality floors). api_services.json registers
+  external services for the generic api_call tool (base_url, credential
+  source, allowed paths, spend rule); service_costs.json prices metered
+  endpoints -- add a price BEFORE first call or nothing accrues.
+- Boot-seeded registries (runtime edits live in the DB table, file is the
+  seed): rss_feeds.json, ws_feeds.json, watchlist.json (research topics;
+  agent-added topics are appended BACK into the file).
+- Village geometry/maps: collision_grid*.json, door_triggers*.json,
+  scenes.json; meeting_presets.json.
+- Structure/policy: grants.json (section 9), agent_rules.json, 
+  credential_access.json (need-based short-lived credential handles,
+  readOnlyHosts browser policy), endpoint_policy.json (endpoints silent
+  while dormant, ADDED to the kernel safe set), operator_policy.json (team
+  size/agent-count caps), doctrine_templates.json (standing-work templates a
+  team adopts then owns), rooms.json + seed_profiles.json (overrides merged
+  over kernel definitions), deployment.json, local_models.json,
+  research_desk.json (multi-pass search structure), runbooks.json,
+  webhook_channels.json (inbound channel -> ask mapping).
+
+## 11. Coverage notes (what this runbook does not answer)
 
 Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
 
 - Runtime addresses/hosts, session ids, keys: operator-local notes only.
-- Sandbox egress is config-driven too: world/sandbox_egress_grants.json
-  (checked 2026-12-15, not read line-by-line -- anchored for the next pass).
+- Process design, roles beyond dispatch mechanics: BUSINESS-PROCESSES.md.
 - Architecture, JEV policy model, tier system, budget controls, security
   design, data model: DESIGN.md. Run-it instructions, repo layout, operator
   knobs: README.md. This runbook holds the sharp edges those two omit.
-- Process design, roles beyond dispatch mechanics: BUSINESS-PROCESSES.md.
 - Anything not yet exercised by the operator: endpoint behaviors beyond the
   surveyed set in section 2 were not read line-by-line; anchors let you.
 
-## 11. Change log
+## 12. Change log
 
 - 2026-12-15: created. Sections 1-7 checked against the code on this date.
   Source incidents: ELI-45 field-shape loss, 401 from wrong cookie name,
@@ -288,3 +335,11 @@ Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
   kill -USR1 stack-dump tooling; /login endpoint; cross-references to
   README.md and DESIGN.md in coverage notes. Honest note: the first pass
   surveyed the host thoroughly but the repo only partially.
+- 2026-12-15 (full-file pass, player granted the whole repo): guard-script
+  internals verified and written into section 6 (growth budgets in
+  scripts/file_budgets.json, module-boundary ratchet, model_bands-vs-db
+  check, BP date/path check); new section 10 indexes the entire world/*.json
+  config fleet from each file's own header (live gates + reload path,
+  model routing, boot-seeded registries, geometry, structure/policy);
+  sandbox_egress_grants.json verified empty; idea-auth container identified
+  as a spare work-sandbox (sleep infinity), name is a leftover label.
