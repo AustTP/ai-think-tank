@@ -1237,6 +1237,15 @@ def _completion_has_evidence(state, task):
             # write did not land", live 2026-12-12 task-39972). A failed run
             # must ride the repair path, not close done on its own probe file.
             return False
+        if deliverable == 'report' and task.get('_lastRunOk') is False:
+            # Same poisoned-evidence rule, report branch (live 2026-12-15
+            # ELI-53/ELI-54): the spike closer's contract gate refused the run
+            # ("the named deliverable file does not exist yet") and recorded
+            # _lastRunOk=False, but this branch closed the card done on the
+            # auto-linked archive note alone -- an honest "incomplete"
+            # handoff note is not a deliverable. A failed run rides the
+            # repair path; the next run continues the sweep.
+            return False
         if deliverable == 'report' and _research_provenance_gap(task):
             return False
         grade = task.get('grade')

@@ -113,6 +113,26 @@ class CompletionEvidence(unittest.TestCase):
             task['_lastRunOk'] = True
             self.assertTrue(sim._completion_has_evidence({}, task))
 
+    def test_recorded_failed_run_refuses_a_report_close(self):
+        # Live 2026-12-15 ELI-53/ELI-54: the spike closer's contract gate
+        # refused the run ("the named deliverable file does not exist yet")
+        # and recorded _lastRunOk=False, but the report branch closed the
+        # card done on the auto-linked archive note alone -- an honest
+        # "incomplete" handoff note is not a deliverable. A failed run rides
+        # the repair path; a fresh successful run completes.
+        task = {'taskType': 'task', 'room': 'pressoffice',
+                'deliverable': 'report',
+                'reportPath': 'archive/1797370541923-spike-task-40587.md',
+                'note': ('refused: the contract names deliverable '
+                         'library/findings/arxiv-title-triage-2026-09.md, '
+                         'which does not exist in the library yet'),
+                '_lastRunOk': False}
+        self.assertFalse(sim._completion_has_evidence({}, task))
+        task['_lastRunOk'] = True
+        with mock.patch.object(sim, '_research_provenance_gap',
+                               return_value=None):
+            self.assertTrue(sim._completion_has_evidence({}, task))
+
     def test_bug_card_with_report_deliverable_accepts_a_saved_report(self):
         # A bug whose remedy is a report is minted with deliverable='report';
         # the gate follows the explicit contract, not the type or title.
