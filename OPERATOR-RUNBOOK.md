@@ -20,6 +20,10 @@ where does it come from (lineage), should I trust it (certification). This
 runbook is the hand-authored version of that layer for the tank's operational
 surface. The certification element is the Last checked discipline above.
 
+Usage contract: read the relevant section BEFORE acting inside the tank,
+verify any claim whose Last checked predates the current commit, and append
+what you learn the hard way in the same session you learned it.
+
 ## Contents
 
 - 1. Identities and auth
