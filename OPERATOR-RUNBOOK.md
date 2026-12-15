@@ -263,6 +263,8 @@ Last checked: 2026-12-15.
 Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
 
 - Runtime addresses/hosts, session ids, keys: operator-local notes only.
+- Sandbox egress is config-driven too: world/sandbox_egress_grants.json
+  (checked 2026-12-15, not read line-by-line -- anchored for the next pass).
 - Architecture, JEV policy model, tier system, budget controls, security
   design, data model: DESIGN.md. Run-it instructions, repo layout, operator
   knobs: README.md. This runbook holds the sharp edges those two omit.
