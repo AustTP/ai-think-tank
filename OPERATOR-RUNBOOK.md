@@ -107,6 +107,21 @@ Last checked: 2026-12-15.
   (world/village/sim_parts/100__pending_work_requests.py,
   040_queue_sprint.py). Model-call budget gates actual execution: cards can
   sit in backlog while the provider balance is critical.
+- Operator-cancel outcomes mint "[OPERATOR OUTCOME] ... -- write the rule"
+  cards (world/village/sim_parts/160__stale_work_step.py:406-510): same
+  title-root family cancelled 2+ times in 7 days -> ONE card for the owning
+  team; its done-note (<=400 chars) harvests into `teamLessons[(team,
+  taskType)]` at the 30-min sweep and rides future same-family instructions
+  (_team_lesson_note_for, 140__supervisor_brief.py:1729); 3-day family
+  cooldown arms at mint. LESSON: write these cards' rules as TESTABLE
+  behavior with the evidence attached (commit, test file, mechanism, author
+  field, disposition of the cited cards) -- reviewers correctly rejected 8
+  prose-only drafts of the DEV-259 rule because the mechanism evidence
+  (commit 55f7ff8c, tests/world/tests/village/test_dev259_operator_orders.py,
+  the `filedBy=='player'` field minted server-side in _resolve_refinement)
+  was not reachable from the sandbox; the auto-close guard then fired
+  correctly. When the fix is code, the rule's "location" is the code path +
+  its tests -- say so in the done-note.
 
 ## 4. Database cheat-sheet (tank-pg)
 
