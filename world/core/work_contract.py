@@ -17,6 +17,11 @@ from __future__ import annotations
 
 _WORK_CARD_FIELDS = (
     'title', 'room', 'instructions', 'userStory', 'acceptanceCriteria', 'never',
+    # The reissue handoff note (multi-run continuation, DEV-259 family,
+    # 2026-12-15): a re-issued card carries the previous run's note (the
+    # next unread offset, the tally so far) so the next claimant continues
+    # the sweep instead of restarting it.
+    'note',
     'pair', 'notBefore', 'priority', 'sizeEstimate', 'goal', 'projectLabel',
     'research', 'taskType', 'villageId', 'ownerTeamId', 'ownerProductId',
     'deliverable', 'resourceClass', 'wordLimit', 'approvedTools', 'skillReview',

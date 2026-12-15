@@ -631,6 +631,12 @@ def queue_work(state, items):
             # of gap as 'userStory'/'distill': a whitelist that silently drops
             # a field its consumer needs).
             'never': item.get('never') or None,
+            # The reissue handoff note (multi-run continuation, DEV-259
+            # family, 2026-12-15): a re-issued card carries the previous
+            # run's note (the next unread offset, the tally so far) so the
+            # next claimant continues the sweep instead of restarting it.
+            # Same whitelist-gap class as 'userStory'/'never' above.
+            'note': item.get('note') or None,
             'pair': bool(item.get('pair')),
             'notBefore': item.get('notBefore') or None,
             'priority': normalize_priority(item.get('priority')),

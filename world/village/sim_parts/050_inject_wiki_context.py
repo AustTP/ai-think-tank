@@ -475,6 +475,11 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         'userStory': (extra or {}).get('userStory'),
         'acceptanceCriteria': (extra or {}).get('acceptanceCriteria'),
         'never': (extra or {}).get('never') or None,
+        # The reissue handoff note (multi-run continuation, DEV-259 family,
+        # 2026-12-15): the previous run's note (next unread offset, tally so
+        # far) lands on the task so the next claimant continues the sweep.
+        # Same whitelist-gap class as 'userStory'/'never' right above.
+        'note': (extra or {}).get('note') or None,
         'pipelineStep': (extra or {}).get('pipelineStep'),
         # DEV-109 continuity: the walk-failure list accumulated by the
         # reissue chain (queue_work whitelists it onto the item) MUST ride

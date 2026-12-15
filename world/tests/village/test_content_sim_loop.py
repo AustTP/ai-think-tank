@@ -323,6 +323,67 @@ class TaskCycleTest(_Base):
         self.assertEqual(state['tasks']['t1']['status'], 'failed')
         self.assertFalse(state['agents']['cora']['busy'])
 
+    def test_task_cycle_continuation_requeues_without_failure(self):
+        # DEV-259 family (2026-12-15, live ELI-57/ELI-58): a contract-gate
+        # refusal on a multi-run sweep card is a handoff, not a failure --
+        # the card is requeued for another slice (reissueOf) with the
+        # handoff note and WITHOUT a repair-failure record; the 3-strike
+        # pattern guard must never see it. The stale reportPath is cleared
+        # so a dead run on the reissued card cannot satisfy the completion
+        # gate on the previous run's artifacts.
+        now = 1_700_000_000.0
+        task = {'id': 't1', 'title': 'Sweep', 'status': 'working',
+                'workUntil': now + 100, 'assignedTo': 'cora',
+                '_contentInFlight': True,
+                'reportPath': 'archive/1-spike-t1.md'}
+        state = self._state(task)
+        sim._store_content_result('t1', {
+            'ok': False, 'continueWorking': True,
+            'note': 'refused: handoff at archive/1-spike-t1.md',
+            'feedback': 'keep working across runs'})
+        self._cycle_patches()
+        with unittest.mock.patch.object(sim, 'send_agent_off_duty'), \
+             unittest.mock.patch.object(sim, '_log_governance'), \
+             unittest.mock.patch('serve.tier_value_ratios',
+                                 side_effect=RuntimeError('boom')):
+            sim._task_cycle(state, now=now, grid={}, doors={})
+        reissued = state['workQueue'][0]
+        self.assertEqual(reissued.get('reissueOf'), 't1')
+        self.assertIn('handoff at archive/1-spike-t1.md',
+                      reissued.get('note') or '')
+        self.assertIsNone(reissued.get('reportPath'))
+        self.assertNotIn('t1', state['tasks'])
+        self.assertFalse(state['agents']['cora']['busy'])
+        self.assertEqual(state.get('_repairFailureLog') or [], [])
+
+    def test_task_cycle_continuation_parks_fail_closed(self):
+        # The safety valve: after 12 parks the card stops requeueing and
+        # rides the normal failure path (manual attention with the tally
+        # so far), so a sweep that cannot converge cannot park forever.
+        now = 1_700_000_000.0
+        task = {'id': 't1', 'title': 'Sweep', 'status': 'working',
+                'workUntil': now + 100, 'assignedTo': 'cora',
+                '_contentInFlight': True, '_pauseParks': 12,
+                'taskType': 'spike', 'deliverable': 'report'}
+        state = self._state(task)
+        sim._store_content_result('t1', {
+            'ok': False, 'continueWorking': True, 'note': 'refused: handoff'})
+        self._cycle_patches()
+        with unittest.mock.patch.object(sim, 'send_agent_off_duty'), \
+             unittest.mock.patch.object(sim, '_log_governance'), \
+             unittest.mock.patch.object(sim, '_release_agent_after_failure'), \
+             unittest.mock.patch.object(sim, '_send_back_after_failure'), \
+             unittest.mock.patch.object(sim, 'pick_free_spot',
+                                        return_value={'x': 1.0, 'y': 1.0}), \
+             unittest.mock.patch('serve.tier_value_ratios',
+                                 side_effect=RuntimeError('boom')):
+            sim._task_cycle(state, now=now, grid={}, doors={})
+        # No continuation reissue: the only queued card is the normal repair
+        # child ('Fix: ...'), and the task itself rides the failure path.
+        self.assertTrue(all(
+            not item.get('reissueOf') for item in state['workQueue']))
+        self.assertEqual(state['tasks']['t1']['status'], 'failed')
+
     def test_task_cycle_grace_log_except(self):
         now = 1_700_000_000.0
         task = {'id': 't1', 'title': 'T', 'status': 'working',

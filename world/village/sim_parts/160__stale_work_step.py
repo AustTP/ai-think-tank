@@ -868,12 +868,16 @@ def _requeue_failed_work(state, task):
     }])
 
 
-def _requeue_paused_work(state, task, now_ms):
+def _requeue_paused_work(state, task, now_ms, backoff_ms=None):
     """Put a credit-paused card back on the queue unchanged.
 
     The work never ran, so it must not be graded, counted, or reworded as a
     failure. Preserve the original scheduling fields and pin the same agent
-    where the card was already pinned.
+    where the card was already pinned. `backoff_ms` overrides the escalating
+    park backoff with a fixed delay -- the multi-run continuation path
+    (continueWorking results) uses it: its parks are scheduled work slices,
+    not quota-refill waits, so a 2..15-minute escalator would crawl an
+    8-chunk sweep.
     """
     room = task.get('room') or _resolve_assignment_room(task)
     # Escalating backoff (2026-11-05): an immediately-due parked card spins
@@ -884,7 +888,9 @@ def _requeue_paused_work(state, task, now_ms):
     # attempts instead of under the spin.
     parks = int(task.get('_pauseParks') or 0) + 1
     task['_pauseParks'] = parks
-    not_before = now_ms + min(2 * 60_000 * parks, 15 * 60_000)
+    not_before = (int(backoff_ms) if backoff_ms
+                  else min(2 * 60_000 * parks, 15 * 60_000))
+    not_before += now_ms
     queue_work(state, [{
         'title': task.get('title'),
         # reissueOf marks this as the SAME work continuing, not a new card:
@@ -893,6 +899,10 @@ def _requeue_paused_work(state, task, now_ms):
         'room': room,
         'instructions': task.get('instructions'),
         'goal': task.get('goal'),
+        # The run's note rides the reissue: for the multi-run continuation
+        # path it IS the handoff (the next unread offset, the tally so far),
+        # and a stale note on a credit-paused card is harmless.
+        'note': task.get('note'),
         'taskType': task.get('taskType') or 'code',
         'projectLabel': task.get('projectLabel'),
         'priority': task.get('priority'),
@@ -1744,6 +1754,51 @@ def _task_cycle(state, now=None, grid=None, doors=None, task_id_holder=None):
                         analysis=analysis, completed=completed)
                     send_agent_off_duty(state, aid, doors, grid)
                     continue
+                # Multi-run sweep continuation (DEV-259 family, 2026-12-15;
+                # live ELI-57/ELI-58): the spike closer's contract gate
+                # refused a premature close on a card whose contract names a
+                # deliverable file. A mid-progress close attempt is a
+                # HANDOFF, not a contract defect: apply the run's note +
+                # feedback, then put the card back on the queue for another
+                # slice with its progress intact (the accumulated findings
+                # file lives in the library; the next-offset handoff rides
+                # the card's note). Recording this as a repair failure made
+                # the 3-strike pattern guard suppress the whole issue family
+                # before the first chunk was done.
+                if result.get('continueWorking'):
+                    _apply_content_result(state, task, result, now_ms)
+                    task['_contentInFlight'] = False
+                    parks = int(task.get('_pauseParks') or 0)
+                    if parks >= 12:
+                        # Safety valve: a card parked this many times has
+                        # failed to converge -- stop requeueing and let the
+                        # normal failure path surface it with the tally so
+                        # far for manual attention.
+                        pass
+                    else:
+                        # Clear the previous run's auto-linked report pointer
+                        # before requeueing: a stale reportPath + handoff note
+                        # would let a DEAD run on the reissued card satisfy
+                        # the completion gate on the previous run's artifacts.
+                        # The final close regenerates the pointer when the
+                        # spike note lands (_link_library_write_to_task).
+                        task['reportPath'] = None
+                        task['libraryPath'] = None
+                        _requeue_paused_work(state, task, now_ms,
+                                             backoff_ms=90_000)
+                        tid = task.get('id')
+                        if tid in (state.get('tasks') or {}):
+                            del state['tasks'][tid]
+                        a['task'] = None
+                        a['busy'] = False
+                        a['inRoom'] = None
+                        a['visible'] = True
+                        _log_governance(state, 'admin', 'continuation_requeue',
+                                        {'task': tid,
+                                         'title': (task.get('title') or '')[:120],
+                                         'parks': parks})
+                        send_agent_off_duty(state, aid, doors, grid)
+                        continue
                 # Fail-closed quality gate: a content result that FAILED the
                 # quality pipeline (the coding executor stores ok=False on a red
                 # flake8/mypy/bandit/pytest-cov run) must NEVER advance to peer

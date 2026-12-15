@@ -828,8 +828,17 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
             'note': ('refused: the contract names deliverable '
                      f'{_named_deliverable}, which does not exist in the '
                      'library yet -- this run\'s archive note is a handoff, '
-                     'not the deliverable.'),
+                     f'not the deliverable (read it at {report_path} for the '
+                     'next unread offset).'),
             'ok': False,
+            # Multi-run continuation marker (DEV-259 family, 2026-12-15): a
+            # mid-sweep close attempt is a HANDOFF, not a contract defect.
+            # The sim requeues the card for another slice instead of
+            # recording a repair failure -- a counted failure here made the
+            # 3-strike pattern guard suppress the whole issue family
+            # mid-sweep (live ELI-57/ELI-58: failures hit 5 before the first
+            # chunk was even done).
+            'continueWorking': True,
             'feedback': (
                 f'The deliverable file {_named_deliverable} does not exist in '
                 'the library yet, so this run cannot close. Keep working '

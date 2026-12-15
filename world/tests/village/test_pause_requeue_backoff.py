@@ -37,3 +37,30 @@ def test_unreachable_requeue_keeps_immediate_due():
     # the whitelist copies a zeroed counter; the unreachable path must not
     # carry a park count (it parks after 3 walkers, not by backoff)
     assert not st['workQueue'][0].get('_pauseParks')
+
+
+def test_continuation_requeue_uses_fixed_backoff():
+    """The multi-run continuation path (DEV-259 family, 2026-12-15) parks for
+    a fixed short delay, not the quota-refill escalator: its parks are
+    scheduled work slices, and a 2..15-minute escalator would crawl an
+    8-chunk sweep."""
+    st = {'agents': {'ada': {'id': 'ada'}}, 'workQueue': [], 'tasks': {}}
+    task = {'id': 'task-1', 'title': 'Sweep', 'room': 'pressoffice',
+            'assignedTo': 'ada', '_pauseParks': 6}
+    sim._requeue_paused_work(st, task, now_ms=3_000_000, backoff_ms=90_000)
+    item = st['workQueue'][0]
+    assert item['notBefore'] == 3_000_000 + 90_000, item['notBefore']
+    assert item['_pauseParks'] == 7
+
+
+def test_continuation_requeue_carries_the_handoff_note():
+    """The reissued card must carry the previous run's note -- it IS the
+    handoff (next unread offset, tally so far). A whitelist that silently
+    dropped it would restart the sweep from line zero every park."""
+    st = {'agents': {'ada': {'id': 'ada'}}, 'workQueue': [], 'tasks': {}}
+    task = {'id': 'task-1', 'title': 'Sweep', 'room': 'pressoffice',
+            'assignedTo': 'ada',
+            'note': 'refused: ... handoff note at archive/x.md for the next '
+                    'unread offset 12000'}
+    sim._requeue_paused_work(st, task, now_ms=4_000_000, backoff_ms=90_000)
+    assert 'unread offset 12000' in (st['workQueue'][0].get('note') or '')
