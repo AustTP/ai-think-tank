@@ -1,5 +1,36 @@
 
 
+_CONTRACT_DELIVERABLE_RE = re.compile(
+    r'library/(?:findings|analysis)/[A-Za-z0-9_./\-]+\.(?:md|csv|json)')
+
+
+def _named_contract_deliverable(instructions):
+    """The first deliverable file path a report/spike card's contract names
+    under the library's findings/ or analysis/ trees (DEV-259 family,
+    operator 2026-12-15). Returns the full 'library/...' path, or None when
+    the contract names no file -- most spikes are informational and have no
+    contract file, so the None case must stay the cheap default."""
+    match = _CONTRACT_DELIVERABLE_RE.search(str(instructions or ''))
+    return match.group(0) if match else None
+
+
+def _contract_deliverable_exists(library_tool, named):
+    """Does the contract's named deliverable file exist in the library?
+    library paths are relative to library/, so 'library/findings/x.md' reads
+    as 'findings/x.md'. An unreadable tool is treated as missing (fail
+    closed): refusing an honest close re-cards the run, while accepting an
+    unverified one silently ships an empty deliverable."""
+    if not named:
+        return True
+    try:
+        rel_path = named[len('library/'):]
+        probe = library_tool('read_library_file', {'path': rel_path})
+        return (isinstance(probe, str)
+                and not probe.startswith('Not found:'))
+    except Exception:
+        return False
+
+
 def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     """Phase E2b: a SPIKE is a time-boxed investigation with no committed
     deliverable. Writes a concise findings artifact to the Library and stores
@@ -779,6 +810,39 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     # THIRD, deliberate exception to that same rule -- the player asking to
     # be told what was found is a genuinely different need than the durable
     # task record staying lean, not a regression of the same bug.
+    # DEV-259 family gate (operator, 2026-12-15; live failures ELI-53/ELI-54):
+    # a report card whose contract names a deliverable file closed as done on
+    # the auto-linked ARCHIVE spike note alone -- maya triaged zero of ~8,000
+    # titles in 86s and cairo reviewed 41 of ~3,600 posts in 261s, both
+    # honestly writing "incomplete" into notes the gate accepted as the
+    # deliverable. When the contract names a findings/analysis file, refuse
+    # the close until that file exists: the repair loop re-cards the run and
+    # the next run continues the sweep (multi-run by construction). The spike
+    # note above stays the run's handoff document; the contract file is the
+    # deliverable.
+    _named_deliverable = (_named_contract_deliverable(instructions)
+                          or _named_contract_deliverable(backlog))
+    if _named_deliverable and not _contract_deliverable_exists(
+            library_tool, _named_deliverable):
+        _sim_module._store_content_result(task.get('id'), {
+            'note': ('refused: the contract names deliverable '
+                     f'{_named_deliverable}, which does not exist in the '
+                     'library yet -- this run\'s archive note is a handoff, '
+                     'not the deliverable.'),
+            'ok': False,
+            'feedback': (
+                f'The deliverable file {_named_deliverable} does not exist in '
+                'the library yet, so this run cannot close. Keep working '
+                'across runs: (1) read the corpus ONLY with read_library_file '
+                '-- the spike sandbox has no corpus mount; page with offset in '
+                '~1,000-line batches; (2) each run, read the findings file if '
+                "it exists, extend it with this run's survivors, and write it "
+                'back with library_write (overwrite is fine -- always write '
+                'the FULL accumulated document, never a delta); (3) record the '
+                'next unread offset in the spike note so the next run '
+                'continues; (4) complete only when the final tally line is in '
+                'the findings file.')})
+        return False
     discovered_urls = sorted(getattr(getattr(web_tool, 'discovered', None), 'urls', set()) or set())
     _serve.clear_task_checkpoint(task.get('id'))
     _sim_module._store_content_result(task.get('id'), {
