@@ -1,0 +1,7 @@
+{
+  "categories": ["cs.AI", "cs.MA", "cs.CL"],
+  "mode": "backfill",
+  "start": "2026-09-01",
+  "end": "2026-12-15",
+  "_comment": "AI agents + LLM systems scope, chosen 2026-12-15. Daily ingest runs use mode=daily with the same categories (papers submitted the previous UTC day)."
+}
