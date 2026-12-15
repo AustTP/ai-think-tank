@@ -122,11 +122,12 @@ def _agent_env(state=None, requester="agent-1", key_ok=True):
     )
 
 
-def _post(client, path, payload=None, session=True, content=None):
+def _post(client, path, payload=None, session=True, content=None, headers=None):
+    h = {"Content-Type": "application/json"}
+    h.update(headers or {})
     if content is not None:
-        return client.post(path, content=content,
-                           headers={"Content-Type": "application/json"})
-    return client.post(path, json=payload or {})
+        return client.post(path, content=content, headers=h)
+    return client.post(path, json=payload or {}, headers=h)
 
 
 def _queue_work_append(state, items):
@@ -990,3 +991,87 @@ class CreateIssue(unittest.TestCase):
                       self._issue_body(description={"userStory": "As a user..."}))
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.json()["ok"])
+
+
+class CreateIssueAgentTier(unittest.TestCase):
+    """ELI-40: without a player session, a valid agent key files the issue AS
+    its owner -- reporterId forced to the agent, team restricted to the
+    agent's own team, audit under the agent's id. Player surface unchanged."""
+
+    def _issue_body(self, **over):
+        body = {"teamId": "team-1", "type": "story", "summary": "Agent follow-up",
+                "feature": "Feature A", "reporterId": "player"}
+        body.update(over)
+        return body
+
+    def _key_env(self, state):
+        return unittest.mock.patch.multiple(
+            serve,
+            get_state_from_db=lambda *a, **k: state,
+            verify_session=lambda cookie: False,
+        )
+
+    def _headers(self):
+        return {'X-Agent-Key': 'key-agent-3'}
+
+    def _seed_key(self):
+        with serve._db() as conn:
+            conn.execute('INSERT OR REPLACE INTO agent_keys '
+                         '(agent_id, secret_key, created_at) VALUES (?, ?, ?)',
+                         ('agent-3', 'key-agent-3', 0.0))
+
+    def test_files_as_itself_into_own_team(self):
+        # agent-3 is team-1's scrum master, so team-1 is its own team; a
+        # claimed 'player' reporterId is forced back to the agent.
+        self._seed_key()
+        state = _roster_state()
+        with self._key_env(state):
+            r = _post(_client(), "/api/intent/issues", self._issue_body(),
+                      headers=self._headers())
+        self.assertEqual(r.status_code, 200)
+        issue = r.json()["issue"]
+        self.assertEqual(issue["reporterId"], "agent-3")
+        self.assertEqual(issue["teamId"], "team-1")
+
+    def test_non_member_team_is_refused(self):
+        self._seed_key()
+        state = _roster_state()
+        state["teams"] = state["teams"] + [
+            {"id": "team-9", "name": "Other", "directorId": "agent-2"}]
+        with self._key_env(state):
+            r = _post(_client(), "/api/intent/issues",
+                      self._issue_body(teamId="team-9"), headers=self._headers())
+        self.assertEqual(r.status_code, 403)
+
+    def test_audit_names_the_agent(self):
+        self._seed_key()
+        state = _roster_state()
+        with self._key_env(state), \
+             unittest.mock.patch.object(serve, "log_action") as la, \
+             unittest.mock.patch.object(serve, "_append_passport_decision") as pp:
+            r = _post(_client(), "/api/intent/issues", self._issue_body(),
+                      headers=self._headers())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(la.call_args[0][0], "agent-3")
+        self.assertEqual(pp.call_args[0][1], "agent-3")
+
+    def test_unauthenticated_caller_is_refused(self):
+        # no session and no key (the resolver returns None): fail closed,
+        # never file as the player.
+        state = _roster_state()
+        with unittest.mock.patch.multiple(
+                serve,
+                get_state_from_db=lambda *a, **k: state,
+                verify_session=lambda cookie: False,
+                _resolve_requester=lambda request: None,
+                _valid_agent_key_presented=lambda key: False):
+            r = _post(_client(), "/api/intent/issues", self._issue_body())
+        self.assertEqual(r.status_code, 401)
+
+    def test_player_surface_unchanged(self):
+        # a player session filing without reporterId still lands as 'player'.
+        state = _roster_state()
+        with _player_env(state):
+            r = _post(_client(), "/api/intent/issues", self._issue_body())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["issue"]["reporterId"], "player")

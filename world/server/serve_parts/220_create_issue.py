@@ -4,8 +4,12 @@
 @_state_writer
 async def create_issue(request: Request):
     """File a JIRA-style issue for a team. Required: teamId, type, summary,
-    feature. reporterId is OPTIONAL (this endpoint is player-only, so it
-    defaults to 'player' -- an agent never files issues as itself here).
+    feature. reporterId is OPTIONAL (player surface: defaults to 'player').
+    ELI-40 agent tier: without a player session, a valid agent key files the
+    issue AS its owner -- reporterId is forced to the agent (an agent never
+    files as the player) and teamId is restricted to a team the agent
+    belongs to; the write is audited under the agent's id like other agent
+    actions.
     Returns the issue record (key TEAM-0128) + the linked
     backlog-request id. Issue type/storyPoints pass through; `description` is
     optional but structured when present -- pass
@@ -19,12 +23,24 @@ async def create_issue(request: Request):
     the team's scrum master). Both survive refinement -> queue -> task so the
     meeting executor can name the participants."""
     authed, actor = _operator_gate(request)
-    if not authed:
-        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
     try:
         body = await request.json()
     except Exception:
         return JSONResponse({'error': 'malformed body'}, status_code=400)
+    # ELI-40 agent-tier filing: when the operator gate fails, a caller
+    # presenting a valid agent key may file as ITSELF (ELI-40, 2026-12-14:
+    # town-hall action items name agent owners, but this endpoint was
+    # player-only, so the follow-ups were unexecutable). The key's OWNER is
+    # the principal -- the body reporterId is overwritten below, an agent
+    # never files as the player, and the team is restricted to the agent's
+    # own membership. The player surface (operator gate) is unchanged.
+    agent_filed = False
+    if not authed:
+        requester = _resolve_requester(request)
+        if requester and requester != 'player':
+            authed, actor, agent_filed = True, requester, True
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
     missing = [f for f in _ISSUE_REQUIRED if not (body.get(f) or '').strip()]
     if missing:
         return JSONResponse({'error': f"missing required field(s): {', '.join(missing)}"}, status_code=400)
@@ -35,6 +51,14 @@ async def create_issue(request: Request):
     team_id = (body.get('teamId') or '').strip()
     if not _sim._team_row(state, team_id):
         return JSONResponse({'error': f'unknown team: {team_id}'}, status_code=404)
+    if agent_filed:
+        # An agent files only into a team it belongs to (named member,
+        # director, or scrum master -- _agent_team_ids), and only as itself.
+        if team_id not in _agent_team_ids(actor, state):
+            return JSONResponse(
+                {'error': 'an agent files only into a team it belongs to'},
+                status_code=403)
+        body['reporterId'] = actor
     issue_type = (body.get('type') or '').strip().lower()
     if issue_type not in _sim.ISSUE_TYPES:
         return JSONResponse({'error': f"type must be one of: {', '.join(_sim.ISSUE_TYPES)}"}, status_code=400)
@@ -83,10 +107,10 @@ async def create_issue(request: Request):
     if issue is None:
         return JSONResponse({'error': 'issue could not be filed'}, status_code=400)
     save_state_to_db(state)
-    log_action('player', 'issue_created', {'key': issue['key'], 'type': issue_type,
-                                           'teamId': team_id, 'summary': issue['summary'][:200]},
+    log_action(actor, 'issue_created', {'key': issue['key'], 'type': issue_type,
+                                        'teamId': team_id, 'summary': issue['summary'][:200]},
                authorized=True)
-    _append_passport_decision('issue_created', (body.get('reporterId') or 'player').strip(),
+    _append_passport_decision('issue_created', actor,
                               {'key': issue['key'], 'type': issue_type, 'teamId': team_id,
                                'summary': issue['summary'][:200]})
     return JSONResponse({'ok': True, 'issue': issue})

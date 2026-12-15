@@ -136,6 +136,13 @@ class ChatEndpointAuth(unittest.TestCase):
                  unittest.mock.patch.object(serve, '_resolve_requester', return_value='worker'), \
                  unittest.mock.patch.object(serve, '_is_director_or_admin', return_value=False):
                 r = c.post(path, json=body)
+            if path == '/api/intent/issues':
+                # ELI-40: issue filing is agent-tier -- ANY agent key
+                # (worker included) files as itself into a team it belongs
+                # to, so a worker passes the gate and meets field
+                # validation (the empty body is a 400, never a 401).
+                self.assertEqual(r.status_code, 400)
+                continue
             self.assertEqual(r.status_code, 401,
                              f'{path} must reject a worker key as an operator')
             self.assertEqual(r.json()['error'], 'Unauthorized')
