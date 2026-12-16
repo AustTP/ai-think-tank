@@ -509,10 +509,16 @@ _CREDITS_PAUSE = {'active': False, 'since': 0.0}
 # pause state now lives in the settings table and is seeded on first read.
 _CREDITS_STATE_SETTING = 'credits_pause_state'
 _CREDITS_STATE_SEEDED = False
-# The only dialing provider whose credits exhaustion is detected as a 402
+# The legacy dialing provider whose credits exhaustion is detected as a 402
 # credits latch today (OpenRouter); a credits pause there re-queues the tier
-# picks for every band dialing it (see _set_credits_pause).
+# picks for every band dialing it (see _set_credits_pause). OpenRouter is ONE
+# LEG OF MANY (operator directive 2026-12-16): every other dialing provider
+# carries its own latch in _CREDITS_PAUSE_BY_PROVIDER -- set by its own 402s,
+# cleared by a successful dial or a watchdog probe, consulted by the
+# provider-scoped degrade at the dial sites. Providers without a balance
+# watchdog rely on the 402 latch alone.
 _CREDITS_PAUSE_PROVIDER = 'openrouter'
+_CREDITS_PAUSE_BY_PROVIDER = {}
 
 
 def _seed_credits_pause_state():
@@ -532,18 +538,57 @@ def _seed_credits_pause_state():
         except (TypeError, ValueError):
             _CREDITS_PAUSE['since'] = 0.0
         _CREDITS_WATCHDOG_STATE['low'] = active
+        try:
+            _CREDITS_PAUSE_BY_PROVIDER.update(
+                {str(k): bool(v) for k, v in
+                 (data.get('byProvider') or {}).items() if v})
+        except Exception:
+            pass
     except Exception:
         pass
 
 
 class OpenRouterCreditsPaused(RuntimeError):
-    """Raised when a model call is refused because the account has no credits."""
+    """Raised when a model call is refused because the account has no credits.
+    The message names the provider that was actually paused (the class name
+    predates the multi-provider pause and is kept for import stability)."""
     credits_paused = True
 
 
-def credits_pause_active():
+def credits_pause_active(provider=None):
+    """The credits-pause latch, provider-scoped (operator directive
+    2026-12-16). None or 'openrouter' reads the legacy watchdog leg; any
+    other name reads that provider's own 402-derived leg."""
     _seed_credits_pause_state()
-    return bool(_CREDITS_PAUSE.get('active'))
+    if provider is None or provider == _CREDITS_PAUSE_PROVIDER:
+        return bool(_CREDITS_PAUSE.get('active'))
+    return bool(_CREDITS_PAUSE_BY_PROVIDER.get(str(provider)))
+
+
+def credits_pause_active_any():
+    """True while ANY dialing provider's credits latch is live (display and
+    hold-path uses: a per-provider report would be more precise, but these
+    callers only need 'is some funded lane waiting out a balance')."""
+    _seed_credits_pause_state()
+    return bool(_CREDITS_PAUSE.get('active')) or any(_CREDITS_PAUSE_BY_PROVIDER.values())
+
+
+def _clear_provider_credits_pause(provider_name):
+    """Drop one provider's 402 pause leg (called on its first successful
+    dial). Never touches the OpenRouter watchdog leg."""
+    if not provider_name or provider_name == _CREDITS_PAUSE_PROVIDER:
+        return
+    if _CREDITS_PAUSE_BY_PROVIDER.pop(str(provider_name), None) is None:
+        return
+    try:
+        raw = _get_setting(_CREDITS_STATE_SETTING, '') or ''
+        data = json.loads(raw) if raw else {}
+        by = dict(data.get('byProvider') or {})
+        by.pop(str(provider_name), None)
+        data['byProvider'] = by
+        _set_setting(_CREDITS_STATE_SETTING, json.dumps(data))
+    except Exception:
+        pass  # durable state is best-effort; the in-memory latch is cleared
 
 
 def _reset_model_circuits():
@@ -557,8 +602,16 @@ def _reset_model_circuits():
             state['probing'] = False
 
 
-def _set_credits_pause(active, credits=None, source='probe', failed_model=None):
+def _set_credits_pause(active, credits=None, source='probe', failed_model=None,
+                       provider_name=None):
     """Toggle the global credit pause and send one message per transition.
+
+    provider_name=None or 'openrouter' toggles the legacy watchdog leg
+    exactly as before. Any other name toggles THAT provider's 402 leg
+    (_CREDITS_PAUSE_BY_PROVIDER, persisted in the same settings blob under
+    'byProvider'): its bands re-pick away from the dead dial, and the
+    provider-scoped degrade stops serving that provider's calls until a
+    dial succeeds or the balance probe reads above zero.
 
     Operator directive (2026-12-07): when a provider's credits are exhausted,
     the tier SELECTIONS must retrigger at the tiers where that provider is
@@ -570,6 +623,45 @@ def _set_credits_pause(active, credits=None, source='probe', failed_model=None):
     bands move to a live, verified alternative within a minute instead of
     burning task after task on a dead account. The per-band 15-min recheck
     cooldown bounds stampedes; queueing failures never break the call path."""
+    active = bool(active)
+    if provider_name and provider_name != _CREDITS_PAUSE_PROVIDER:
+        name = str(provider_name)
+        was = bool(_CREDITS_PAUSE_BY_PROVIDER.get(name))
+        if active:
+            _CREDITS_PAUSE_BY_PROVIDER[name] = True
+        else:
+            _CREDITS_PAUSE_BY_PROVIDER.pop(name, None)
+        if active != was:
+            try:
+                raw = _get_setting(_CREDITS_STATE_SETTING, '') or ''
+                data = json.loads(raw) if raw else {}
+                by = dict(data.get('byProvider') or {})
+                if active:
+                    by[name] = True
+                else:
+                    by.pop(name, None)
+                data['byProvider'] = by
+                _set_setting(_CREDITS_STATE_SETTING, json.dumps(data))
+            except Exception:
+                pass  # durable state is best-effort; the in-memory latch works
+            try:
+                log_action('system', 'credits_pause',
+                           {'active': active, 'provider': name,
+                            'source': source}, authorized=True)
+            except Exception:
+                pass
+            if active:
+                subject = f'[AI Think Tank] {name} credits exhausted'
+                body = 'The account is out of credits. New model work on this provider is paused; the bands that dial it re-pick automatically and queued work rides the free pool or another funded provider.'
+            else:
+                _reset_model_circuits()
+                subject = f'[AI Think Tank] {name} credits restored'
+                body = 'Work resumed automatically where it stopped.'
+            try:
+                send_player_telegram_sync(subject, body)
+            except Exception:
+                pass
+            return 'paused' if active else 'resumed'
     active = bool(active)
     if active and not credits_pause_active() or failed_model:
         try:

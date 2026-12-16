@@ -867,6 +867,31 @@ def _openrouter_budget_below_pivot_floor():
     return credits_pause_active()
 
 
+def _provider_out_of_credits(provider_name):
+    """True when a dialing provider's live prepaid balance reads <= $0.
+    Straitly exposes a credit endpoint (like OpenRouter); providers without
+    a readable balance return False -- their exhaustion is caught by the
+    402 latch (`credits_pause_active(provider_name)`) instead."""
+    remaining = _provider_remaining_usd(provider_name)
+    return remaining is not None and remaining <= 0.0
+
+
+def _credits_pause_blocks(provider, is_custom, free_route):
+    """Provider-scoped funding check for the dial-time degrade. OpenRouter is
+    ONE LEG OF MANY (operator directive 2026-12-16): its legacy watchdog
+    latch covers only default dials; a custom provider's calls (Straitly
+    tier rows, @provider: pins) pause on that provider's own 402 latch or a
+    live balance reading <= $0 -- never on OpenRouter's state. Free routes
+    are never blocked: they ARE the degrade target."""
+    if free_route:
+        return False
+    if not is_custom:
+        return credits_pause_active()
+    name = (provider or {}).get('provider') or 'openrouter'
+    return (credits_pause_active(name)
+            or _provider_out_of_credits(name))
+
+
 def _provider_balance_exhausted(provider):
     """True when a dialing provider's live prepaid balance is at/below the
     pivot floor -- the same budget-critical threshold the call-time pivot
@@ -1273,6 +1298,11 @@ def _openrouter_chat_post(body, provider=None):
             raise
         duration_ms = int((time.monotonic() - start) * 1000)
         _apply_provider_cost(result, provider)
+        if is_custom and (provider or {}).get('provider'):
+            # One successful dial clears that provider's 402 pause leg:
+            # a topped-up account resumes immediately, without waiting for
+            # the watchdog probe (operator directive 2026-12-16).
+            _clear_provider_credits_pause(provider.get('provider'))
         if provider and provider.get('is_custom') and not provider.get('free') \
                 and provider.get('provider'):
             # Per-provider rollup (the dimension the provider caps read):
@@ -1332,14 +1362,19 @@ def _openrouter_chat_post(body, provider=None):
             # pause is openrouter-only, so custom providers' exhaustion was
             # invisible to the pick layer and the band burned task after
             # task on the same dead dial). The operator directive extends
-            # to every provider: queue the tier re-pick for the bands that
-            # dial this provider, so the refresh moves them to a live,
-            # verified alternative. The pause latch itself stays openrouter-
-            # scoped: custom providers have no balance endpoint to probe.
-            # The pick layer also soft-bans the provider so the queued
-            # re-pick cannot re-choose the same dead dial.
-            _note_provider_credits_banned(provider.get('provider'))
-            _queue_tier_recheck_for_provider(provider.get('provider'),
+            # to every provider: the provider's OWN latch is set (the
+            # dial-time degrade consults it -- a top-up or one successful
+            # dial clears it) and the tier re-pick is queued for the bands
+            # that dial this provider, so the refresh moves them to a live,
+            # verified alternative. The pick layer also soft-bans the
+            # provider so the queued re-pick cannot re-choose the same dead
+            # dial.
+            _provider_name = provider.get('provider')
+            _note_provider_credits_banned(_provider_name)
+            _set_credits_pause(True, provider_name=_provider_name,
+                               source=f'{_provider_name}_402',
+                               failed_model=body.get('model'))
+            _queue_tier_recheck_for_provider(_provider_name,
                                              body.get('model'), source='custom_402')
         if e.code != 400 or 'reasoning is mandatory' not in detail:
             if e.code == 413 and isinstance(body.get('messages'), list) \
@@ -1413,6 +1448,14 @@ def _openrouter_chat_post(body, provider=None):
                 _freepool_note_rejected(provider)
             if e2.code == 402 and not is_custom:
                 _set_credits_pause(True, source='openrouter_402', failed_model=body.get('model'))
+            if e2.code == 402 and is_custom:
+                _provider_name = provider.get('provider')
+                _note_provider_credits_banned(_provider_name)
+                _set_credits_pause(True, provider_name=_provider_name,
+                                   source=f'{_provider_name}_402',
+                                   failed_model=body.get('model'))
+                _queue_tier_recheck_for_provider(_provider_name,
+                                                 body.get('model'), source='custom_402')
             if not is_custom:
                 _queue_tier_recheck_if_availability(body.get('model'), e2.code, detail2)
             if any(marker in detail2 for marker in _AVAILABILITY_ERROR_MARKERS):
@@ -1599,12 +1642,16 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     # free pool exists to provide. BELOW the free floor ($0.05, operator
     # directive 2026-11-04) even free routes stop: the decisions model serves
     # from the laya/colab standby and nothing else runs on OpenRouter.
-    if not is_custom and not free_route and credits_pause_active():
-        # Operator directive (2026-11-05): the tank runs on the free tier when
-        # the paid account is dry. Degrade the call to a healthy free-pool
-        # endpoint instead of refusing it -- the pool's models are weaker than
-        # the paid tiers, but a weaker answer beats a parked card. Raise only
-        # when even the free pool cannot serve (all endpoints down/breaked).
+    if not free_route and _credits_pause_blocks(provider, is_custom, free_route):
+        # Operator directive (2026-11-05, scoped per provider 2026-12-16):
+        # the tank runs on the free tier when THE CALL'S OWN provider is
+        # dry. Degrade the call to a healthy free-pool endpoint instead of
+        # refusing it -- the pool's models are weaker than the paid tiers,
+        # but a weaker answer beats a parked card. Raise only when even the
+        # free pool cannot serve (all endpoints down/breaked). A Straitly
+        # call is never degraded by OpenRouter's state and vice versa.
+        _paused_provider = 'openrouter' if not is_custom \
+            else ((provider or {}).get('provider') or 'openrouter')
         degraded = _freepool_route_for_band('low', force=True)
         if degraded:
             model = degraded
@@ -1612,7 +1659,9 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
             free_route = True
             messages = _degrade_fit_free_pool(messages)
         else:
-            raise OpenRouterCreditsPaused('OpenRouter credits are exhausted; work is paused until the balance is restored')
+            raise OpenRouterCreditsPaused(
+                f'{_paused_provider} credits are exhausted; '
+                'work is paused until the balance is restored')
     if not is_custom and free_route and _credits_free_floor_reached():
         raise OpenRouterCreditsPaused(
             'OpenRouter balance is at the free floor ($0.05); free routes are '
@@ -1880,9 +1929,12 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
             model = pivot['model']
             provider = pivot
             is_custom = True
-    if not is_custom and not free_route and credits_pause_active():
-        # Same free-tier degrade as the plain call: the tank runs on the free
-        # tier while the paid account is dry (operator directive 2026-11-05).
+    if not free_route and _credits_pause_blocks(provider, is_custom, free_route):
+        # Same free-tier degrade as the plain call (per-provider scoping,
+        # operator directive 2026-12-16): the tank runs on the free tier
+        # while the CALL'S OWN provider is dry.
+        _paused_provider = 'openrouter' if not is_custom \
+            else ((provider or {}).get('provider') or 'openrouter')
         degraded = _freepool_route_for_band('low', force=True)
         if degraded:
             model = degraded
@@ -1890,7 +1942,9 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
             free_route = True
             messages = _degrade_fit_free_pool(messages)
         else:
-            raise OpenRouterCreditsPaused('OpenRouter credits are exhausted; work is paused until the balance is restored')
+            raise OpenRouterCreditsPaused(
+                f'{_paused_provider} credits are exhausted; '
+                'work is paused until the balance is restored')
     if (not is_custom or _provider_is_billable(provider)) and not free_route and _think_tank_spend_cap_exceeded():
         raise RuntimeError(f'Think Tank spend cap (${SPEND_CAP_USD}) reached -- no further model calls until it is raised in .env')
     if not is_custom and _api_key_is_broken('openrouter'):

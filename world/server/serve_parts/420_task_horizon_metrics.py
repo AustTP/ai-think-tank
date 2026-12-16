@@ -744,9 +744,9 @@ def _player_daily_digest_tick():
         credits = _OPENROUTER_CREDITS_CACHE.get('data') or {}
         remaining = credits.get('remaining')
         spend = (f"${remaining:.2f} remaining, paid calls "
-                 f"{'PAUSED (free pool serving)' if credits_pause_active() else 'running'}"
+                 f"{'PAUSED (free pool serving)' if credits_pause_active_any() else 'running'}"
                  if remaining is not None else
-                 f"paid calls {'PAUSED (free pool serving)' if credits_pause_active() else 'running'}")
+                 f"paid calls {'PAUSED (free pool serving)' if credits_pause_active_any() else 'running'}")
         lines = [
             f"Shipped: {shipped} task(s) completed in 24h"
             + (f"; latest: {(titles[0] or '')[:60]}" if titles else ""),

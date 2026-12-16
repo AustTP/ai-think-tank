@@ -637,7 +637,7 @@ async def chat(request: Request):
         # account is out of credits is what the free pool exists for; the
         # deeper per-call enforcement in the model-call path still applies).
         return JSONResponse({
-            'error': 'OpenRouter credits are exhausted. Model work is paused and will resume automatically when credits are added.',
+            'error': 'Model credits are exhausted on the paused provider. Paid work is paused and will resume automatically when credits are added; free-pool calls ride through.',
             'creditsPaused': True,
         }, status_code=503)
     model = body.get('model')
@@ -929,7 +929,7 @@ async def chat(request: Request):
     except urllib.error.HTTPError as e:
         if e.code == 402:
             return JSONResponse({
-                'error': 'OpenRouter credits are exhausted. Model work is paused and will resume automatically when credits are added.',
+                'error': 'Model credits are exhausted on the paused provider. Paid work is paused and will resume automatically when credits are added.',
                 'creditsPaused': True,
             }, status_code=503)
         return JSONResponse({'error': e.read().decode()}, status_code=e.code)

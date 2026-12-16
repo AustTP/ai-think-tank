@@ -18,7 +18,7 @@ def _credits_pause_blocks_assignment():
     Player cards are exempt upstream (they need no model work to deliver)."""
     try:
         import serve
-        if not serve.credits_pause_active():
+        if not serve.credits_pause_active_any():
             return False
         return serve._freepool_route_for_band('low') is None
     except Exception:

@@ -228,7 +228,7 @@ def _dispatch_content_work(executor, state, agent_id, task, now):
                 # balance is restored.
                 _store_content_result(task_id, {
                     'creditsPaused': True,
-                    'note': 'OpenRouter credits are exhausted; the task is paused and will resume automatically.',
+                    'note': 'Model credits are exhausted on the paused provider; the task is paused and will resume automatically.',
                     'seenUrls': (task.get('research') or {}).get('seenUrls') or [],
                 })
                 return

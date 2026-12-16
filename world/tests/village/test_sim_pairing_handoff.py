@@ -186,7 +186,7 @@ class ServerOwnedPairingHandoff(unittest.TestCase):
                 'priority': sim.WORK_PRIORITY['normal'], 'goal': None,
                 'research': None, 'taskType': 'code', 'skillReview': False}
         state['workQueue'] = [item]
-        with unittest.mock.patch('serve.credits_pause_active', return_value=True), \
+        with unittest.mock.patch('serve.credits_pause_active_any', return_value=True), \
              unittest.mock.patch('serve._freepool_route_for_band',
                                  return_value='@freepool:low:groq-qwen3.8-27b'):
             sim._task_cycle(state, now=time.time(), grid=grid, doors=doors,
@@ -210,7 +210,7 @@ class ServerOwnedPairingHandoff(unittest.TestCase):
                 'priority': sim.WORK_PRIORITY['normal'], 'goal': None,
                 'research': None, 'taskType': 'code', 'skillReview': False}
         state['workQueue'] = [item]
-        with unittest.mock.patch('serve.credits_pause_active', return_value=True), \
+        with unittest.mock.patch('serve.credits_pause_active_any', return_value=True), \
              unittest.mock.patch('serve._freepool_route_for_band',
                                  return_value=None):
             sim._task_cycle(state, now=time.time(), grid=grid, doors=doors,
