@@ -616,6 +616,22 @@ _WRITE_SPIKE_REPORT_TOOL = {
 }
 
 
+def _library_written_since(ts):
+    """True when any library_write action row lands after ts. Global
+    invalidation for the per-run search cache: a write from ANY agent can
+    change what a query matches, and one max(ts) query is far cheaper than
+    re-scanning the Library. Unreadable history fails CLOSED to a re-scan."""
+    try:
+        import serve as _s
+        with _s._db() as conn:
+            row = conn.execute(
+                "SELECT max(ts) FROM action_log WHERE action = 'library_write'"
+            ).fetchone()
+        return bool(row and row[0] and float(row[0]) > ts)
+    except Exception:
+        return True
+
+
 def _make_library_tools_executor(agent_id, struck_tools=None):
     """search_library / read_library_file for a spike reviewing another
     team's real prior work. Read-only, no ACL beyond what the Library
@@ -631,7 +647,18 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
     claimed "no existing records" despite matching entries already in the
     Library, there was no way to directly confirm whether search_library
     was ever actually called at all versus just never finding a match. This
-    closes that gap for good, not just for a one-off check."""
+    closes that gap for good, not just for a one-off check.
+
+    Since 2026-12-16 (ELI-74 operator review, the Lydia retrieval-cache
+    thread): every search row also carries the matched paths (bounded to
+    10) so the provenance gate can credit a cited path that matched an
+    in-task search, and a repeated identical (query, village scope) lookup
+    serves cached matches until any Library write invalidates them --
+    Lydia's point that re-scanning the whole Library for the same answer
+    is waste. The cache lives in the per-run closure, so it never spans
+    tasks."""
+    search_cache = {}
+
     def execute_tool(name, args):
         if struck_tools is not None and name in struck_tools:
             return (f'{name} was already blocked once this investigation (one-strike) -- '
@@ -642,12 +669,22 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
             if not query:
                 return 'query is required'
             allowed = _serve._requester_villages(agent_id)
-            if allowed is None:
-                matches = _serve._library_search_matches(query)[:20]
+            key = (query, tuple(sorted(allowed)) if allowed else None)
+            cached = search_cache.get(key)
+            if cached is not None and not _library_written_since(cached['at']):
+                matches = cached['matches']
             else:
-                matches = _serve._library_search_matches(query, allowed=allowed)[:20]
+                if allowed is None:
+                    matches = _serve._library_search_matches(query)[:20]
+                else:
+                    matches = _serve._library_search_matches(
+                        query, allowed=allowed)[:20]
+                search_cache[key] = {'at': time.time(),
+                                     'matches': matches}
             _serve.log_action(agent_id, 'search_library',
-                              {'query': query, 'matches': len(matches)}, authorized=True)
+                              {'query': query, 'matches': len(matches),
+                               'paths': [m.get('path') for m in matches[:10]]},
+                              authorized=True)
             if not matches:
                 return f'No Library matches for "{query}" -- no internal record of this was found.'
             # Gap: the top-ranked match isn't

@@ -1088,9 +1088,16 @@ def _research_library_read_count(task):
 
 
 def _research_library_read_paths(task):
-    """Library paths the assigned agent actually READ for THIS task
-    (action_log read_library_file rows, same in-task window as
-    _research_fetch_urls). Returns [] on any DB problem."""
+    """Library paths the assigned agent actually READ or SEARCHED for THIS
+    task (action_log read_library_file + search_library rows, same in-task
+    window as _research_fetch_urls). Since 2026-12-16 (ELI-74 operator
+    review) search_library rows carry the matched paths they returned, so a
+    report citing a path that matched its in-task search is grounded in
+    observed Library state the same way a cited read is -- the search
+    snippet IS Library content (live failure this fixes: a degraded run
+    that only searched was refused "no fetch evidence" even though its
+    report cited exactly the paths its search returned). Returns [] on any
+    DB problem."""
     agent = task.get('assignedTo')
     started = task.get('createdAt')
     if not agent or not isinstance(started, (int, float)):
@@ -1100,7 +1107,7 @@ def _research_library_read_paths(task):
         with serve._db() as conn:
             rows = conn.execute(
                 "SELECT details FROM action_log WHERE agent_id = ? AND ts >= ? "
-                "AND action = 'read_library_file'",
+                "AND action IN ('read_library_file', 'search_library')",
                 (agent, int(started / 1000))).fetchall()
     except Exception:
         return []
@@ -1113,6 +1120,10 @@ def _research_library_read_paths(task):
         p = str(d.get('path') or '').strip()
         if p and p not in paths:
             paths.append(p)
+        for sp in (d.get('paths') or []):
+            sp = str(sp or '').strip()
+            if sp and sp not in paths:
+                paths.append(sp)
     return paths
 
 

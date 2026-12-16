@@ -314,6 +314,20 @@ class TestHybridProvenance(ProvenanceGateBase):
         conn.commit()
         conn.close()
 
+    def log_search(self, paths):
+        """A search_library row as the tool now logs it: the matched paths
+        ride the details (2026-12-16) so the gate can credit a cited path
+        that matched an in-task search."""
+        import json as _json
+        conn = sqlite3.connect(serve.DB_PATH)
+        conn.execute(
+            'INSERT INTO action_log (ts, agent_id, action, details) VALUES (?,?,?,?)',
+            (int(time.time()), 'tester', 'search_library',
+             _json.dumps({'query': 'verdict', 'matches': len(paths),
+                          'paths': list(paths)})))
+        conn.commit()
+        conn.close()
+
     def test_hybrid_report_citing_read_library_path_passes(self):
         """Fetches happened AND the report names a Library file actually
         read in-task: that citation is provenance, not a loophole."""
@@ -323,6 +337,22 @@ class TestHybridProvenance(ProvenanceGateBase):
             '39749.md and the fetched pages.\n')
         self.log_fetch('browse', 'https://example.test/source')
         self.log_read('archive/1797016470652-spike-task-39749.md')
+        task = _research_task(libraryPath=rel)
+        self.assertTrue(sim._completion_has_evidence({}, task))
+
+    def test_citing_a_searched_library_path_passes(self):
+        """A degraded run that only SEARCHED the Library (no read_library_file
+        row) used to be refused 'no fetch evidence' even when its report
+        cited exactly the paths its search returned (the ELI-5/6 digest-scan
+        churn). The search row now carries the matched paths, and citing one
+        of them is provenance: the snippet IS Library content."""
+        rel = self.write_artifact(
+            'reports/verdict.md',
+            '# Verdict\nSources: library/archive/1797016470652-spike-task-'
+            '39749.md and the fetched pages.\n')
+        self.log_fetch('browse', 'https://example.test/source')
+        self.log_search(['archive/1797016470652-spike-task-39749.md',
+                         'findings/other.md'])
         task = _research_task(libraryPath=rel)
         self.assertTrue(sim._completion_has_evidence({}, task))
 

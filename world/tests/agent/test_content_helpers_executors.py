@@ -112,13 +112,35 @@ class SpikeExecutorBranches(unittest.TestCase):
         struck.clear()
         self.assertIn('query is required', ex('search_library', {}))
         with mock.patch.object(serve, '_library_search_matches', return_value=[]), \
-             mock.patch.object(serve, 'log_action', return_value=None):
+             mock.patch.object(serve, 'log_action', return_value=None), \
+             mock.patch.object(content, '_library_written_since',
+                               side_effect=RuntimeError('no db')):
+            # A freshness-check failure fails CLOSED to a re-scan.
             self.assertIn('No Library matches', ex('search_library', {'query': 'q'}))
+        seen = []
         with mock.patch.object(serve, '_library_search_matches',
                                return_value=[{'path': 'p', 'size': 100, 'snippet': 'sn'},
-                                             {'path': 'p2', 'size': 50, 'snippet': 'sn2'}]), \
-             mock.patch.object(serve, 'log_action', return_value=None):
+                                             {'path': 'p2', 'size': 50, 'snippet': 'sn2'}]) as m, \
+             mock.patch.object(serve, 'log_action',
+                               side_effect=lambda who, act, det, **kw:
+                               seen.append(det)), \
+             mock.patch.object(content, '_library_written_since',
+                               return_value=False):
+            # A fresh executor (a fresh run closure) for the second block:
+            # the per-run search cache would otherwise serve the first
+            # block's empty matches for the same query.
+            ex = content._make_library_tools_executor('a', struck_tools=struck)
             out = ex('search_library', {'query': 'q'})
+            self.assertEqual(m.call_count, 1)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]['paths'], ['p', 'p2'])
+            # Identical repeat inside the SAME run closure: served from the
+            # cache (no second scan) but still logged for observability.
+            out2 = ex('search_library', {'query': 'q'})
+            self.assertEqual(m.call_count, 1)
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(seen[1]['paths'], ['p', 'p2'])
+            self.assertIn('p2', out2)
             self.assertIn('Multiple matches found', out)
         with self.assertRaises(ValueError):
             ex('nope', {})
