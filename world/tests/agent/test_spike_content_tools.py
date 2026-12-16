@@ -287,13 +287,15 @@ class LibraryReviewTools(unittest.TestCase):
                    'modified': 1.0, 'size': 240}]
         executor = content._make_library_tools_executor('cora')
         with unittest.mock.patch.object(serve, '_library_search_matches', return_value=matches) as search, \
-             unittest.mock.patch.object(serve, '_requester_villages', return_value={'main'}):
+             unittest.mock.patch.object(serve, '_requester_villages', return_value={'main'}), \
+             unittest.mock.patch.object(serve, '_searcher_client_clearances',
+                                        return_value=None):
             out = executor('search_library', {'query': 'webrtc'})
-        search.assert_called_once_with('webrtc', allowed={'main'})
+        search.assert_called_once_with('webrtc', allowed={'main'}, clearances=None)
         self.assertIn('archive/1-spike-x.md', out)
         self.assertIn('240 bytes', out)
         self.assertIn('WebRTC works for 1:1', out)
-        self.log_action.assert_called_once_with('cora', 'search_library', {'query': 'webrtc', 'matches': 1}, authorized=True)
+        self.log_action.assert_called_once_with('cora', 'search_library', {'query': 'webrtc', 'matches': 1, 'paths': ['archive/1-spike-x.md']}, authorized=True)
 
     def test_search_library_empty_query_is_rejected_without_a_call(self):
         executor = content._make_library_tools_executor('cora')
@@ -305,11 +307,13 @@ class LibraryReviewTools(unittest.TestCase):
 
     def test_search_library_no_matches_says_so_plainly(self):
         executor = content._make_library_tools_executor('cora')
-        with unittest.mock.patch.object(serve, '_library_search_matches', return_value=[]):
+        with unittest.mock.patch.object(serve, '_library_search_matches', return_value=[]), \
+             unittest.mock.patch.object(serve, '_searcher_client_clearances',
+                                        return_value=None):
             out = executor('search_library', {'query': 'nonexistent thing'})
         self.assertIn('No Library matches', out)
         self.assertIn('no internal record', out.lower())
-        self.log_action.assert_called_once_with('cora', 'search_library', {'query': 'nonexistent thing', 'matches': 0}, authorized=True)
+        self.log_action.assert_called_once_with('cora', 'search_library', {'query': 'nonexistent thing', 'matches': 0, 'paths': []}, authorized=True)
 
     def test_read_library_file_returns_real_content_and_records_a_trail_read(self):
         tmp = tempfile.mkdtemp(prefix='think tank-lib-tool-')

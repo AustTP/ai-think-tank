@@ -1153,6 +1153,11 @@ def _research_provenance_gap(task):
             text = fh.read().lower()
     except Exception:
         return f'report artifact {rel} could not be read'
+    # Client-engagement isolation: a client deliverable citing another
+    # client's material is a leak regardless of any fetch evidence.
+    leak = _research_client_citation_leak(str(rel).strip(), text)
+    if leak:
+        return leak
     fetched = _research_fetch_urls(task)
     for u in fetched:
         if u and u in text:
@@ -1198,6 +1203,32 @@ def _research_provenance_gap(task):
     return ('the report cites no source that was fetched in-task: cite '
             f'{listed}, or record the exact refusal that stopped the '
             'fetches')
+
+
+_CLIENT_CITATION_RE = re.compile(r'clients/([a-z0-9][a-z0-9_.-]*)/', re.IGNORECASE)
+
+
+def _research_client_citation_leak(rel, text_lower):
+    """Client-engagement isolation (operator, 2026-12-16): a deliverable for
+    one client must not cite ANOTHER client's material. A report under
+    clients/<a>/ that cites clients/<b>/ paths (a != b) is a leak -- the
+    writer could only hold the other client's paths via its OTHER
+    engagement, so no citation loop can justify it. Returns the refusal
+    reason, or None when the deliverable is internal or cites only its own
+    client namespace."""
+    m = _CLIENT_CITATION_RE.match((rel or '').strip().lower())
+    own = m.group(1).lower() if m else None
+    if not own:
+        return None
+    cited = {c.lower() for c in _CLIENT_CITATION_RE.findall(text_lower or '')}
+    foreign = sorted(cited - {own})
+    if not foreign:
+        return None
+    named = ', '.join('clients/%s/' % c for c in foreign[:3])
+    return ('client-isolation: this deliverable cites another client\'s '
+            f'material ({named}). A client deliverable may cite only public, '
+            'internal, or its own client namespace; remove the foreign '
+            'citations.')
 
 
 def _completion_has_evidence(state, task):

@@ -675,10 +675,12 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
                 matches = cached['matches']
             else:
                 if allowed is None:
-                    matches = _serve._library_search_matches(query)[:20]
+                    matches = _serve._library_search_matches(
+                        query, clearances=_serve._searcher_client_clearances(agent_id))[:20]
                 else:
                     matches = _serve._library_search_matches(
-                        query, allowed=allowed)[:20]
+                        query, allowed=allowed,
+                        clearances=_serve._searcher_client_clearances(agent_id))[:20]
                 search_cache[key] = {'at': time.time(),
                                      'matches': matches}
             _serve.log_action(agent_id, 'search_library',
@@ -723,6 +725,15 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
                 _serve.log_action(agent_id, 'read_library_file',
                                   {'path': path, 'found': False}, authorized=True)
                 return f'Not found: {path}'
+            # Client-engagement isolation (2026-12-16): a client tree the
+            # agent is not cleared for is unreadable -- the tool is the
+            # in-process path, so the guard lives here, not only on the HTTP
+            # endpoint. The denial names the path the caller already named.
+            if not _serve._may_access_client_path_for(agent_id, path):
+                _serve.log_action(agent_id, 'library_read_denied',
+                                  {'path': path}, authorized=True)
+                return (f'Not authorized: {path} is client-restricted '
+                        'material you are not cleared for.')
             query = (args.get('query') or '').strip()
             try:
                 with open(target, 'r', errors='replace') as f:

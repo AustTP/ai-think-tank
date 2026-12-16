@@ -207,7 +207,7 @@ def _library_trail_score(path, usage, now=None):
     return entry.get('count', 0) * decay
 
 
-def _library_search_matches(query, allowed=None, state=None):
+def _library_search_matches(query, allowed=None, state=None, clearances=None):
     """Pure KB search over real Library file contents: a case-insensitive
     substring match on content or path, with a context snippet either side of
     the first hit. Shares one implementation with /api/library/search so the
@@ -251,6 +251,18 @@ def _library_search_matches(query, allowed=None, state=None):
             # Village isolation: skip paths outside the caller's scope.
             if not _scope_allows(allowed, _library_path_village(rel, state)):
                 continue
+            # Client-engagement isolation: skip matches in client trees the
+            # caller is not cleared for (clearances None = crosses client
+            # boundaries, mirroring allowed=None for villages). A search
+            # must not leak another engagement's material even as a snippet.
+            if clearances is not None:
+                client_info = _library_path_client(rel)
+                if client_info:
+                    clients, restricted_allow = clearances
+                    if client_info[0] not in clients:
+                        continue
+                    if client_info[1] and client_info[0] not in restricted_allow:
+                        continue
             # Skip binary files (images) -- a substring search over raw
             # bytes decoded as text would either throw or return noise.
             if os.path.splitext(fn)[1].lower() in INGEST_IMAGE_EXTENSIONS:
@@ -283,6 +295,12 @@ async def read_library_file(path: str, request: Request):
     allowed = _requester_villages(requester)
     # Village isolation: a cross-village read is refused (player/admin cross).
     if not _scope_allows(allowed, _library_path_village(path, state)):
+        return JSONResponse({'error': 'not found'}, status_code=404)
+    # Client-engagement isolation: a client tree read without that
+    # engagement's clearance is refused as not-found (player/admin cross).
+    if not _may_access_client_path(state, requester, path):
+        log_action(requester or 'player', 'library_read_denied',
+                   {'path': path}, authorized=True)
         return JSONResponse({'error': 'not found'}, status_code=404)
     target = _safe_library_path(path)
     if not target or not os.path.isfile(target):
@@ -520,6 +538,18 @@ async def write_library_file(request: Request):
     # Village isolation: land the write in the writer's OWN village (main
     # stays flat; a non-main agent's commons writes go under villages/<vid>/).
     write_rel = _library_namespace_write(agent_id, rel_path, get_state_from_db())
+    # Client-engagement isolation (checked on the FINAL path, after village
+    # namespacing): a write into clients/<c>/ requires that engagement's
+    # clearance, and its restricted subtree additionally the named allowlist
+    # (player/admin cross). Checked here, not on rel_path, so a relocated
+    # path is judged where it will actually land.
+    if not _may_access_client_path(get_state_from_db(), agent_id, write_rel):
+        log_action(agent_id, 'library_write_denied',
+                   {'path': write_rel, 'reason': 'client_clearance'}, authorized=authorized)
+        return JSONResponse(
+            {'error': "client isolation: you are not cleared for that "
+                      "engagement's namespace"},
+            status_code=403)
     target = _safe_library_path(write_rel)
     if not target:
         return JSONResponse({'error': 'invalid path'}, status_code=400)
