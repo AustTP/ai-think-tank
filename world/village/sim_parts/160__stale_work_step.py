@@ -942,6 +942,10 @@ def _requeue_paused_work(state, task, now_ms, backoff_ms=None):
         'never': task.get('never'),
         'sourcePaths': task.get('sourcePaths'),
         'reportPath': task.get('reportPath'),
+        # A re-issued scheduled card keeps its feature marker: the failure
+        # breaker attributes this card's later refusal/completion to the
+        # item through it (ELI-5/6 whitelist fix, 2026-12-16).
+        'feature': task.get('feature'),
     }])
 
 
@@ -1022,6 +1026,9 @@ def _requeue_unreachable_work(state, task, agent_id, now_ms):
         'directedTo': task.get('directedTo'),
         '_reassignedTo': task.get('_reassignedTo'),
         '_unreachableBy': unreachable,
+        # Same ELI-5/6 whitelist fix as the pause requeue: the reissued card
+        # keeps its scheduled:<id> marker so the breaker sees its outcomes.
+        'feature': task.get('feature'),
     }])
     return parked
 

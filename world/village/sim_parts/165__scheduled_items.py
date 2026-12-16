@@ -34,12 +34,19 @@ SCHEDULED_CADENCE_MS = {
 # the completion/refusal paths already log under the item's
 # feature=scheduled:<id> marker. The streak counts those; skips (a quiet
 # digest window, a role with no live holder) are not failures and reset
-# nothing. A streak entry also decays: re-enabling the item clears it.
+# nothing. A completed card resets the streak (the breaker's own contract,
+# which shipped unimplemented -- until the feature marker survived the
+# queue round trip in Dec 2026, refusals never even reached the sweep).
 _SCHEDULED_FAILURE_LIMIT = 10
 _SCHEDULED_FEATURE_PREFIX = 'scheduled:'
 _SCHEDULED_TRACKED_ACTIONS = frozenset({
     'task_completion_refused', 'work_item_abandoned',
     'task_budget_exhausted', 'task_budget_stopped'})
+# The success side of "consecutive": a feature-tagged completed card clears
+# the item's streak, so a scan that fails 1-in-5 runs keeps working while an
+# outage cluster (refusals with no completions between them) reaches the
+# limit and switches the item off (ELI-5/6, 2026-12-16).
+_SCHEDULED_COMPLETION_ACTION = 'task_completed'
 
 # Operator-directed seed: created once on the first pass that sees NO
 # scheduledItems key at all (the key's ABSENCE is the first-boot marker).
@@ -219,12 +226,13 @@ def _scheduled_failure_streak_bump(state, item, now_ms):
 
 def _scheduled_failures_sweep(state, now_ms=None):
     """Read the durable action_log for tracked failure actions carrying this
-    item's feature marker, and convert NEW ones into streak bumps. Runs at
-    most once per minute (the marker row's ts is the dedup cursor): the sim
-    tick thread stays cheap, the completion paths do the per-event logging
-    already, and a failure that arrives while the sweep is between periods is
-    picked up by the next one. Fail-open: an unreadable log leaves the
-    streaks untouched."""
+    item's feature marker, and convert NEW ones into streak bumps. A
+    feature-tagged task_completed row for the item RESETS its streak (the
+    success side of "consecutive"). Runs at most once per minute (the
+    marker row's ts is the dedup cursor): the sim tick thread stays cheap,
+    the completion paths do the per-event logging already, and a failure
+    that arrives while the sweep is between periods is picked up by the
+    next one. Fail-open: an unreadable log leaves the streaks untouched."""
     now_ms = int(now_ms or time.time() * 1000)
     items = state.get('scheduledItems')
     if not isinstance(items, list):
@@ -234,18 +242,21 @@ def _scheduled_failures_sweep(state, now_ms=None):
     if not by_feature:
         return 0
     bumps = 0
+    resets = 0
+    _tracked = sorted(_SCHEDULED_TRACKED_ACTIONS) + [_SCHEDULED_COMPLETION_ACTION]
     try:
         import serve as _serve
         with _serve._db() as conn:
             rows = conn.execute(
-                'SELECT details FROM action_log WHERE ts > ? AND action IN (%s) '
+                'SELECT action, details FROM action_log WHERE ts > ? '
+                'AND action IN (%s) '
                 'ORDER BY ts LIMIT 200'
-                % ','.join('?' * len(_SCHEDULED_TRACKED_ACTIONS)),
-                (now_ms / 1000.0 - 3700, *_SCHEDULED_TRACKED_ACTIONS)).fetchall()
+                % ','.join('?' * len(_tracked)),
+                (now_ms / 1000.0 - 3700, *_tracked)).fetchall()
     except Exception:
         return 0
     state['_failuresSweptAtMs'] = now_ms
-    for (raw,) in rows:
+    for (row_action, raw) in rows:
         try:
             data = json.loads(raw) if raw else {}
         except Exception:
@@ -255,6 +266,22 @@ def _scheduled_failures_sweep(state, now_ms=None):
         if not item:
             continue
         key = str(data.get('taskId') or data.get('id') or '')
+        if str(row_action or '') == _SCHEDULED_COMPLETION_ACTION:
+            # Success side: the first sighting of a completed card for this
+            # item clears its streak. Deduped by task id like the failures
+            # so one completion resets once, not once per sweep pass.
+            seen = item.get('_okSeen') or {}
+            if key and key in seen:
+                continue
+            if key:
+                seen[key] = 1
+                item['_okSeen'] = dict(list(seen.items())[-200:])
+            if item.pop('_failStreak', None) is not None:
+                resets += 1
+                _log_governance(state, None, 'scheduled_item_failure_reset',
+                                {'id': item.get('id'),
+                                 'reason': 'a minted card completed'})
+            continue
         seen = item.get('_failSeen') or {}
         if key and key in seen:
             continue

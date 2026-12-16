@@ -1086,6 +1086,12 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         'teamId': pick.get('teamId'),
         'sourcePaths': pick.get('sourcePaths'),
         'reportPath': pick.get('reportPath'),
+        # A scheduled item's feature marker (scheduled:<id>) rides onto the
+        # real task (assign_task already reads extra['feature']): the failure
+        # breaker's sweep only sees a refusal that carries it, so this is
+        # the second half of the ELI-5/6 whitelist fix -- queue_work kept
+        # the field, but this dict silently dropped it again.
+        'feature': pick.get('feature'),
         'productId': pick.get('productId'),
         # Adversarial (winter) village tags thread onto the task (see
         # assign_task / queue_work) so completion can be read per side.

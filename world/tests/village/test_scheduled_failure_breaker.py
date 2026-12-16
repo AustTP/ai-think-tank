@@ -27,8 +27,11 @@ def _item():
 
 
 def _log_rows(actions):
-    """Feed _scheduled_failures_sweep from a fake action_log."""
-    rows = [(json.dumps(a),) for a in actions]
+    """Feed _scheduled_failures_sweep from a fake action_log. Each fake row
+    may carry an 'action' key (default task_completion_refused); the sweep
+    now selects (action, details) so a completion row can reset the streak."""
+    rows = [(a.get('action') or 'task_completion_refused', json.dumps(a))
+            for a in actions]
 
     class Result:
         def fetchall(self):
@@ -138,6 +141,62 @@ class FailureStreakTests(unittest.TestCase):
             bumps = sim._scheduled_failures_sweep(st, now_ms=self.now)
         self.assertEqual(bumps, 0)
         self.assertNotIn('_failStreak', item)
+
+    def test_completion_resets_the_streak(self):
+        """The success side of "consecutive" (the breaker's own docstring
+        contract, shipped unimplemented): a feature-tagged completed card
+        clears the item's accumulated failures."""
+        item = _item()
+        st = _state(item)
+        actions = [{'taskId': f't-{i}', 'feature': 'scheduled:sch-test',
+                    'reason': 'gap'} for i in range(5)]
+        with unittest.mock.patch.object(serve, '_db', _log_rows(actions)._db):
+            sim._scheduled_failures_sweep(st, now_ms=self.now)
+        self.assertEqual(item['_failStreak'], 5)
+        done = [{'taskId': f't-{i}', 'feature': 'scheduled:sch-test',
+                 'action': 'task_completed'} for i in range(3)]
+        with unittest.mock.patch.object(serve, '_db', _log_rows(done)._db):
+            bumps = sim._scheduled_failures_sweep(st, now_ms=self.now + 1)
+        self.assertEqual(bumps, 0)
+        self.assertNotIn('_failStreak', item)
+
+    def test_reset_only_once_per_completed_id(self):
+        item = _item()
+        st = _state(item)
+        actions = [{'taskId': 't-1', 'feature': 'scheduled:sch-test',
+                    'reason': 'gap'},
+                   {'taskId': 't-1', 'feature': 'scheduled:sch-test',
+                    'action': 'task_completed'}]
+        with unittest.mock.patch.object(serve, '_db', _log_rows(actions)._db):
+            sim._scheduled_failures_sweep(st, now_ms=self.now)
+            sim._scheduled_failures_sweep(st, now_ms=self.now + 1)
+        self.assertNotIn('_failStreak', item)
+
+    def test_refusal_after_completion_bumps_from_zero(self):
+        """Refusal, completion, refusal: the streak counts consecutive
+        failures, so the second refusal is streak 1, not 2."""
+        item = _item()
+        st = _state(item)
+        actions = [
+            {'taskId': 't-1', 'feature': 'scheduled:sch-test', 'reason': 'r1'},
+            {'taskId': 't-2', 'feature': 'scheduled:sch-test',
+             'action': 'task_completed'},
+            {'taskId': 't-3', 'feature': 'scheduled:sch-test', 'reason': 'r2'}]
+        with unittest.mock.patch.object(serve, '_db', _log_rows(actions)._db):
+            sim._scheduled_failures_sweep(st, now_ms=self.now)
+        self.assertEqual(item['_failStreak'], 1)
+        self.assertEqual(item['_failStreakLast'], 'r2')
+
+    def test_completion_without_a_streak_is_silent(self):
+        item = _item()
+        st = _state(item)
+        done = [{'taskId': 't-1', 'feature': 'scheduled:sch-test',
+                 'action': 'task_completed'}]
+        with unittest.mock.patch.object(serve, '_db', _log_rows(done)._db), \
+                unittest.mock.patch.object(sim, '_log_governance') as log:
+            sim._scheduled_failures_sweep(st, now_ms=self.now)
+        self.assertFalse(any(c.args[2] == 'scheduled_item_failure_reset'
+                             for c in log.call_args_list))
 
 
 if __name__ == '__main__':

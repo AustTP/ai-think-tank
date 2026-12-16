@@ -868,6 +868,12 @@ def _queue_peer_repair(state, parent, rationale=None, not_before=None):
         'userStory': parent.get('userStory'),
         'never': parent.get('never') or None,
         'sourcePaths': parent.get('sourcePaths'),
+        # A scheduled item's marker must survive the repair: a repair child
+        # that refuses completion is the item's failed outcome, and the
+        # breaker (165) only counts rows that carry scheduled:<id>. Without
+        # this the repair chain of a standing report card churns invisibly
+        # (ELI-5/6, 2026-12-16).
+        'feature': parent.get('feature'),
         'productId': parent.get('productId'),
         'issueKey': parent.get('issueKey'),
         'workOrderId': parent.get('workOrderId'),
@@ -1313,6 +1319,7 @@ def _send_back_after_failure(state, task, fail_note=None, is_infra=None):
             'sourcePaths': task.get('sourcePaths'),
             'issueKey': task.get('issueKey'),
             'requestId': task.get('requestId'),
+            'feature': task.get('feature'),
             'priority': WORK_PRIORITY['high'],
         }])
         return
@@ -1391,6 +1398,7 @@ def _send_back_after_failure(state, task, fail_note=None, is_infra=None):
         'sourcePaths': task.get('sourcePaths'),
         'issueKey': task.get('issueKey'),
         'requestId': task.get('requestId'),
+        'feature': task.get('feature'),
         # Same grant-survival rule as the peer-repair card above.
         'approvedTools': _repair_approved_tools(task),
         'priority': WORK_PRIORITY['high'],

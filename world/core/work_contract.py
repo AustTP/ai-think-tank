@@ -36,6 +36,13 @@ _WORK_CARD_FIELDS = (
     'budgetBand', 'moonshot', 'lane', 'playerAuthored', 'attendees',
     'facilitatorId', 'mandatory', 'description', 'screen',
     'optionalAttendees',
+    # A scheduled item's feature marker (scheduled:<id>) -- distinct from
+    # featureId -- survives the queue round trip so the failure breaker's
+    # sweep (165) can attribute the card's refusal/abandonment/budget rows
+    # and completed rows to the item (ELI-5/6, 2026-12-16: the marker was
+    # dropped at every mint leg and the digest scan's churn was invisible
+    # to the breaker for its whole life).
+    'feature',
 )
 
 WORK_CONTRACTS = {

@@ -698,6 +698,14 @@ def queue_work(state, items):
             # traces to the original and dedup can see the link. Same class of
             # whitelist gap as 'distill'/'checklist'.
             'reissueOf': item.get('reissueOf') or None,
+            # A scheduled item's feature marker (scheduled:<id>) must survive
+            # the queue round trip: the failure breaker's sweep (165) only
+            # counts refusal/abandonment/budget rows that carry it, and
+            # assign_task already reads extra['feature']. Dropping it here
+            # made every scheduled mint's churn invisible to the breaker --
+            # the digest scan refused 33 times in 5 days and the streak
+            # stayed at zero the whole while (ELI-5/6, 2026-12-16).
+            'feature': item.get('feature') or None,
             # Orphan-reclaim attempt counter: the reclaim sweep increments
             # attempts on the OLD task and relies on reading it back off the
             # re-issued task to trip workItemMaxAttempts. Both whitelists here

@@ -186,6 +186,10 @@ def _reclaim_orphaned_walking_tasks(state):
             'approvedTools': list(task.get('approvedTools') or []),
             'sourcePaths': task.get('sourcePaths') or None,
             'reportPath': task.get('reportPath') or None,
+            # A reclaimed scheduled card keeps its feature marker so the
+            # failure breaker (165) can still attribute its outcomes to the
+            # item (ELI-5/6 whitelist fix, 2026-12-16).
+            'feature': task.get('feature') or None,
             '_reassignedTo': task.get('_reassignedTo') or None,
             'facilitatorId': task.get('facilitatorId') or None,
         })
