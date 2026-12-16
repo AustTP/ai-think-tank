@@ -423,3 +423,36 @@ Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
   API (POST /api/intent/issues/{key}/status) -- direct SQL on mc_issues is
   overwritten by the next projection pass; the login cookie name is
   ai_think_tank_session, not session_id.
+
+## Client-engagement clearances (rental model) — 2026-12-16
+
+Agents can be rented to external clients. Model (commits d2e15ced, da2724f5):
+
+- Levels: internal (everything outside `clients/`, unchanged), `client:<name>`
+  (confidential: `library/clients/<name>/`), restricted (`clients/<name>/restricted/`,
+  named allowlist). Player/admin cross all boundaries.
+- Clearances are roster fields (`clientClearances`, `clientRestricted`) granted
+  ONLY via operator-gated `POST /api/clients/clearance`
+  {"agentId", "client", "level": client|restricted|none}.
+- Enforcement: read guard + `library_read_denied` log (in-process tool + GET
+  endpoint 404s), search match filter, write guard on the FINAL
+  post-village-namespacing path (POST /api/library/file 403), contamination
+  gate (`_research_client_citation_leak`: a client deliverable citing another
+  client's namespace is refused).
+- `_task_client_scope(task)` derives a task's engagement from its own
+  `clients/<n>/` references; two different clients = ambiguous = None.
+- Classification inheritance: hybrid memory lands at
+  `hybrid/<agent>/clients/<scope>/<task>.md`; scoped minutes land at
+  `clients/<scope>/minutes/<task>.json`; scoped memory is never rag-embedded.
+- Meetings: scoped meetings are staffed only by cleared attendees (uncleared
+  facilitator loses the pin; no cleared staff = no convening, governance
+  `meeting_scope_unstaffed`).
+- Digest rule on both scan items: never read/quote `library/clients/`.
+
+Known limitations (guidance, not enforcement): card-level visibility
+(project_board/pulse show task titles/notes unscoped — keep client card
+TITLES neutral, e.g. "[ENGAGEMENT] delivery check"); shared-room chat
+discipline (the agenda's NEVER line); action_log rows keep real client paths
+in the operator's DB record — agent-facing log redaction is a later slice.
+File field-level sharing: classify at DOCUMENT level; mixed-classification
+content = public summary + client-confidential appendix.
