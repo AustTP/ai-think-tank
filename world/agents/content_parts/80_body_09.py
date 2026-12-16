@@ -103,9 +103,14 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
     # notified on completion, success or failure alike, so silence never
     # reads as "still working" when it already gave up.
     best_effort = bool(task.get('bestEffort'))
-    tier_slug = _serve._resolve_model_tier(
-        f'Run a time-boxed web investigation (spike): {backlog[:200]}',
-        best_effort=best_effort)
+    # OPERATOR DIRECTIVE (2026-12-16): spikes may use the low tier. The
+    # EXECUTE loop is bounded tool calls (read_library_file/fetch/write), not
+    # judgment; the plan/synthesize bookends keep the reasoning band and the
+    # reflection loop escalates to mid/high when a low run flails.
+    tier_slug = (_serve._low_tier_slug()
+                 or _serve._resolve_model_tier(
+                     f'Run a time-boxed web investigation (spike): {backlog[:200]}',
+                     best_effort=best_effort))
     # The plan/synthesize bookends do the genuine reasoning of a spike. No
     # separate reasoning band needed: the JEV tier gate already
     # routes consequential work to mid/high, whose models are reasoning-
