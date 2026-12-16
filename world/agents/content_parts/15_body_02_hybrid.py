@@ -96,9 +96,21 @@ def _hybrid_task_eligible(task):
     return False, 'not-eligible'
 
 
-def _hybrid_memory_path(agent_id, task_id):
-    return os.path.join(_serve.LIBRARY_DIR, _HYBRID_DIR_NAME,
-                        agent_id, f'{task_id}.md')
+def _hybrid_memory_path(agent_id, task):
+    """The task's working-memory file. Classification inheritance (2026-12-16,
+    the operator's rental model): a task scoped to a client engagement keeps
+    its memory INSIDE that engagement's namespace --
+    hybrid/<agent>/clients/<client>/<task>.md -- so the Library read guard
+    protects it exactly like any other client file. Internal work stays in
+    the legacy flat layout. Accepts the task dict or a bare id (bare ids are
+    internal-scope legacy callers)."""
+    tid = task.get('id') if isinstance(task, dict) else str(task)
+    sub = os.path.join(_HYBRID_DIR_NAME, agent_id)
+    if isinstance(task, dict):
+        scope = _serve._task_client_scope(task)
+        if scope:
+            sub = os.path.join(sub, 'clients', scope)
+    return os.path.join(_serve.LIBRARY_DIR, sub, f'{tid}.md')
 
 
 def _hybrid_memory_append(agent_id, task, section_text, step='plan'):
@@ -111,7 +123,7 @@ def _hybrid_memory_append(agent_id, task, section_text, step='plan'):
     Bounded: when the file exceeds the cap, the OLDEST half is dropped
     (sections are newest-first, so the tail is history).
     """
-    path = _hybrid_memory_path(agent_id, task.get('id') or 'unknown')
+    path = _hybrid_memory_path(agent_id, task)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         stamp = time.strftime('%Y-%m-%d %H:%M:%S')
@@ -133,12 +145,13 @@ def _hybrid_memory_append(agent_id, task, section_text, step='plan'):
     return True
 
 
-def _hybrid_memory_digest(agent_id, task_id, max_chars=_HYBRID_BRIDGE_MAX_CHARS):
+def _hybrid_memory_digest(agent_id, task, max_chars=_HYBRID_BRIDGE_MAX_CHARS):
     """The HybridLink analog: compile working memory into the compact form
     the next call's context can carry. Head of the file (newest sections
-    first) up to the cap."""
+    first) up to the cap. `task` may be the task dict (scope-aware path) or
+    a bare id (internal legacy layout)."""
     try:
-        with open(_hybrid_memory_path(agent_id, task_id),
+        with open(_hybrid_memory_path(agent_id, task),
                   encoding='utf-8', errors='replace') as f:
             return f.read(max_chars)
     except OSError:
@@ -148,7 +161,11 @@ def _hybrid_memory_digest(agent_id, task_id, max_chars=_HYBRID_BRIDGE_MAX_CHARS)
 def _hybrid_embed_memory(agent_id, task, text):
     """Best-effort semantic retrieval hook: embed the digest into rag_index
     (source='hybrid', ref=task id). The file is durable; this only makes the
-    memory FINDABLE by search. Never blocks the run."""
+    memory FINDABLE by search. Never blocks the run. A client-scoped task's
+    memory is NEVER embedded: the rag index is a tank-wide retrieval
+    surface, and findability is the leak the file relocation cannot fix."""
+    if isinstance(task, dict) and _serve._task_client_scope(task):
+        return
     try:
         _serve._rag_ensure_table()
         vec = _serve._rag_embed(text)
@@ -193,7 +210,7 @@ def _hybrid_latent_plan(snapshot, agent_id, task, base, key):
         f'Private planning notes for task: {task.get("title")}') or '@freepool:low'
     instructions = str(task.get('instructions') or '')[:1200]
     acceptance = str(task.get('acceptanceCriteria') or '')[:600]
-    prior = _hybrid_memory_digest(agent_id, task.get('id'), max_chars=1600)
+    prior = _hybrid_memory_digest(agent_id, task, max_chars=1600)
     sys_msg = (
         'You are the PRIVATE reasoning channel of a think-tank agent. '
         'Nobody sees this output except the agent\'s later turns. Produce '
@@ -275,6 +292,6 @@ def _hybrid_prepare(snapshot, agent_id, task, base_ctx):
     key = _serve.get_or_create_agent_key(agent_id)
     notes = _hybrid_latent_plan(snapshot, agent_id, task, base, key)
     if notes:
-        return _hybrid_memory_digest(agent_id, task.get('id'))
+        return _hybrid_memory_digest(agent_id, task)
     return ''
 

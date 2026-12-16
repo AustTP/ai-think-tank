@@ -26,18 +26,26 @@ def _library_dir():
             'library')
 
 
-def minutes_path(meeting_id):
+def minutes_path(meeting_id, scope=None):
+    """The minutes file for one meeting. A client-scoped meeting keeps its
+    minutes INSIDE the engagement's namespace (clients/<scope>/minutes/) so
+    the Library read guard protects them like any other client file;
+    internal meetings stay in the legacy minutes/ tree."""
     slug = re.sub(r'[^A-Za-z0-9_.-]', '_', str(meeting_id or 'unknown'))
     slug = slug.strip('._')[:120] or 'unknown'
-    return os.path.join(_library_dir(), _MINUTES_DIR_NAME, slug + '.json')
+    base = _library_dir()
+    if scope:
+        base = os.path.join(base, 'clients', str(scope).lower())
+    return os.path.join(base, _MINUTES_DIR_NAME, slug + '.json')
 
 
-def persist_meeting_minutes(meeting_id, minutes, findings=None):
+def persist_meeting_minutes(meeting_id, minutes, findings=None, scope=None):
     """Write the full minutes payload for one meeting and return its path,
     or '' when the write fails (fail-open: the meeting still closes with
-    its card note)."""
+    its card note). scope: the engagement name from the meeting task's own
+    client-namespace references; None = internal meeting."""
     try:
-        out = minutes_path(meeting_id)
+        out = minutes_path(meeting_id, scope)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         payload = {
             'meetingId': str(meeting_id or 'unknown'),

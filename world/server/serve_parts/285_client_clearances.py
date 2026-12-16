@@ -17,6 +17,7 @@
 # single-engagement scoped per task (the completion gate refuses a client
 # deliverable that cites ANOTHER client's material -- see
 # _research_client_citation_leak in the sim's provenance gate).
+import re
 
 @app.post('/api/clients/clearance')
 async def clients_clearance_set(request: Request):
@@ -143,3 +144,45 @@ def _searcher_client_clearances(agent_id):
     if _is_client_unrestricted(state, agent_id):
         return None
     return _agent_client_clearances(state, agent_id)
+
+
+_TASK_SCOPE_RE = re.compile(r'clients/([a-z0-9][a-z0-9_.-]*)/', re.IGNORECASE)
+
+
+def _task_client_scope(task):
+    """The engagement a task works on, derived from client-namespace
+    references in the task's own fields (instructions, user story,
+    acceptance criteria, summary/title, and the path fields). Returns the
+    client name, or None for internal work. Two DIFFERENT clients
+    referenced is ambiguous -- None, and the contamination gate catches the
+    mixing at deliverable time. Deriving scope from the task itself (not a
+    separate flag) means every surface that classifies client work --
+    hybrid memory placement, meeting staffing, minutes location -- stays
+    consistent with the paths the task actually names."""
+    if not isinstance(task, dict):
+        return None
+    parts = []
+    for key in ('instructions', 'userStory', 'acceptanceCriteria', 'summary',
+                'title', 'reason', 'screen'):
+        v = task.get(key)
+        if isinstance(v, str):
+            parts.append(v)
+    for key in ('sourcePaths', 'sourceFiles'):
+        v = task.get(key)
+        if isinstance(v, (list, tuple)):
+            parts.extend(str(p) for p in v)
+        elif isinstance(v, str):
+            parts.append(v)
+    for key in ('reportPath', 'libraryPath'):
+        v = task.get(key)
+        if isinstance(v, str):
+            parts.append(v)
+    found = []
+    for text in parts:
+        for m in _TASK_SCOPE_RE.findall(text or ''):
+            m = m.lower()
+            if m not in found:
+                found.append(m)
+    if len(found) == 1:
+        return found[0]
+    return None

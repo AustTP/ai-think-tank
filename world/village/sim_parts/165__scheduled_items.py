@@ -77,6 +77,10 @@ _SCHEDULED_SEED_ITEM = {
         'Do not re-litigate one-off failures the tank '
         'already recovered from, and do not re-litigate alert classes already '
         'covered by an OPEN issue from a previous scan.\n\n'
+        'Client isolation (2026-12-16): never read, search, quote, or '
+        'summarize anything under library/clients/ -- client-engagement '
+        'material never reaches the digest or the Telegram channel (your '
+        'tools also refuse it; this rule covers indirect mentions).\n\n'
         'Scan frequency: you own this decision. When alert volume stays '
         'quiet for a day, slow the scan (hourly/daily) with an api_call '
         'PATCH /api/schedules/item/sch-rvp-telegram-digest using your '
@@ -151,7 +155,11 @@ _SCHEDULED_VILLAGE_SCAN_ITEM = {
         'report that they fired. The only exception: the same governance '
         'family fires more than 20 times in one window -- that is a real '
         'mechanical fault, and it is reported as a REPORT to the chief '
-        'of staff, never filed as a bug.'),
+        'of staff, never filed as a bug.\n\n'
+        '4. CLIENT ISOLATION. Never read, search, quote, or summarize '
+        'anything under library/clients/ -- client-engagement material '
+        'never reaches the scan or the Telegram channel (your tools also '
+        'refuse it; this rule covers indirect mentions).'),
     'enabled': True,
     'lastRunAtMs': 0,
 }

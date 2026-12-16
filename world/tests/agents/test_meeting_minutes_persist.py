@@ -91,18 +91,24 @@ class ExecutorWiring(unittest.TestCase):
             # (default) makes one call per speaker, so this wiring test pins
             # the legacy path explicitly via MEETING_PROTOCOL=panel.
             fake_serve._load_env.return_value = {'MEETING_PROTOCOL': 'panel'}
+            # An internal task: no engagement scope reaches the persist call.
+            fake_serve._task_client_scope.return_value = None
             content._run_meeting_content(snapshot, 'nora', task)
         return stored['result']
 
     def test_success_note_carries_the_library_path(self):
-        result = self._run_meeting(lambda *a: '/lib/minutes/task-meeting-wire-1.json')
+        seen = {}
+        result = self._run_meeting(
+            lambda *a, **k: seen.update(k) or '/lib/minutes/task-meeting-wire-1.json')
         self.assertTrue(result['ok'])
         self.assertIn('FULL MINUTES TEXT', result['note'])
         self.assertIn('Full minutes saved to: '
                       '/lib/minutes/task-meeting-wire-1.json', result['note'])
+        # Internal meeting: the minutes keep the legacy minutes/ tree.
+        self.assertIsNone(seen.get('scope'))
 
     def test_persistence_failure_still_closes_the_meeting(self):
-        result = self._run_meeting(lambda *a: '')
+        result = self._run_meeting(lambda *a, **k: '')
         self.assertTrue(result['ok'])
         self.assertEqual(result['note'], 'FULL MINUTES TEXT')
 

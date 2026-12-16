@@ -739,12 +739,15 @@ def _run_meeting_rounds(task, title, agenda, source_block, facilitator_name,
         else:
             return None
     # ELI-38/39: persist the FULL record to the Library and point the note
-    # at the file. Fail-open on the write, like the legacy path.
+    # at the file. Fail-open on the write, like the legacy path. A
+    # client-scoped meeting's minutes land inside the engagement's
+    # namespace (clients/<scope>/minutes/) so the read guard protects them.
     note = ('[DETERMINISTIC PANEL TRANSCRIPT -- one speaker per turn]\n\n'
             + transcript_text + '\n\n---\n\n' + minutes)
     try:
         import agents.minutes_persist as _minutes_persist
-        saved = _minutes_persist.persist_meeting_minutes(task_id, note)
+        saved = _minutes_persist.persist_meeting_minutes(
+            task_id, note, scope=_serve._task_client_scope(task))
         if saved:
             note += f'\n\nFull minutes saved to: {saved}'
     except Exception:
@@ -890,10 +893,11 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
         # truncated by downstream digests -- persist the FULL minutes to
         # the Library and point the note at the file so any agent can
         # re-read the discussion verbatim. Fail-open: a Library write
-        # failure must not fail the meeting close.
+        # failure must not fail the meeting close. Client-scoped meetings
+        # relocate into the engagement's namespace (the read guard).
         import agents.minutes_persist as _minutes_persist
         saved = _minutes_persist.persist_meeting_minutes(
-            task.get('id'), minutes)
+            task.get('id'), minutes, scope=_serve._task_client_scope(task))
         note = minutes + (f'\n\nFull minutes saved to: {saved}'
                           if saved else '')
         _sim_module._store_content_result(task.get('id'), {

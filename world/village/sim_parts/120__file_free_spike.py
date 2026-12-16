@@ -461,6 +461,7 @@ def _queue_refined_meeting(state, req, pending):
     named scribe convenes the meeting regardless of the team's load.
     The spend ceiling + band were already priced onto the request by
     the groomer's budget calc."""
+    import serve
     roster_ids = {d.get('id') for d in (state.get('agentRoster') or [])
                   if d.get('id')}
     filed_by = req.get('filedBy')
@@ -470,10 +471,49 @@ def _queue_refined_meeting(state, req, pending):
         facilitator = filed_by if filed_by in roster_ids else scrum_master_id
     attendees = _resolve_meeting_attendees(state, req.get('attendees'),
                                            req.get('teamId'), facilitator)
+    # Client-engagement scoping (operator rental model, 2026-12-16): a
+    # meeting over client material is staffed ONLY by agents cleared for
+    # that engagement (player/admin cross). The agenda names the scope, so
+    # the meeting executor derives it back from the task and relocates the
+    # minutes into the engagement's namespace. An engagement with no
+    # cleared staff does not convene: fail closed rather than seat
+    # uncleared agents around client material.
+    scope = serve._task_client_scope(req)
+    if scope:
+        roster_by_id = {d.get('id'): d
+                        for d in (state.get('agentRoster') or []) if d.get('id')}
+
+        def _cleared(aid):
+            entry = roster_by_id.get(aid) or {}
+            if entry.get('isAdmin'):
+                return True
+            clients, _ = serve._agent_client_clearances(state, aid)
+            return scope in clients
+        attendees = [a for a in attendees if _cleared(a)]
+        if facilitator not in attendees:
+            if attendees:
+                _log_governance(state, facilitator, 'meeting_scope_refacilitated',
+                                {'scope': scope, 'from': facilitator,
+                                 'to': attendees[0]})
+                facilitator = attendees[0]
+            else:
+                _log_governance(state, scrum_master_id,
+                                'meeting_scope_unstaffed',
+                                {'scope': scope,
+                                 'request': req.get('id') or '',
+                                 'reason': 'no roster agent holds the '
+                                           'engagement clearance'})
+                return
     agenda = f"Filed by {filed_by} during backlog refinement. {req.get('reason')}"
     story = req.get('userStory')
     if story:
         agenda += f"\n\nUser story: {story}"
+    if scope:
+        agenda += (f"\n\nEngagement scope: this meeting concerns client "
+                   f"material under clients/{scope}/. Every attendee is "
+                   "cleared for it; keep the client's material inside this "
+                   "meeting and its minutes, and never paste it into shared "
+                   "rooms or channel chat.")
     criteria = req.get('acceptanceCriteria')
     if criteria:
         # The checklist IS the meeting's substance: without it the scribe

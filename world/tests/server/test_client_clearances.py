@@ -274,5 +274,169 @@ class ContaminationGate(unittest.TestCase):
             'archive/report.md', 'sources: clients/anything/x.md'))
 
 
+class TaskScope(unittest.TestCase):
+    """_task_client_scope: a task's engagement derives from the
+    client-namespace references in its OWN fields, so every surface that
+    classifies client work (memory placement, meeting staffing, minutes
+    location) stays consistent with the paths the task names."""
+
+    def test_scope_from_source_paths(self):
+        task = {'sourcePaths': ['clients/acme/brief.md', 'findings/x.md']}
+        self.assertEqual(serve._task_client_scope(task), 'acme')
+
+    def test_scope_from_instructions(self):
+        task = {'instructions': 'Read clients/globex/spec.md and report.'}
+        self.assertEqual(serve._task_client_scope(task), 'globex')
+
+    def test_ambiguous_two_clients_is_none(self):
+        task = {'sourcePaths': ['clients/acme/a.md', 'clients/globex/b.md']}
+        self.assertIsNone(serve._task_client_scope(task))
+
+    def test_internal_task_is_none(self):
+        self.assertIsNone(serve._task_client_scope(
+            {'instructions': 'read findings/x.md', 'sourcePaths': ['archive/y.md']}))
+        self.assertIsNone(serve._task_client_scope(None))
+
+
+class MeetingStaffing(unittest.TestCase):
+    """A meeting over client material is staffed only by cleared agents
+    (player/admin cross); the agenda names the scope so the meeting
+    executor relocates the minutes; an engagement with no cleared staff
+    does not convene (fail closed)."""
+
+    def _state(self):
+        return {'agentRoster': [
+            {'id': 'acme-lead', 'name': 'Lead',
+             'clientClearances': ['acme']},
+            {'id': 'boss', 'name': 'Boss', 'isAdmin': True},
+            {'id': 'intern', 'name': 'Intern'},
+        ]}
+
+    def _req(self, **over):
+        req = {'id': 'iss-x', 'title': 'Engagement sync', 'filedBy': 'boss',
+               'facilitatorId': 'intern',
+               'attendees': ['acme-lead', 'boss', 'intern'],
+               'teamId': None,
+               'summary': 'work over clients/acme/brief.md',
+               'reason': 'discuss the brief', 'userStory': '',
+               'acceptanceCriteria': '', 'never': '', 'sourceFiles': [],
+               'budgetUsd': None, 'budgetBand': None, 'lane': None}
+        req.update(over)
+        return req
+
+    def _queue(self, state, req):
+        captured = []
+
+        def fake_queue(_state, items):
+            captured.extend(items)
+
+        with unittest.mock.patch.object(sim, 'queue_work', fake_queue):
+            sim._queue_refined_meeting(state, req,
+                                       {'scrumMasterId': 'boss'})
+        return captured
+
+    def test_uncleared_attendees_filtered_facilitator_swapped(self):
+        captured = self._queue(self._state(), self._req())
+        self.assertEqual(len(captured), 1)
+        item = captured[0]
+        self.assertNotIn('intern', item['attendees'])
+        self.assertIn('acme-lead', item['attendees'])
+        self.assertIn('boss', item['attendees'])
+        # The uncleared facilitator loses the pin to a cleared attendee.
+        self.assertEqual(item['facilitatorId'], 'acme-lead')
+        self.assertIn('clients/acme/', item['instructions'])
+
+    def test_unstaffed_engagement_does_not_convene(self):
+        state = self._state()
+        del state['agentRoster'][0]['clientClearances']
+        state['agentRoster'][0]['id'] = 'unrelated'
+        req = self._req(attendees=['unrelated'], facilitatorId='unrelated')
+        captured = self._queue(state, req)
+        self.assertEqual(captured, [])
+
+    def test_admin_facilitator_keeps_the_pin(self):
+        req = self._req(facilitatorId='boss',
+                        attendees=['acme-lead', 'boss'])
+        captured = self._queue(self._state(), req)
+        self.assertEqual(captured[0]['facilitatorId'], 'boss')
+
+    def test_internal_meetings_are_untouched(self):
+        req = self._req(summary='tank retro',
+                        attendees=['acme-lead', 'boss', 'intern'],
+                        facilitatorId='intern')
+        captured = self._queue(self._state(), req)
+        self.assertEqual(len(captured), 1)
+        self.assertIn('intern', captured[0]['attendees'])
+        self.assertEqual(captured[0]['facilitatorId'], 'intern')
+
+
+class MinutesRelocation(unittest.TestCase):
+    def test_scoped_minutes_live_in_the_client_namespace(self):
+        import agents.minutes_persist as mp
+        path = mp.minutes_path('task-1', scope='acme')
+        self.assertIn(os.path.join('clients', 'acme', 'minutes'), path)
+        self.assertIn('task-1.json', path)
+
+    def test_internal_minutes_unchanged(self):
+        import agents.minutes_persist as mp
+        self.assertIn(os.path.join('minutes', 'task-1.json'),
+                      mp.minutes_path('task-1'))
+
+
+class DigestIsolation(unittest.TestCase):
+    """Both standing scan items name the rule: client material never
+    reaches the digest or the Telegram channel (belt; the read/search
+    guards are the suspenders)."""
+
+    def test_digest_and_scan_items_name_the_isolation_rule(self):
+        self.assertIn('library/clients/',
+                      sim._SCHEDULED_SEED_ITEM['instructions'])
+        self.assertIn('library/clients/',
+                      sim._SCHEDULED_VILLAGE_SCAN_ITEM['instructions'])
+
+
+class HybridMemoryInheritance(unittest.TestCase):
+    """Client-scoped work memory relocates into the engagement's namespace
+    (read guard protects it) and is never semantically embedded: the rag
+    index is a tank-wide retrieval surface, and findability is the leak
+    file relocation cannot fix."""
+
+    def setUp(self):
+        self._old_library = serve.LIBRARY_DIR
+        serve.LIBRARY_DIR = tempfile.mkdtemp(prefix='think-tank-clr-hybrid-')
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(serve.LIBRARY_DIR, ignore_errors=True)
+        serve.LIBRARY_DIR = self._old_library
+
+    def test_scoped_task_memory_lands_in_the_client_tree(self):
+        task = {'id': 'task-c1', 'title': 'Engagement work',
+                'instructions': 'read clients/acme/brief.md'}
+        path = content._hybrid_memory_path('ruth', task)
+        self.assertIn(os.path.join('clients', 'acme'), path)
+        self.assertTrue(content._hybrid_memory_append(
+            'ruth', task, 'plan: read the brief first'))
+        digest = content._hybrid_memory_digest('ruth', task)
+        self.assertIn('plan: read the brief first', digest)
+
+    def test_internal_task_memory_stays_flat(self):
+        task = {'id': 'task-i1', 'title': 'Internal work',
+                'instructions': 'read findings/x.md'}
+        path = content._hybrid_memory_path('ruth', task)
+        self.assertNotIn('clients', path.split(os.sep)[-3:-1])
+        self.assertTrue(content._hybrid_memory_append('ruth', task, 'note'))
+        self.assertIn('task-i1.md', path)
+
+    def test_scoped_memory_is_never_embedded(self):
+        task = {'id': 'task-c2', 'title': 'Engagement work',
+                'instructions': 'read clients/globex/spec.md'}
+        with unittest.mock.patch.object(serve, '_rag_ensure_table') as t, \
+                unittest.mock.patch.object(serve, '_rag_embed') as e:
+            content._hybrid_embed_memory('ruth', task, 'secret plan text')
+            t.assert_not_called()
+            e.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

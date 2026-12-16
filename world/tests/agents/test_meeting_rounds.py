@@ -30,7 +30,7 @@ SOURCE = ('--- source.md ---\n'
 class MeetingRounds(unittest.TestCase):
     """_run_meeting_content under MEETING_PROTOCOL=rounds (the default)."""
 
-    def _run(self, reply_for, persist=lambda *a: '/lib/m.json', env=None,
+    def _run(self, reply_for, persist=lambda *a, **k: '/lib/m.json', env=None,
              task=None):
         import content
         stored = {}
@@ -63,6 +63,8 @@ class MeetingRounds(unittest.TestCase):
             fake_serve._resolve_model_tier.return_value = 'vendor/model'
             fake_serve._task_budget_spent.return_value = (0.0, 0)
             fake_serve._load_env.return_value = env
+            # Internal test task: no engagement scope on the persist call.
+            fake_serve._task_client_scope.return_value = None
             content._run_meeting_content(snapshot, 'nora', task)
         return stored
 
