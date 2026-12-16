@@ -402,6 +402,32 @@ class CodingAndReviewTest(_Base):
             content._run_coding_content(_snapshot(), 'cora', task)
         return store
 
+    def test_coding_credits_pause_marks_result(self):
+        # Operator directive (2026-12-16): a staged-coding run that dies on
+        # the credits pause must ride the sim's credits_pause_requeue path,
+        # not the failure ledger -- the result carries creditsPaused so the
+        # sim can requeue it quietly instead of counting a repair failure.
+        task = {'id': 't1', 'title': 'T', 'projectLabel': 'P'}
+
+        class _Paused(Exception):
+            credits_paused = True
+
+        with unittest.mock.patch('serve._http_json',
+                                 side_effect=_http_router([])), \
+             unittest.mock.patch('serve._coding_tier_slug',
+                                 return_value='code'), \
+             unittest.mock.patch('serve.get_or_create_agent_key',
+                                 return_value='k'), \
+             unittest.mock.patch.object(
+                 content, '_run_coding_content_inner',
+                 side_effect=_Paused('OpenRouter credits are exhausted')), \
+             unittest.mock.patch('sim._store_content_result') as store:
+            content._run_coding_content(_snapshot(), 'cora', task)
+        stored = store.call_args[0][1]
+        self.assertFalse(stored.get('ok'))
+        self.assertTrue(stored.get('creditsPaused'))
+        self.assertTrue(stored.get('infra'))
+
     def test_coding_exit_nonzero_detail(self):
         cmd = "cat > index.html << 'EOF'\n<html></html>\nEOF"
         store = self._coding(

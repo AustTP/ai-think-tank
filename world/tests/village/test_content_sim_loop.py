@@ -384,6 +384,80 @@ class TaskCycleTest(_Base):
             not item.get('reissueOf') for item in state['workQueue']))
         self.assertEqual(state['tasks']['t1']['status'], 'failed')
 
+    def test_task_cycle_credits_pause_requeues_quietly(self):
+        # Operator directive (2026-12-16): a content run that ended on the
+        # credits pause is NOT a work failure. The card re-queues on a long
+        # backoff (30 min) with no repair-failure record, no worker-streak
+        # help signal, and no pattern-guard input, so a funding outage cannot
+        # feed a death spiral or a pattern freeze.
+        now = 1_700_000_000.0
+        task = {'id': 't1', 'title': 'Fix story', 'status': 'working',
+                'workUntil': now + 100, 'assignedTo': 'cora',
+                '_contentInFlight': True,
+                'reportPath': 'archive/1-report-t1.md'}
+        state = self._state(task)
+        sim._store_content_result('t1', {
+            'ok': False, 'creditsPaused': True, 'infra': True,
+            'note': 'Staged coding failed; OpenRouter credits are exhausted.'})
+        self._cycle_patches()
+        with unittest.mock.patch.object(sim, 'send_agent_off_duty'), \
+             unittest.mock.patch.object(sim, '_log_governance'), \
+             unittest.mock.patch.object(sim, '_worker_stuck_help_signal') as help_sig, \
+             unittest.mock.patch('serve.tier_value_ratios',
+                                 side_effect=RuntimeError('boom')):
+            sim._task_cycle(state, now=now, grid={}, doors={})
+        reissued = state['workQueue'][0]
+        self.assertEqual(reissued.get('reissueOf'), 't1')
+        self.assertGreaterEqual(reissued.get('notBefore') or 0,
+                                int(now * 1000) + 1_799_000)
+        # "Exactly as it was": the coding lane's resume state (staged
+        # workspace pointers) survives the pause, so the retry resumes the
+        # saved tree instead of staging fresh.
+        self.assertEqual(reissued.get('reportPath'), 'archive/1-report-t1.md')
+        self.assertNotIn('t1', state['tasks'])
+        self.assertFalse(state['agents']['cora']['busy'])
+        self.assertEqual(state.get('_repairFailureLog') or [], [])
+        help_sig.assert_not_called()
+
+    def test_task_cycle_credits_pause_parks_fail_closed(self):
+        # The valve: after 12 quiet parks (6h at the 30-min backoff) the
+        # paused card stops requeueing and rides the manual-attention path.
+        now = 1_700_000_000.0
+        task = {'id': 't1', 'title': 'Fix story', 'status': 'working',
+                'workUntil': now + 100, 'assignedTo': 'cora',
+                '_contentInFlight': True, '_creditsParks': 12,
+                'taskType': 'bug'}
+        state = self._state(task)
+        sim._store_content_result('t1', {
+            'ok': False, 'creditsPaused': True, 'infra': True,
+            'note': 'Staged coding failed; OpenRouter credits are exhausted.'})
+        self._cycle_patches()
+        with unittest.mock.patch.object(sim, 'send_agent_off_duty'), \
+             unittest.mock.patch.object(sim, '_log_governance'), \
+             unittest.mock.patch.object(sim, '_release_agent_after_failure'), \
+             unittest.mock.patch.object(sim, '_send_back_after_failure'), \
+             unittest.mock.patch.object(sim, 'pick_free_spot',
+                                        return_value={'x': 1.0, 'y': 1.0}), \
+             unittest.mock.patch('serve.tier_value_ratios',
+                                 side_effect=RuntimeError('boom')):
+            sim._task_cycle(state, now=now, grid={}, doors={})
+        self.assertTrue(all(
+            not item.get('reissueOf') for item in state['workQueue']))
+        self.assertEqual(state['tasks']['t1']['status'], 'failed')
+
+    def test_peer_gate_skips_parentless_review_cards(self):
+        # A review/QA card with no parent is itself a verdict worker or a
+        # problem report -- it is never gated as an author. Gating it means
+        # reviewers review the review (live 2026-12-16: the 'rejected
+        # rejections' pattern freeze tripped on the scan's PROBLEM 1 card).
+        self.assertFalse(sim._peer_gated_lane({'taskType': 'review'}))
+        self.assertFalse(sim._peer_gated_lane({'taskType': 'qa'}))
+        self.assertTrue(sim._peer_gated_lane(
+            {'taskType': 'review', 'reviewOf': 't0',
+             'room': 'pressoffice'}))
+        self.assertFalse(sim._peer_gated_lane(
+            {'taskType': 'bug', 'room': 'pressoffice'}))
+
     def test_task_cycle_grace_log_except(self):
         now = 1_700_000_000.0
         task = {'id': 't1', 'title': 'T', 'status': 'working',

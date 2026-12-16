@@ -9,6 +9,14 @@ TRANSIENT_MARKERS = (
 
 
 def _is_transient(note, result):
+    # A credits pause is NOT a transport fault (operator directive
+    # 2026-12-16): the retry ladder must not claim it. Every retry would
+    # re-hit the empty balance, run out its attempt cap, and leave a
+    # 'transport_retry_limit' blocked story -- and the repeated failures
+    # fed the death-spiral surface while every account was dry (live
+    # 2026-12-16). The sim's credits_pause_requeue path owns these results.
+    if result.get('creditsPaused'):
+        return False
     if result.get('infra') is True:
         return 'queued'
     lower = note.lower()

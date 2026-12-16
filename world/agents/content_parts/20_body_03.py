@@ -811,6 +811,13 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
         except Exception as error:
             result = {'ok': False,
                       'note': 'Staged coding failed; existing workspace preserved: ' + str(error)}
+            # A credits pause must ride the sim's credits_pause_requeue path
+            # (quiet requeue, no failure accounting), not the failure ledger
+            # (operator directive 2026-12-16: the pause storm fed a HOT
+            # PROBLEM card and a pattern freeze while every account was dry).
+            if getattr(error, 'credits_paused', False):
+                result['creditsPaused'] = True
+                result['infra'] = True
             if stage is not None:
                 # The failure path (transport death mid-loop) must checkpoint
                 # too: resume validation needs the .repair.json manifest, and

@@ -207,6 +207,15 @@ def _peer_gated_lane(task):
     to re-arm."""
     if task.get('skillReview') or task.get('distill') or task.get('research'):
         return False
+    if task.get('taskType') in ('review', 'qa') and not task.get('reviewOf'):
+        # A review/QA card with no parent is itself a verdict worker or a
+        # problem report -- it is never gated as an author. Gating it means
+        # reviewers review the review (live 2026-12-16: reviewers kept
+        # rejecting the scan's "Review: PROBLEM 1" card, tripping the
+        # 'rejected rejections' pattern freeze; the standing team lesson
+        # already says the review workflow applies to implementation cards,
+        # not Review cards).
+        return False
     return _deliverable_room(task.get('room')) and task.get('taskType') not in NON_GATED_LANES
 
 

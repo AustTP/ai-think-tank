@@ -1690,20 +1690,34 @@ def _task_cycle(state, now=None, grid=None, doors=None, task_id_holder=None):
                 if result.get('creditsPaused'):
                     # No credits, no work. Release the worker and put the card
                     # back exactly as it was; the pause guard stops the next
-                    # assignment until the balance is restored.
+                    # assignment until the balance is restored. Fixed 30-min
+                    # backoff with a 12-park valve (6h): quietly waiting out a
+                    # funding outage, and after the valve the card rides the
+                    # manual-attention path instead of parking forever
+                    # (operator directive 2026-12-16: the pause must never
+                    # feed the failure ledger, the worker streaks, or the
+                    # death-spiral surface).
                     task['_contentInFlight'] = False
-                    _requeue_paused_work(state, task, now_ms)
-                    tid = task.get('id')
-                    if tid in (state.get('tasks') or {}):
-                        del state['tasks'][tid]
-                    a['task'] = None
-                    a['busy'] = False
-                    a['inRoom'] = None
-                    a['visible'] = True
-                    _log_governance(state, 'admin', 'credits_pause_requeue',
-                                    {'task': tid, 'title': (task.get('title') or '')[:120]})
-                    send_agent_off_duty(state, aid, doors, grid)
-                    continue
+                    parks = int(task.get('_creditsParks') or 0)
+                    if parks >= 12:
+                        pass  # valve: ride the normal failure path
+                    else:
+                        task['_creditsParks'] = parks + 1
+                        _requeue_paused_work(state, task, now_ms,
+                                             backoff_ms=1_800_000)
+                        tid = task.get('id')
+                        if tid in (state.get('tasks') or {}):
+                            del state['tasks'][tid]
+                        a['task'] = None
+                        a['busy'] = False
+                        a['inRoom'] = None
+                        a['visible'] = True
+                        _log_governance(state, 'admin', 'credits_pause_requeue',
+                                        {'task': tid,
+                                         'title': (task.get('title') or '')[:120],
+                                         'parks': parks})
+                        send_agent_off_duty(state, aid, doors, grid)
+                        continue
                 # Bot Ops / shadow mode: a dry-run task ships nothing. Capture the
                 # outcome to the shadow ledger and release the agent, skipping the
                 # peer gate / quality gate / credits entirely.
