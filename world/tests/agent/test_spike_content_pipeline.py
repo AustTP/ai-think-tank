@@ -212,7 +212,9 @@ class SpikeContent(unittest.TestCase):
         self.assertTrue(loop.called)
         args, kwargs = loop.call_args
         model, messages, tools, execute_tool = args[:4]
-        self.assertEqual(model, 'mid-tier-slug')
+        # OPERATOR DIRECTIVE (2026-12-16): the spike EXECUTE loop rides the
+        # low band (the plan/synthesize bookends keep the mid/high slug).
+        self.assertEqual(model, 'low-tier-slug')
         tool_names = {t['function']['name'] for t in tools}
         self.assertIn('browse_page', tool_names)
         # Spikes can produce a real deliverable now, not just prose --
