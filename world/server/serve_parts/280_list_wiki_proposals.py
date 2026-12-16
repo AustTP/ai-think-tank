@@ -672,9 +672,16 @@ def _safe_library_path(rel_path):
     # single leading 'library/' component when the remainder resolves
     # inside the Library; the traversal guard below still applies to the
     # final target either way.
-    if rel.startswith('library/') and os.path.isfile(
-            os.path.join(base, rel[len('library/'):])):
-        rel = rel[len('library/'):]
+    # Unconditional for NEW files too (live 2026-12-16): the old
+    # isfile-gated strip only worked on reads of EXISTING files -- a spike
+    # writing library/findings/arxiv-title-triage-2026-09.md (the path its
+    # own contract names verbatim) created library/library/findings/...
+    # three runs in a row, and the completion gate correctly refused to
+    # close on a deliverable that was never at its named path.
+    if rel.startswith('library/'):
+        stripped = rel[len('library/'):]
+        if stripped and stripped != rel and not stripped.startswith('library/'):
+            rel = stripped
     target = os.path.normpath(os.path.join(base, rel))
     if target != base and not target.startswith(base + os.sep):
         return None
