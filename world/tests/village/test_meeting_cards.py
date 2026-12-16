@@ -486,6 +486,8 @@ class MeetingExecutor(unittest.TestCase):
                                return_value=(0.10, 5)), \
              mock.patch.object(content._serve, '_resolve_model_tier',
                                return_value=tier), \
+             mock.patch.object(content._serve, '_load_env',
+                               return_value={'MEETING_PROTOCOL': 'panel'}), \
              mock.patch.object(content._serve, '_call_openrouter_sync',
                                return_value=(completion
                                              if completion is not None
@@ -521,6 +523,8 @@ class MeetingExecutor(unittest.TestCase):
                                return_value=False), \
              mock.patch.object(content._serve, '_resolve_model_tier',
                                return_value='test-tier'), \
+             mock.patch.object(content._serve, '_load_env',
+                               return_value={'MEETING_PROTOCOL': 'panel'}), \
              mock.patch.object(content._serve, '_call_openrouter_sync',
                                side_effect=fake_call), \
              mock.patch.object(sim, '_store_content_result'):
@@ -683,6 +687,8 @@ class MeetingExecutor(unittest.TestCase):
                                return_value=False), \
              mock.patch.object(content._serve, '_resolve_model_tier',
                                return_value='test-tier'), \
+             mock.patch.object(content._serve, '_load_env',
+                               return_value={'MEETING_PROTOCOL': 'panel'}), \
              mock.patch.object(content._serve, '_call_openrouter_sync',
                                side_effect=fake_call), \
              mock.patch.object(sim, '_store_content_result') as stored:
@@ -764,6 +770,8 @@ class MeetingExecutor(unittest.TestCase):
                                    return_value=False), \
                  mock.patch.object(content._serve, '_resolve_model_tier',
                                    return_value='test-tier'), \
+                 mock.patch.object(content._serve, '_load_env',
+                                   return_value={'MEETING_PROTOCOL': 'panel'}), \
                  mock.patch.object(content._serve, '_call_openrouter_sync',
                                    side_effect=fake_call), \
                  mock.patch.object(sim, '_store_content_result'):

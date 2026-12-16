@@ -541,6 +541,217 @@ def _meeting_source_material(agenda):
             + '\n\n'.join(parts))
 
 
+# Deterministic panel protocol (operator, 2026-12-16): the legacy meeting
+# executor is ONE model call role-playing every attendee, which is
+# structurally hallucination-prone -- live, the low band invented papers
+# ("Paper 12"), tank components ("Context_Manager"), and owners that exist
+# nowhere, and the mid band failed its call outright. The round-based
+# protocol instead convenes the panel ONE SPEAKER PER CALL: every turn is
+# prompted only as that speaker, sees the real transcript so far, and any
+# citation-style id it names is mechanically checked against the READ:
+# source (one grounded rewrite, then an explicit ungrounded flag). The
+# scribe then writes minutes ONLY from the collected turns, and its own
+# citations are validated the same way -- a scribe that keeps inventing
+# citations writes nothing rather than a plausible fiction. No single call
+# can hallucinate the other attendees, and the mechanical id check keeps
+# fabricated references out of the record even when a speaker drifts.
+# MEETING_PROTOCOL=rounds (default) | panel (legacy single-call scribe).
+_MEETING_TURN_MAX_SPEAKERS = 11
+_MEETING_GROUNDING_RE = re.compile(r'\b\d{4}\.\d{4,5}\b')
+
+
+def _meeting_protocol():
+    try:
+        return str(_serve._load_env().get(
+            'MEETING_PROTOCOL', 'rounds')).strip().lower()
+    except Exception:
+        return 'rounds'
+
+
+def _grounding_ids(text):
+    """Citation-style ids present in a text (the mechanical grounding set)."""
+    return set(_MEETING_GROUNDING_RE.findall(text or ''))
+
+
+def _meeting_turn_reply(role, speaker_name, facilitator_name, title, agenda,
+                        source_block, transcript_text, task_id,
+                        attendee_names, optional_ctx, request_ctx,
+                        screen_ctx, violation=None):
+    """One panel turn: a single model call that may speak ONLY as
+    `speaker_name`. role: 'open' (facilitator frames the agenda), 'position'
+    (an attendee states their view), 'retry' (a grounded rewrite after a
+    fabricated citation), 'scribe' (the minutes, from the transcript only).
+    Returns '' on failure -- never raises."""
+    if role == 'scribe':
+        purpose = (f'Synthesize the meeting minutes from the panel transcript: '
+                   f'{title[:160]}')
+        max_tokens = 1600
+    else:
+        purpose = f'Panel speaker turn for a think tank meeting: {title[:160]}'
+        max_tokens = 350
+    tier_slug = _serve._resolve_model_tier(purpose)
+    if not tier_slug:
+        return ''
+    roster = ', '.join(attendee_names) or '(none)'
+    if role == 'scribe':
+        minutes_guide = skill_prompts.load_skill_prompt(
+            'meeting-minutes', fallback=_MEETING_MINUTES_FALLBACK)
+        system = (
+            'You are the scribe for a think tank panel meeting. The panel has '
+            'already happened: the transcript below contains every turn the '
+            'attendees actually spoke, one speaker per turn. Follow this '
+            f'playbook:\n\n{minutes_guide}\n\n'
+            'Hard rules: use ONLY the transcript; never invent a turn, a '
+            'speaker, a paper id, a component, or an owner that is not in it; '
+            'every citation you write must appear in the transcript or the '
+            'source material.')
+        user = (f"Meeting: {title}\n\n{request_ctx}{screen_ctx}"
+                f"Agenda:\n{agenda or '(none given)'}"
+                f"{source_block}\n\n"
+                f"Facilitator: {facilitator_name}\n"
+                f"Attendees: {roster}\n"
+                + optional_ctx +
+                f"Transcript (verbatim turns):\n{transcript_text}\n\n"
+                'Write the minutes now.')
+    else:
+        system = (
+            f'You are {speaker_name}, a member of a think tank panel meeting '
+            f'facilitated by {facilitator_name}. Speak ONLY as {speaker_name}: '
+            "never write another attendee's lines, never invent a speaker "
+            'label. Be grounded: cite paper ids ONLY from the SOURCE material '
+            'below; if you have nothing to add, reply exactly "(pass)". '
+            'Keep it under 150 words.')
+        if role == 'open':
+            ask = ('You convene the meeting. Frame what the panel must decide '
+                   'and in what order, in your own voice.')
+        elif role == 'retry':
+            ask = ('Rewrite your position, GROUNDED: your previous turn cited '
+                   f'{", ".join(sorted(violation or ["it"]))}, which do NOT '
+                   'appear in the source. Cite only ids that appear in the '
+                   'source, or none.')
+        else:
+            ask = ('Give YOUR position on the agenda: one thing worth '
+                   'integrating (name the concrete tank component it would '
+                   'improve), one thing to reject, and one honest skepticism '
+                   'line. Respond to what other speakers actually said; do '
+                   'not repeat them.')
+        user = (f"Meeting: {title}\n\n{request_ctx}{screen_ctx}"
+                f"Agenda:\n{agenda or '(none given)'}"
+                f"{source_block}\n\n"
+                f"Facilitator: {facilitator_name}\n"
+                f"Attendees: {roster}\n"
+                + optional_ctx +
+                (f"Transcript so far:\n{transcript_text}\n\n"
+                 if transcript_text else '')
+                + ask)
+    reply = _plain_completion(tier_slug, [
+        {'role': 'system', 'content': system},
+        {'role': 'user', 'content': user},
+    ], max_tokens, service='meeting', task_id=task_id)
+    return (reply or '').strip()
+
+
+def _meeting_speaking_turn(role, speaker_name, facilitator_name, title, agenda,
+                           source_block, transcript_text, task_id,
+                           attendee_names, optional_ctx, request_ctx,
+                           screen_ctx, grounding):
+    """One grounded turn with one mechanical retry: returns (text, ungrounded).
+    A turn whose citations are absent from the source gets one rewrite; a
+    rewrite that still drifts is returned flagged so the scribe may not use
+    it for decisions."""
+    reply = _meeting_turn_reply(
+        role, speaker_name, facilitator_name, title, agenda, source_block,
+        transcript_text, task_id, attendee_names, optional_ctx, request_ctx,
+        screen_ctx)
+    if not reply:
+        return '', False
+    bad = _grounding_ids(reply) - grounding
+    if not bad:
+        return reply, False
+    retry = _meeting_turn_reply(
+        'retry', speaker_name, facilitator_name, title, agenda, source_block,
+        transcript_text, task_id, attendee_names, optional_ctx, request_ctx,
+        screen_ctx, violation=bad)
+    final = retry if retry else reply
+    return final, bool(_grounding_ids(final) - grounding)
+
+
+def _run_meeting_rounds(task, title, agenda, source_block, facilitator_name,
+                        attendee_names, optional_ctx, request_ctx, screen_ctx):
+    """Convene the panel one speaker per call and write minutes from the real
+    transcript. Returns the card note (transcript + minutes) or None on a
+    fail-closed path (the operator directive: never fall back to the
+    single-call panel, which is the hallucination risk this replaces)."""
+    task_id = task.get('id')
+    speakers = [n for n in attendee_names if n != facilitator_name]
+    if len(speakers) > _MEETING_TURN_MAX_SPEAKERS:
+        speakers = speakers[:_MEETING_TURN_MAX_SPEAKERS]
+    grounding = _grounding_ids(source_block)
+    lines = []
+
+    def _emit(speaker, text, ungrounded):
+        if not text:
+            lines.append(f'{speaker}: (no response)')
+            return
+        lines.append(speaker + ': ' + text + (
+            '  [ungrounded citation -- excluded from decisions]'
+            if ungrounded else ''))
+
+    # 1. The facilitator opens: what must be decided, in what order.
+    text, ungrounded = _meeting_speaking_turn(
+        'open', facilitator_name, facilitator_name, title, agenda,
+        source_block, '', task_id, attendee_names, optional_ctx,
+        request_ctx, screen_ctx, grounding)
+    if not text:
+        return None
+    _emit(facilitator_name, text, ungrounded)
+    # 2. Every attendee speaks once, seeing only the real turns so far.
+    for name in speakers:
+        text, ungrounded = _meeting_speaking_turn(
+            'position', name, facilitator_name, title, agenda, source_block,
+            '\n\n'.join(lines), task_id, attendee_names, optional_ctx,
+            request_ctx, screen_ctx, grounding)
+        _emit(name, text, ungrounded)
+    spoke = sum(1 for line in lines
+                if not line.endswith('(no response)'))
+    if spoke < 2:
+        return None
+    # 3. The scribe writes minutes ONLY from the collected turns; its
+    # citations are validated against transcript + source, with one
+    # grounded rewrite. A scribe that keeps inventing citations writes
+    # nothing (fail-closed) instead of a plausible fiction.
+    transcript_text = '\n\n'.join(lines)
+    allowed = grounding | _grounding_ids(transcript_text)
+    minutes = _meeting_turn_reply(
+        'scribe', facilitator_name, facilitator_name, title, agenda,
+        source_block, transcript_text, task_id, attendee_names,
+        optional_ctx, request_ctx, screen_ctx)
+    if not minutes:
+        return None
+    bad = _grounding_ids(minutes) - allowed
+    if bad:
+        retry = _meeting_turn_reply(
+            'scribe', facilitator_name, facilitator_name, title, agenda,
+            source_block, transcript_text, task_id, attendee_names,
+            optional_ctx, request_ctx, screen_ctx, violation=bad)
+        if retry and not (_grounding_ids(retry) - allowed):
+            minutes = retry
+        else:
+            return None
+    # ELI-38/39: persist the FULL record to the Library and point the note
+    # at the file. Fail-open on the write, like the legacy path.
+    note = ('[DETERMINISTIC PANEL TRANSCRIPT -- one speaker per turn]\n\n'
+            + transcript_text + '\n\n---\n\n' + minutes)
+    try:
+        import agents.minutes_persist as _minutes_persist
+        saved = _minutes_persist.persist_meeting_minutes(task_id, note)
+        if saved:
+            note += f'\n\nFull minutes saved to: {saved}'
+    except Exception:
+        pass
+    return note
+
+
 def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
     """A MEETING card: the facilitator (task['facilitatorId'], falling
     back to the assigned agent) convenes the meeting and writes the
@@ -601,6 +812,29 @@ def _run_meeting_content(snapshot, agent_id, task, base_ctx=None):
             'taskSpendAttempts': attempts,
             'note': f'Meeting "{title}" was paused before it started: this task '
                     f'already used its full model-spend budget (${spent:.4f} spent).',
+        })
+        return
+    # Deterministic panel protocol (default). One speaker per call, grounded
+    # citations, scribe writes only from the real transcript. 'panel' env
+    # reverts to the legacy single-call scribe below. A meeting with no
+    # attendees BESIDES the facilitator has nothing to round-robin, so it
+    # stays on the legacy path.
+    if _meeting_protocol() != 'panel' and \
+            [n for n in attendee_names if n != facilitator_name]:
+        note = _run_meeting_rounds(
+            task, title, agenda, source_block, facilitator_name,
+            attendee_names, optional_ctx, request_ctx, screen_ctx)
+        if note is not None:
+            _sim_module._store_content_result(task.get('id'), {
+                'note': note, 'ok': True,
+            })
+            return
+        _sim_module._store_content_result(task.get('id'), {
+            'note': f'Meeting "{title}" was convened by {facilitator_name}, '
+                    'but the turn-based panel could not complete (a speaker '
+                    'or scribe call failed); no minutes were written. '
+                    'Fail-closed: no role-played substitute was written.',
+            'ok': False,
         })
         return
     tier_slug = _serve._resolve_model_tier(

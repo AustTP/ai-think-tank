@@ -87,6 +87,10 @@ class ExecutorWiring(unittest.TestCase):
             fake_serve._task_budget_exhausted.return_value = False
             fake_serve._resolve_model_tier.return_value = 'vendor/model'
             fake_serve._task_budget_spent.return_value = (0.0, 0)
+            # Legacy single-call scribe: the deterministic rounds protocol
+            # (default) makes one call per speaker, so this wiring test pins
+            # the legacy path explicitly via MEETING_PROTOCOL=panel.
+            fake_serve._load_env.return_value = {'MEETING_PROTOCOL': 'panel'}
             content._run_meeting_content(snapshot, 'nora', task)
         return stored['result']
 
