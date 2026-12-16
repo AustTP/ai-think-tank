@@ -117,23 +117,53 @@ def is_known_tool(name):
             or name.startswith(('read_', 'search_', 'list_', 'get_')))
 
 
+def _names_library_deliverable(task):
+    """True when the task's own contract names a library/ path as its
+    deliverable. A player-filed issue that names the exact file IS the
+    sanction for the generic Library write (live 2026-12-16: the spike
+    toolbelt advertises write_library_file, but spike cards mint with an
+    empty approvedTools grant -- every deliverable write was denied at the
+    loop and the sweep chains churned requeue after requeue without ever
+    landing their findings file)."""
+    import re as _re
+    blob = ' '.join(str(task.get(k) or '') for k in
+                    ('instructions', 'summary', 'title', 'goal',
+                     'description', 'userStory', 'note'))
+    for crit in (task.get('acceptanceCriteria') or []):
+        blob += ' ' + str(crit)
+    desc = task.get('description')
+    if isinstance(desc, dict):
+        blob += ' ' + ' '.join(str(v) for v in desc.values() if isinstance(v, str))
+        for crit in (desc.get('acceptanceCriteria') or []):
+            blob += ' ' + str(crit)
+    return bool(_re.search(r'library/[A-Za-z0-9_\-./]+', blob))
+
+
 def task_tool_policy(task):
     """Build the per-conversation allowlist for a task.
 
     Research and prepare tools are always allowed. A commit tool is allowed
-    only when the task carries `allowCommit` or lists it in `approvedTools`.
-    Code/review/QA pipeline tasks are trusted to use commit tools because their
-    job is to change the repository; research, report, supervisor, and ask
+    only when the task carries `allowCommit` or lists it in `approvedTools`
+    -- or, for `write_library_file`, when the task's own contract names a
+    library/ deliverable path (the named path is the sanction). Code/review/
+    QA pipeline tasks are trusted to use commit tools because their job is
+    to change the repository; research, report, supervisor, and ask
     conversations are not.
     """
     task = task or {}
     approved = {str(t) for t in (task.get('approvedTools') or []) if t}
     trusted_pipeline = task.get('taskType') in ('code', 'review', 'qa')
     allow_all = bool(task.get('allowCommit')) or trusted_pipeline
+    library_write_sanctioned = (task.get('taskType') == 'spike'
+                                and _names_library_deliverable(task))
 
     def policy(name):
         if tool_trust_tier(name) != 'commit':
             return True
-        return allow_all or name in approved
+        if allow_all or name in approved:
+            return True
+        if name == 'write_library_file' and library_write_sanctioned:
+            return True
+        return False
 
     return policy
