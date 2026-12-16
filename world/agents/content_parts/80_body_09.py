@@ -590,9 +590,9 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
         except Exception:
             pass
 
-    try:
-        execute_text, transcript = _run_spike_tool_loop_with_reflection(
-            tier_slug, reasoning_slug, messages, spike_tools, execute_tool,
+    def _execute_loop(execute_model):
+        return _run_spike_tool_loop_with_reflection(
+            execute_model, reasoning_slug, messages, spike_tools, execute_tool,
             # 2400 -> 4096: an ~8KB report passed as write_spike_report's JSON
             # `content` string needs more than 2400 tokens including the JSON
             # envelope. At 2400 the reply was cut mid-string, which produced an
@@ -605,25 +605,46 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
             conversation_policy=task_tool_policy(task),
             on_before_tools=_checkpoint_before,
             on_after_tools=_checkpoint_after)
-    except Exception as e:
-        # The credits pause is not a run failure: re-raise so the dispatch
-        # thread holds the card intact (030__dispatch_content_work) instead of
-        # recording a failed spike and churning the card (2026-11-05).
-        if getattr(e, 'credits_paused', False):
-            raise
+
+    def _record_model_failure(err):
         # A model-call failure (circuit-breaker RuntimeError, a 4xx, a network
         # blip) must never crash the spike executor or leave a half-baked
         # result -- record an honest not-ok like the empty-investigation path
         # below does, and bail. (without this, a tripped circuit
         # breaker propagated out of the tool loop and blew up the whole task.)
         _sim_module._store_content_result(task.get('id'), {
-            'note': f'Spiked "{backlog}", but the investigation could not run (model call failed): {e}', 'ok': False,
+            'note': f'Spiked "{backlog}", but the investigation could not run (model call failed): {err}', 'ok': False,
             'infra': True,
             'notifyPlayer': {'kind': 'spike_done',
                              'subject': f'[AI Think Tank] Spike came up empty: {backlog[:80]}',
-                             'body': f'{name} tried to spike "{backlog}" but the model call failed: {e}'},
+                             'body': f'{name} tried to spike "{backlog}" but the model call failed: {err}'},
         })
-        return
+
+    try:
+        execute_text, transcript = _execute_loop(tier_slug)
+    except Exception as e:
+        # The credits pause is not a run failure: re-raise so the dispatch
+        # thread holds the card intact (030__dispatch_content_work) instead of
+        # recording a failed spike and churning the card (2026-11-05).
+        if getattr(e, 'credits_paused', False):
+            raise
+        # Low-tier leg down (live 2026-12-16: the low pick deepseek was
+        # circuit-broken, every spike died on its first call and the failure
+        # path tombstoned the card done): one clean retry on the mid slug
+        # before recording the failure. The failed low run executed nothing
+        # worth keeping (the tool loop is read/fetch/write; the checkpoint
+        # machinery resumes the rest), so a fresh loop is replay-safe.
+        mid_slug = _serve._mid_tier_slug()
+        if not (mid_slug and mid_slug != tier_slug):
+            _record_model_failure(e)
+            return
+        try:
+            execute_text, transcript = _execute_loop(mid_slug)
+        except Exception as e2:
+            if getattr(e2, 'credits_paused', False):
+                raise
+            _record_model_failure(e2)
+            return
     # Ground truth from the transcript itself (not a side-channel counter) --
     # true whenever execute_tool actually ran at least once.
     investigated = any(m.get('role') == 'tool' for m in (transcript or []))

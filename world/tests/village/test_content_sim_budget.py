@@ -302,6 +302,91 @@ class ContentHelperTest(_Base):
                 _snapshot(), 'cora', {'id': 't1', 'title': 'T'})
         self.assertTrue(store.call_args[0][1].get('budgetExhausted'))
 
+    def test_spike_low_tier_failure_falls_back_to_mid(self):
+        # OPERATOR DIRECTIVE (2026-12-16): spikes ride the low tier -- but a
+        # dead cheap leg must not brick the run (live: the low pick was
+        # circuit-broken, every spike died on its first call and the failure
+        # path tombstoned the cards done with no deliverable). A hard model
+        # failure on the low slug retries the loop once on the mid slug.
+        models = []
+
+        def loop_by_model(model, messages, tools, execute_tool, **kwargs):
+            models.append(model)
+            if model == 'lowmodel':
+                raise RuntimeError('deepseek/deepseek-v4-1-flash is '
+                                   'temporarily circuit-broken')
+            transcript = [
+                {'role': 'assistant',
+                 'tool_calls': [{'id': 'c1', 'function': {
+                     'name': 'browse_page', 'arguments': '{}'}}]},
+                {'role': 'tool', 'tool_call_id': 'c1',
+                 'content': 'PAGE TEXT'},
+            ]
+            return ('done', transcript)
+
+        task = {'id': 't1', 'title': 'T'}
+        with unittest.mock.patch('serve._low_tier_slug',
+                                 return_value='lowmodel'), \
+             unittest.mock.patch('serve._mid_tier_slug',
+                                 return_value='midmodel'), \
+             unittest.mock.patch('serve._resolve_model_tier',
+                                 return_value='midmodel'), \
+             unittest.mock.patch('serve._task_budget_exhausted',
+                                 return_value=False), \
+             unittest.mock.patch('serve._call_agent_tool_loop',
+                                 side_effect=loop_by_model), \
+             unittest.mock.patch('serve._http_json',
+                                 side_effect=lambda *a, **k: {}), \
+             unittest.mock.patch('serve.wrap_external_content',
+                                 return_value=('w', 'n', 't', 'instr')), \
+             unittest.mock.patch('serve.log_action'), \
+             unittest.mock.patch('serve._local_file_tool',
+                                 return_value='ok'), \
+             unittest.mock.patch('serve._read_store_tool', return_value='ok'), \
+             unittest.mock.patch('serve._app_script_tool', return_value='ok'), \
+             unittest.mock.patch.object(sim, 'village_of_agent',
+                                        return_value='main'), \
+             unittest.mock.patch('serve._call_openrouter_sync',
+                                 return_value=_completion('final')), \
+             unittest.mock.patch('sim._store_content_result') as store:
+            content._run_spike_content(_snapshot(), 'cora', task)
+        self.assertEqual(models[0], 'lowmodel')
+        self.assertEqual(models[1], 'midmodel')
+        self.assertTrue(store.call_args[0][1].get('ok'))
+
+    def test_spike_low_tier_failure_no_mid_fallback_records_failure(self):
+        # When the spike already rides the mid slug (no low pick configured),
+        # a hard model failure records the honest not-ok instead of retrying
+        # the same model forever.
+        models = []
+
+        def loop_by_model(model, messages, tools, execute_tool, **kwargs):
+            models.append(model)
+            raise RuntimeError('circuit-broken')
+
+        task = {'id': 't1', 'title': 'T'}
+        with unittest.mock.patch('serve._low_tier_slug',
+                                 return_value=None), \
+             unittest.mock.patch('serve._mid_tier_slug',
+                                 return_value='midmodel'), \
+             unittest.mock.patch('serve._resolve_model_tier',
+                                 return_value='midmodel'), \
+             unittest.mock.patch('serve._task_budget_exhausted',
+                                 return_value=False), \
+             unittest.mock.patch('serve._call_agent_tool_loop',
+                                 side_effect=loop_by_model), \
+             unittest.mock.patch('serve._http_json',
+                                 side_effect=lambda *a, **k: {}), \
+             unittest.mock.patch('serve.log_action'), \
+             unittest.mock.patch('serve.get_or_create_agent_key',
+                                 return_value='k'), \
+             unittest.mock.patch('sim._store_content_result') as store:
+            content._run_spike_content(_snapshot(), 'cora', task)
+        self.assertEqual(models, ['midmodel'])
+        stored = store.call_args[0][1]
+        self.assertFalse(stored.get('ok'))
+        self.assertTrue(stored.get('infra'))
+
 
 class CodingAndReviewTest(_Base):
     def _coding(self, task, responses, **extra):
