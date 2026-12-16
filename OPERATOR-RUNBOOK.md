@@ -402,3 +402,24 @@ Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
   model routing, boot-seeded registries, geometry, structure/policy);
   sandbox_egress_grants.json verified empty; idea-auth container identified
   as a spare work-sandbox (sleep infinity), name is a leftover label.
+- 2026-12-16 (funding-outage + provider-scope pass): five commits landed.
+  31a7f77c -- a credits-paused run is NOT a failure: it requeues with a
+  fixed 30-min backoff (12-park valve) and never enters repair/pattern
+  inputs; transport recovery exempts it. 03585aef -- the credits pause is
+  PROVIDER-scoped (settings.credits_pause_state.byProvider): OpenRouter
+  dryness never degrades funded Straitly calls; straitly pauses via its
+  live /v1/credits endpoint before any 402. f1285432 -- a spike whose
+  contract names a library/ path is sanctioned to write it
+  (task_tool_policy._names_library_deliverable). 507205ab --
+  write_library_file strips a single leading 'library/' prefix for NEW
+  files too (the isfile-gated strip made triple-nested library/library/
+  trees). 7e34e3a1 -- the scheduled-item failure breaker now sees its own
+  item's failures: 'feature' (scheduled:<id>) survives every mint leg
+  (queue_work, work_contract work_card projection, _assign_due_item,
+  re-issues, orphan reclaim, repair mints) and a feature-tagged
+  task_completed resets the streak. Live loop this fixed: the daily digest
+  scan ran 110 times in five days (77 completions, 33 refusals) with the
+  breaker's streak at zero. Operator notes: close issues ONLY through the
+  API (POST /api/intent/issues/{key}/status) -- direct SQL on mc_issues is
+  overwritten by the next projection pass; the login cookie name is
+  ai_think_tank_session, not session_id.
