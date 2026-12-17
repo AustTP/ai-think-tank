@@ -461,6 +461,15 @@ def write_telegram_alert_digest(now=None, since_ts=None):
         lines.append('')
         lines.extend(pod_shop_lines)
         lines.append('')
+    # Attention ledger (2026-12-17): the digest file is one scan's view that
+    # the VP triages by hand; a digest_attention action row makes the
+    # concentration flags queryable over time (trend lines, the morning
+    # report, "how often did this fire" -- none of which a per-scan file
+    # answers). One row per flag, so a flagged scan costs two rows.
+    for ln in (participation_lines + pod_shop_lines):
+        if 'CONCENTRATION' in ln:
+            log_action('system', 'digest_attention', {'line': ln[:300]},
+                       authorized=True)
     rel = telegram_digest_scan_path(now)
     target = _safe_library_path(rel)
     if not target:
