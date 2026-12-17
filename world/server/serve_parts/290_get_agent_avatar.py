@@ -338,6 +338,11 @@ def _library_recent_paths(allowed=None, state=None, clearances=None, limit=12):
     return out[:max(1, int(limit or 12))]
 
 
+# A serendipity surface recommends a SKIM: past this size a file is a data
+# dump (raw ingest corpora sit at tens of MB), not a chance encounter.
+SERENDIPITY_MAX_BYTES = 200_000
+
+
 def _agent_recently_read_paths(agent_id, window_s=7 * 24 * 3600):
     """Paths THIS agent read via a tracked path in the last window (the
     serendipity filter's own-read exclusion). action_log rows are the
@@ -373,8 +378,11 @@ def _library_serendipity(agent_id, allowed=None, state=None, clearances=None,
     trail, but THIS agent has never read. Ranked by trail score -- the same
     'validated, revisited knowledge' signal search already ranks on -- so
     what surfaces is proven-useful-to-peers and unseen-by-you, never noise.
-    Returns [] (never raises) for a fresh agent with nothing to exclude or
-    an empty usage store."""
+    Files over SERENDIPITY_MAX_BYTES are skipped: the trail leader is often
+    a raw ingest corpus (a 53MB papers.jsonl the ingestion lane re-reads
+    all day), and a surface that recommends a skim cannot hand over a data
+    dump. Returns [] (never raises) for a fresh agent with nothing to
+    exclude or an empty usage store."""
     if state is None:
         state = get_state_from_db()
     usage = _library_usage_read()
@@ -402,10 +410,13 @@ def _library_serendipity(agent_id, allowed=None, state=None, clearances=None,
             if os.path.splitext(fn)[1].lower() in INGEST_IMAGE_EXTENSIONS:
                 continue
             try:
-                candidates.append({'path': rel, 'trail': round(trail, 2),
-                                   'size': os.path.getsize(full)})
+                size = os.path.getsize(full)
             except OSError:
                 continue
+            if size > SERENDIPITY_MAX_BYTES:
+                continue
+            candidates.append({'path': rel, 'trail': round(trail, 2),
+                               'size': size})
     candidates.sort(key=lambda m: (-m['trail'], -m['size']))
     seen = _agent_recently_read_paths(agent_id)
     out = [m for m in candidates if m['path'] not in seen]

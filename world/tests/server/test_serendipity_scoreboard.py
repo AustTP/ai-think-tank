@@ -141,3 +141,27 @@ class PodShopScoreboardTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SerendipitySizeCapTests(unittest.TestCase):
+    """A skim surface cannot hand over a data dump: the trail leader on the
+    live tank was a 53MB ingest corpus, not knowledge."""
+
+    def test_oversize_trail_leader_is_skipped(self):
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix='tt-serendipity-cap-')
+        lib = os.path.join(tmp, 'library')
+        os.makedirs(lib)
+        with open(os.path.join(lib, 'corpus.jsonl'), 'w') as f:
+            f.write('x' * 300_000)
+        with open(os.path.join(lib, 'note.md'), 'w') as f:
+            f.write('real knowledge\n')
+        usage = {'corpus.jsonl': {'count': 50, 'lastRead': serve.time.time()},
+                 'note.md': {'count': 3, 'lastRead': serve.time.time()}}
+        with unittest.mock.patch.object(serve, 'LIBRARY_DIR', lib), \
+             unittest.mock.patch.object(serve, '_library_usage_read',
+                                        return_value=usage), \
+             unittest.mock.patch.object(serve, '_agent_recently_read_paths',
+                                        return_value=set()):
+            out = serve._library_serendipity('ada', None, state={'agents': {}})
+        self.assertEqual([m['path'] for m in out], ['note.md'])
