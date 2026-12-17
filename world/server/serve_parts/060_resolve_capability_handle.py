@@ -177,7 +177,99 @@ def _model_tier_slug(band):
     alias = (MODEL_BAND_ALIASES or {}).get(band)
     if alias:
         return _model_tier_slug(alias)
+    # Operator tier lock (2026-12-17): every paid band resolves to the
+    # override slug while it is active; the band's own pick returns the
+    # moment the lock expires or the pinned model's circuit opens.
+    override = _tier_override_spec()
+    if override:
+        return override['slug']
     return _raw_model_tier_slug(band)
+
+
+_TIER_OVERRIDE_LOG_STATE = {'slug': None}
+
+
+def _tier_override_spec():
+    """The operator tier lock (2026-12-17): MODEL_TIER_OVERRIDE pins every
+    paid band to ONE model slug for a bounded experiment -- all tiers dial
+    the same model so a quality difference shows in the work itself, not in
+    the routing. Value forms: 'model-id' (provider resolved from the tier
+    tables / default transport) or 'model-id@provider' (dial that
+    provider's transport directly, priced from its catalog row). Optional
+    MODEL_TIER_OVERRIDE_UNTIL (epoch seconds) bounds the lock in time.
+    Availability is the existing model circuit breaker: when the pinned
+    model's circuit opens, the override stops applying and the normal tier
+    ladder resumes -- the lock is permanent only while the model actually
+    serves. Untouched: the sublow band (never spends) and @provider specs
+    (the operator's own per-band overrides)."""
+    import time
+    env = _load_env() or {}
+    raw = (env.get('MODEL_TIER_OVERRIDE') or '').strip()
+    if not raw:
+        return None
+    until = (env.get('MODEL_TIER_OVERRIDE_UNTIL') or '').strip()
+    if until:
+        try:
+            if time.time() > float(until):
+                _log_override_edge(None, raw)
+                return None
+        except (TypeError, ValueError):
+            pass  # unparsed bound: treat as no time limit
+    if is_model_circuit_broken(raw.split('@', 1)[0]):
+        _log_override_edge(None, raw)
+        return None
+    _log_override_edge(raw, raw)
+    slug, _sep, provider = raw.partition('@')
+    return {'slug': slug, 'provider': provider or None}
+
+
+def _log_override_edge(now_active, raw):
+    """One log row per engagement/disengagement edge, never per
+    resolution -- _model_tier_slug runs on every call."""
+    prev = _TIER_OVERRIDE_LOG_STATE['slug']
+    if now_active and prev != now_active:
+        log_action(None, 'tier_override_active', {'override': raw},
+                   authorized=False)
+    elif not now_active and prev:
+        log_action(None, 'tier_override_inactive', {'override': prev},
+                   authorized=False)
+    _TIER_OVERRIDE_LOG_STATE['slug'] = now_active
+
+
+def _tier_override_provider_spec(model):
+    """Dialing spec when the active tier lock names its provider
+    (MODEL_TIER_OVERRIDE='model-id@provider'): the pinned provider's
+    transport with the pinned model. Price from the provider's catalog
+    row, else the tier row, else 0. Returns None unless the model is
+    EXACTLY the pinned slug -- normal slugs keep their own routing."""
+    override = _tier_override_spec()
+    if not override or not override.get('provider'):
+        return None
+    if model != override['slug']:
+        return None
+    name = override['provider']
+    entry = _PROVIDER_DIALING.get(name)
+    if not entry:
+        return None
+    price = 0.0
+    try:
+        with _db() as conn:
+            row = conn.execute(
+                'SELECT price_per_m FROM model_provider_catalog '
+                'WHERE provider = ? AND model_id = ?',
+                (name, model)).fetchone()
+            if not row:
+                row = conn.execute(
+                    'SELECT price_per_m FROM model_tiers WHERE slug = ?',
+                    (model,)).fetchone()
+            if row and row[0] is not None:
+                price = float(row[0])
+    except Exception:
+        pass
+    return {'provider': name, 'band': None, 'model': model,
+            'base_url': entry['base_url'], 'api_key_env': entry['api_key_env'],
+            'price_per_m': price, 'send_reasoning': False,
+            'is_custom': True}
 
 
 def _tier_fallback_slugs(model, limit=3):

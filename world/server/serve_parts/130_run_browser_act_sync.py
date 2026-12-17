@@ -1086,6 +1086,13 @@ def _model_provider_for(model):
     if isinstance(model, str) and model.startswith('@freepool:'):
         return _freepool_provider_for(model)
     if isinstance(model, str) and not model.startswith('@provider:'):
+        # Operator tier lock first: when the lock names its provider
+        # (slug@provider), the pinned slug dials that transport directly --
+        # even though it is not a model_tiers slug and the default
+        # transport would not know it.
+        override_spec = _tier_override_provider_spec(model)
+        if override_spec:
+            return override_spec
         return _tier_provider_spec(model)
     if not isinstance(model, str):
         return None
