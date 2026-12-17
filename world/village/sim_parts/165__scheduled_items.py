@@ -81,6 +81,15 @@ _SCHEDULED_SEED_ITEM = {
         'summarize anything under library/clients/ -- client-engagement '
         'material never reaches the digest or the Telegram channel (your '
         'tools also refuse it; this rule covers indirect mentions).\n\n'
+        'VALUE-ADD RECAP (operator directive, 2026-12-16): every digest '
+        'carries a recap of what the daily ingest actually contributed. Read '
+        "yesterday's ingest files -- "
+        'library/ingested/sources/arxiv/<yesterday>/ and '
+        "library/ingested/sources/reddit/<yesterday>/ (skip if absent). For "
+        "each paper and post, ONE line: its value-add for the tank -- what "
+        "it teaches, what it could change, or plainly 'no value add'. Close "
+        'the section with one overall verdict line. Keep it honest: an '
+        'empty or low-value day says so; no padding.\n\n'
         'Scan frequency: you own this decision. When alert volume stays '
         'quiet for a day, slow the scan (hourly/daily) with an api_call '
         'PATCH /api/schedules/item/sch-rvp-telegram-digest using your '
