@@ -78,12 +78,14 @@ def _mount_session_profile(action, agent_id, sandbox_dir):
 # read; the endpoint turns op=click/fill/submit element:N into
 # selector+elementExpect by looking the entry up HERE, and the driver
 # re-verifies the element's role+name right before acting (staleTarget
-# refusal). Keyed per agent: browser ops are sequential per agent, so the
-# newest table from its most recent result is the one its #N refers to.
+# refusal). Keyed per agent+sandbox (the endpoint sends `elementTableKey`):
+# two lanes can run browser ops for the SAME agent concurrently (a live
+# check while a background task works its own sandbox), and a table keyed
+# by agent alone would be swapped under one of them.
 _ELEMENT_TABLES = {}
 
 
-def _store_element_table(agent_id, result):
+def _store_element_table(key, result):
     """Remember the newest element table a result carried. A result WITHOUT
     a table (challenge page, error before any state read) clears the old
     one: a stale #N must fail closed, never click through a wrong page."""
@@ -100,12 +102,12 @@ def _store_element_table(agent_id, result):
                             'role': str(el.get('role') or ''),
                             'name': str(el.get('name') or '')}
     if table:
-        _ELEMENT_TABLES[agent_id] = table
+        _ELEMENT_TABLES[key] = table
     else:
-        _ELEMENT_TABLES.pop(agent_id, None)
+        _ELEMENT_TABLES.pop(key, None)
 
 
-def _resolve_element_ref(agent_id, action):
+def _resolve_element_ref(key, action):
     """Turn action['element'] (N from the last stored table) into
     action['selector'] (its structural XPath) + action['elementExpect']
     (role+name for the driver's stale-target check). Returns an error
@@ -115,7 +117,7 @@ def _resolve_element_ref(agent_id, action):
         return None
     if not isinstance(n, int) or isinstance(n, bool) or n < 1:
         return 'element must be a positive integer'
-    table = _ELEMENT_TABLES.get(agent_id)
+    table = _ELEMENT_TABLES.get(key)
     if not table:
         return ('no element table on file: run op=read or op=goto first '
                 '(every result carries an `elements` table)')
@@ -129,12 +131,12 @@ def _resolve_element_ref(agent_id, action):
     return None
 
 
-def _finish_browser_result(agent_id, result, result_path, shot_path):
+def _finish_browser_result(key, result, result_path, shot_path):
     """Read the driver result and remember the element table it carried."""
     parsed = _read_browser_act_result(result, result_path, shot_path)
-    if agent_id:
+    if key:
         try:
-            _store_element_table(agent_id, parsed)
+            _store_element_table(key, parsed)
         except Exception:
             pass  # bookkeeping must never lose the op result
     return parsed
@@ -155,6 +157,9 @@ def _run_browser_act_sync(sandbox_dir, action, agent_id=None):
     Result/screenshot stay in the mount -- they carry page state, never input
     values (the driver strips those -- see _page_state / the fill pop)."""
     import secrets as _secrets
+    # The element-table slot this run's result feeds: the endpoint pins the
+    # agent+sandbox key; lanes that never address elements keep agent_id.
+    _table_key = action.pop('elementTableKey', None) or agent_id
     work_dir = os.path.join(sandbox_dir, '.browser-act')
     os.makedirs(work_dir, exist_ok=True)
     run_id = _secrets.token_hex(4)
@@ -223,7 +228,7 @@ def _run_browser_act_sync(sandbox_dir, action, agent_id=None):
         finally:
             if grant_host and not _is_allowlisted_host(grant_host):
                 _revoke_egress_host(grant_host)
-        return _finish_browser_result(agent_id, result, result_path, shot_path)
+        return _finish_browser_result(_table_key, result, result_path, shot_path)
     # Host-side, outside the mount. Deleted in finally -- it is never
     # world-readable from any other container and never survives the run.
     action_dir = tempfile.mkdtemp(prefix='browser_act_')
@@ -305,7 +310,7 @@ def _run_browser_act_sync(sandbox_dir, action, agent_id=None):
                 result = _run_docker_sandbox(docker_cmd, BROWSER_ACT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return None, 'browser action timed out in sandbox'
-        return _finish_browser_result(agent_id, result, result_path, shot_path)
+        return _finish_browser_result(_table_key, result, result_path, shot_path)
     finally:
         if grant_host and not _is_allowlisted_host(grant_host):
             _revoke_egress_host(grant_host)

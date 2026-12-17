@@ -222,12 +222,15 @@ async def browser_act(request: Request):
     # re-verifies the element right before acting and refuses a stale one
     # (`staleTarget` + fresh state in one round trip). Resolved BEFORE the
     # action doc is built; classification above is unchanged (it judges the
-    # op + url, never the addressing style).
+    # op + url, never the addressing style). Keyed agent+sandbox: lanes can
+    # run browser ops for one agent concurrently, each against its own
+    # sandbox, and a table keyed by agent alone would be swapped underneath.
+    _element_key = f'{agent_id}:{sandbox_id}'
     if op in ('click', 'fill', 'submit'):
         _element = body.get('element')
         if _element is not None:
             _element_action = {'element': _element}
-            _element_err = _resolve_element_ref(agent_id, _element_action)
+            _element_err = _resolve_element_ref(_element_key, _element_action)
             if _element_err:
                 log_action(agent_id, 'browser_act', {'sandboxId': sandbox_id, 'op': op,
                                                      'url': url, 'decision': 'error',
@@ -262,6 +265,9 @@ async def browser_act(request: Request):
     action = {'op': op, 'url': url, 'pageUrl': scope_url,
               'selector': selector, 'value': value if value is not None else '',
              'timeoutMs': 30000, 'maxText': max_text,
+             # Slot the result's element table lands in (agent+sandbox;
+             # stripped by _run_browser_act_sync before the driver sees it).
+             'elementTableKey': _element_key,
              # Optional toggle/tab open before a login fill (see driver):
              # sites that hide the password form behind a click.
              'preClickSelector': (body.get('preClickSelector') or '').strip()}
@@ -310,7 +316,7 @@ async def browser_act(request: Request):
             field_out = {'selector': f.get('selector') or ''}
             if f.get('element') is not None:
                 _f_action = {'element': f.get('element')}
-                _f_err = _resolve_element_ref(agent_id, _f_action)
+                _f_err = _resolve_element_ref(_element_key, _f_action)
                 if _f_err:
                     log_action(agent_id, 'browser_act', {'sandboxId': sandbox_id, 'op': op,
                                                          'url': url, 'decision': 'error',
