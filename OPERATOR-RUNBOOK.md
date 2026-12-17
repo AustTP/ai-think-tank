@@ -689,3 +689,33 @@ machinery):
   spend-vs-output section (tasks closed, chat spend, cost/closed card,
   blocked count, CONCENTRATION flag at 50%+ of window spend). Pure
   action_log SQL; expected on the next scheduled digest write.
+
+### Scheduled Ubuntu 24.04 -> 26.04 release upgrade (the PQC audit's [os] fix)
+
+The 2026-12-17 post-quantum audit (library/findings/post-quantum-audit-2026-12-17.md) put six RED
+rows on ONE fix: an OS release that carries OpenSSL 3.5+. Scheduled for 02:00 in the night of
+Sun Dec 20 -> Mon Dec 21 2026, as root at-job 1 (`sudo atq` to see, `sudo atrm 1` to cancel).
+
+What runs, in order (files in /home/ubuntu/upgrade-26.04/):
+
+- run-upgrade.sh: abort-sentinel check (touch /home/ubuntu/upgrade-26.04/ABORT to cancel), tank
+  health gate, fresh backups (pg_dump 274MB, repo git bundle, dpkg selections, pip freeze, .env),
+  telegram START notice, `systemctl stop think-tank.service`, noninteractive
+  `do-release-upgrade -f DistUpgradeViewNonInteractive`, POST-UPGRADE-PENDING marker, reboot.
+- tank-post-upgrade.service (enabled oneshot): on first boot, rebuilds the venv on a uv-managed
+  CPython 3.12 (toolchain pre-cached and pinned-requirements install PROVEN on this host on
+  2026-12-17; the distro python version is irrelevant), starts the tank, gates on /api/health for
+  2 min, telegrams SUCCESS or PARTIAL with log paths. The old venv is kept at
+  .venv-broken-2404-<date> rather than deleted.
+
+Post-upgrade follow-ups (telegram reminder included): re-add the tailscale and nodesource apt
+sources (do-release-upgrade disables third-party repos); both binaries keep running meanwhile.
+Expected PQC result: system OpenSSL 3.5+ clears the openssl, python, curl, pip and postgres-libpq
+RED rows; openssh on 26.04 carries mlkem768x25519; nodejs stays green. Re-run the audit's
+machine sweep after the window and diff the scorecard.
+
+Rollback story: no in-place rollback for a release upgrade (standard Ubuntu); the protection is
+the backup set plus the fact that the tank's own stack (docker containers, uv-managed python,
+repo) is OS-independent and re-hosting it on the new release is the path of least resistance.
+The operator's own laptop: the full-window hands-on fallback is running post-upgrade.sh's venv
+steps from a console if the tank health gate fails.
