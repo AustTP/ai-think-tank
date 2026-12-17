@@ -56,6 +56,45 @@ def choose_route(purpose, task_type=None, allow_high=False, best_effort=False):
             'reason': 'routine work stays on the cheap band', 'confidence': 'medium'}
 
 
+AUXILIARY_TASK_TYPES = ('meeting', 'spike', 'bug', 'review', 'qa')
+AUXILIARY_TITLE_PREFIXES = ('[AUDIT]', '[SUPERVISE]', '[PROG]', '[REVIEW]',
+                            '[MINUTES]', '[MEETING]')
+# Agents are priced by band today; this is the first track-record term in the
+# tank's labor market (a16z 2027 item 8, "the hiring signal is in the edit
+# history"). A candidate's real graded deliverables move her rank only when
+# she has enough of them that the mean is not noise.
+RELIABILITY_MIN_GRADES = 2
+RELIABILITY_WEIGHT = 4.0
+
+
+def _is_auxiliary_deliverable(deliverable):
+    """Same rubric as sim's _is_auxiliary_deliverable (meeting minutes,
+    spikes, reviews/QA, supervisor sweeps are graded on the wrong rubric and
+    their 0.0s are artifacts, not quality). Inlined here because core cannot
+    import sim."""
+    ttype = str((deliverable or {}).get('taskType') or '').lower()
+    if ttype in AUXILIARY_TASK_TYPES:
+        return True
+    title = str((deliverable or {}).get('title') or '').strip().upper()
+    return any(title.startswith(prefix) for prefix in AUXILIARY_TITLE_PREFIXES)
+
+
+def trailing_reliability(state, agent_id):
+    """Trailing mean of an agent's REAL deliverable grades (0-10), or None
+    when she has fewer than RELIABILITY_MIN_GRADES. Mirrors sim's
+    _agent_trailing_grade rules: fabricated fallback grades (gradeIsReal
+    False) and suspected grading errors are excluded -- only real Jev grades
+    say anything about the agent."""
+    grades = [d.get('grade') for d in (state.get('completedDeliverables') or [])
+              if d.get('agentId') == agent_id and isinstance(d.get('grade'), (int, float))
+              and d.get('gradeIsReal', True)
+              and not d.get('gradeSuspect')
+              and not _is_auxiliary_deliverable(d)]
+    if len(grades) < RELIABILITY_MIN_GRADES:
+        return None
+    return sum(grades) / len(grades)
+
+
 def rank_assignees(state, pick, candidates):
     agents = state.get('agents') or {}
     room = pick.get('room')
@@ -81,6 +120,19 @@ def rank_assignees(state, pick, candidates):
         if task_type in ('code', 'bug', 'qa') and agent.get('isDirector'):
             score -= 2.0
             reasons.append('director')
+        # Track record (soft, never a lock): an agent whose real graded work
+        # clears the SUCCESS_GRADE_FLOOR (8/10) outranks one closing below
+        # the DELIVERABLE_GRADE_FLOOR (5/10). Proportional so the ranking
+        # keeps granularity between the floors; None (no real grades yet, or
+        # fewer than RELIABILITY_MIN_GRADES) scores 0 and relies on the
+        # existing terms -- a brand-new team member is never punished for
+        # having no history.
+        reliability = trailing_reliability(state, aid)
+        if reliability is not None:
+            delta = (reliability - 5.0) / 5.0 * RELIABILITY_WEIGHT
+            if abs(delta) >= 0.2:
+                score += delta
+                reasons.append('reliability_%.1f' % reliability)
         score -= order.get(aid, 0) * 0.001
         ranked.append({'agentId': aid, 'score': round(score, 4),
                        'reasons': reasons})

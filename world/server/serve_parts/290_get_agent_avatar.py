@@ -338,6 +338,101 @@ def _library_recent_paths(allowed=None, state=None, clearances=None, limit=12):
     return out[:max(1, int(limit or 12))]
 
 
+def _agent_recently_read_paths(agent_id, window_s=7 * 24 * 3600):
+    """Paths THIS agent read via a tracked path in the last window (the
+    serendipity filter's own-read exclusion). action_log rows are the
+    per-agent read history the usage store deliberately does not keep (it is
+    a per-path counter, not per-agent). One query + Python-side JSON parse:
+    ~3k read rows/day fleet-wide, so a per-agent slice is small."""
+    out = set()
+    if not agent_id or agent_id in ('system', 'player'):
+        return out
+    try:
+        with _db() as conn:
+            rows = conn.execute(
+                'SELECT details FROM action_log WHERE agent_id = ? '
+                "AND action = 'read_library_file' AND ts >= ?",
+                (agent_id, time.time() - window_s)).fetchall()
+        for (details,) in rows:
+            try:
+                d = json.loads(details) if isinstance(details, str) else (details or {})
+                p = d.get('path')
+                if p:
+                    out.add(str(p))
+            except (ValueError, AttributeError):
+                continue
+    except Exception:
+        return out
+    return out
+
+
+def _library_serendipity(agent_id, allowed=None, state=None, clearances=None,
+                         limit=2):
+    """Chance encounters (a16z 2027 item 2, 'the agentic watercooler'):
+    in-scope Library files OTHER agents have walked enough to build a real
+    trail, but THIS agent has never read. Ranked by trail score -- the same
+    'validated, revisited knowledge' signal search already ranks on -- so
+    what surfaces is proven-useful-to-peers and unseen-by-you, never noise.
+    Returns [] (never raises) for a fresh agent with nothing to exclude or
+    an empty usage store."""
+    if state is None:
+        state = get_state_from_db()
+    usage = _library_usage_read()
+    now = time.time()
+    candidates = []
+    for root, _dirs, filenames in os.walk(LIBRARY_DIR):
+        for fn in filenames:
+            if fn.startswith('.'):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, LIBRARY_DIR)
+            trail = _library_trail_score(rel, usage, now)
+            if trail <= 0:
+                continue
+            if not _scope_allows(allowed, _library_path_village(rel, state)):
+                continue
+            if clearances is not None:
+                client_info = _library_path_client(rel)
+                if client_info:
+                    clients, restricted_allow = clearances
+                    if client_info[0] not in clients:
+                        continue
+                    if client_info[1] and client_info[0] not in restricted_allow:
+                        continue
+            if os.path.splitext(fn)[1].lower() in INGEST_IMAGE_EXTENSIONS:
+                continue
+            try:
+                candidates.append({'path': rel, 'trail': round(trail, 2),
+                                   'size': os.path.getsize(full)})
+            except OSError:
+                continue
+    candidates.sort(key=lambda m: (-m['trail'], -m['size']))
+    seen = _agent_recently_read_paths(agent_id)
+    out = [m for m in candidates if m['path'] not in seen]
+    return out[:max(1, int(limit or 2))]
+
+
+@app.get('/api/library/serendipity')
+async def library_serendipity(request: Request, agentId: str = '', limit: int = 2):
+    """Unprompted knowledge surface for ONE agent: high-trail in-scope files
+    she has never read. The tank's watercooler -- read-only, agent-keyed or
+    player-session scoped like the other library reads."""
+    state = get_state_from_db()
+    requester = _resolve_requester(request) if request is not None else None
+    agent_id = agentId or requester or ''
+    if not agent_id or agent_id not in (state.get('agents') or {}):
+        return JSONResponse({'error': 'a valid agentId is required'}, status_code=400)
+    if requester and requester != 'player' and requester != agent_id:
+        return JSONResponse({'error': 'you may only browse your own serendipity feed'},
+                            status_code=403)
+    allowed = _requester_villages(requester or agent_id)
+    clearances = _searcher_client_clearances(agent_id)
+    limit = min(max(1, limit or 2), 5)
+    items = await asyncio.to_thread(
+        _library_serendipity, agent_id, allowed, state, clearances, limit)
+    return JSONResponse({'agentId': agent_id, 'items': items})
+
+
 @app.get('/api/library/file')
 async def read_library_file(path: str, request: Request):
     state = get_state_from_db()

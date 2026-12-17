@@ -335,3 +335,73 @@ class BountyTierTests(unittest.TestCase):
                                side_effect=lambda b: None if b == 'bounty' else '@x'):
             slug = serve._slug_for_band('bounty')
             self.assertEqual(slug, '@x')
+
+
+class ReliabilityTests(unittest.TestCase):
+    """Track-record term (a16z 2027 item 8: the hiring signal is in the edit
+    history). Agents are priced by band; trailing REAL deliverable grades are
+    the first per-agent reliability signal the ranker consumes."""
+
+    def _state(self, grades_by_agent):
+        deliverables = []
+        for aid, grades in grades_by_agent.items():
+            for g in grades:
+                deliverables.append({'agentId': aid, 'grade': g,
+                                     'gradeIsReal': True,
+                                     'taskType': 'code', 'title': 'T'})
+        return {'completedDeliverables': deliverables,
+                'agents': {aid: {'id': aid, 'busy': False, 'task': None}
+                           for aid in grades_by_agent}}
+
+    def test_reliable_agent_outranks_weak_one(self):
+        state = self._state({'ada': [9.0, 9.0, 9.0], 'ben': [2.0, 3.0, 2.5]})
+        ranked = policies.rank_assignees(
+            state, {'room': 'r', 'taskType': 'code'}, ['ben', 'ada'])
+        self.assertEqual(ranked[0]['agentId'], 'ada')
+        ada = next(r for r in ranked if r['agentId'] == 'ada')
+        self.assertTrue(any(x.startswith('reliability_') for x in ada['reasons']))
+
+    def test_new_agent_is_not_punished(self):
+        state = self._state({'ada': [9.0, 9.0]})
+        # ben has ONE grade: below RELIABILITY_MIN_GRADES, no term either way.
+        state['completedDeliverables'].append(
+            {'agentId': 'ben', 'grade': 1.0, 'gradeIsReal': True,
+             'taskType': 'code', 'title': 'T'})
+        ranked = policies.rank_assignees(
+            state, {'room': 'r', 'taskType': 'code'}, ['ben', 'ada'])
+        ben = next(r for r in ranked if r['agentId'] == 'ben')
+        self.assertFalse(any(x.startswith('reliability_')
+                             for x in ben['reasons']))
+        self.assertTrue(any(x.startswith('reliability_')
+                            for r in ranked if r['agentId'] == 'ada'
+                            for x in r['reasons']))
+
+    def test_fabricated_grades_are_ignored(self):
+        state = self._state({'ada': []})
+        state['completedDeliverables'].extend([
+            {'agentId': 'ada', 'grade': 10.0, 'gradeIsReal': False,
+             'taskType': 'code', 'title': 'T'},
+            {'agentId': 'ada', 'grade': 10.0, 'gradeIsReal': True,
+             'gradeSuspect': True, 'taskType': 'code', 'title': 'T'},
+        ])
+        self.assertIsNone(policies.trailing_reliability(state, 'ada'))
+
+    def test_auxiliary_deliverables_are_ignored(self):
+        state = self._state({'ada': []})
+        state['completedDeliverables'].extend([
+            {'agentId': 'ada', 'grade': 9.0, 'gradeIsReal': True,
+             'taskType': 'meeting', 'title': 'Weekly meeting'},
+            {'agentId': 'ada', 'grade': 9.0, 'gradeIsReal': True,
+             'taskType': 'code', 'title': '[AUDIT] scan'},
+        ])
+        self.assertIsNone(policies.trailing_reliability(state, 'ada'))
+
+    def test_weak_reliability_never_makes_rank_negative_enough_to_block(self):
+        # A weak agent must still be RANKABLE (soft preference, never a lock):
+        # her floor is the other terms, and room experience beats a bad mean.
+        state = self._state({'ada': [1.0, 1.0, 1.0], 'ben': [6.0, 6.0, 6.0]})
+        state['agents']['ben']['completedRooms'] = ['pressoffice']
+        state['agents']['ada']['completedRooms'] = []
+        ranked = policies.rank_assignees(
+            state, {'room': 'pressoffice', 'taskType': 'code'}, ['ada', 'ben'])
+        self.assertEqual(ranked[0]['agentId'], 'ben')

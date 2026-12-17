@@ -87,6 +87,77 @@ _PARTICIPATION_ACTIONS = ('task_completed', 'worker_filed_issue',
                           'helper_credit', 'card_claimed')
 
 
+def _pod_shop_lines(now):
+    """Pod-shop scoreboard (a16z 2027 item 7): per-agent spend vs output for
+    the last 24h, pure action_log SQL. Some AI-native firms now flex token
+    spend the way a pod shop flexes balance sheet; the operator should see
+    who converts spend into closed work and who burns it on blocked or
+    refused calls. Routine plumbing like the participation block: it never
+    makes a quiet window noisy on its own."""
+    cutoff = now - 24 * 3600
+    try:
+        with _db() as conn:
+            done = dict(conn.execute(
+                "SELECT agent_id, COUNT(*) FROM action_log WHERE action = "
+                "'task_completed' AND agent_id IS NOT NULL AND ts >= ? "
+                'GROUP BY agent_id', (cutoff,)).fetchall())
+            spend = dict(conn.execute(
+                "SELECT agent_id, SUM(COALESCE((details::jsonb->>'cost')::float, 0)) "
+                "FROM action_log WHERE action = 'chat' AND agent_id IS NOT NULL "
+                'AND ts >= ? GROUP BY agent_id', (cutoff,)).fetchall())
+            blocked = dict(conn.execute(
+                "SELECT agent_id, COUNT(*) FROM action_log WHERE action IN "
+                "('tool_policy_denied', 'task_completion_refused') AND "
+                'agent_id IS NOT NULL AND ts >= ? GROUP BY agent_id',
+                (cutoff,)).fetchall())
+    except Exception:
+        return []
+
+    def _num(v, default=0.0):
+        # A mocked or legacy cursor may hand back strings or None for what
+        # the real backend returns as numbers (same degradation contract as
+        # _participation_lines: parse defensively, never crash the scan).
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return default
+
+    done = {a: int(_num(n)) for a, n in (done or {}).items()}
+    spend = {a: _num(v) for a, v in (spend or {}).items()}
+    blocked = {a: int(_num(n)) for a, n in (blocked or {}).items()}
+    ids = set(done) | set(spend) | set(blocked)
+    ids -= {'system', 'player', 'admin'}
+    if not ids:
+        return []
+    total_spend = sum(spend.values())
+    rows = []
+    for aid in ids:
+        spend_usd = float(spend.get(aid) or 0.0)
+        n_done = int(done.get(aid) or 0)
+        n_blocked = int(blocked.get(aid) or 0)
+        cost_per = (spend_usd / n_done) if n_done else None
+        rows.append({'agent': aid, 'done': n_done, 'spend': spend_usd,
+                     'blocked': n_blocked, 'costPer': cost_per})
+    rows.sort(key=lambda r: -r['spend'])
+    lines = []
+    for r in rows[:8]:
+        line = '- %s: %d done, $%.4f chat spend' % (
+            r['agent'], r['done'], r['spend'])
+        if r['costPer'] is not None:
+            line += ' ($%.4f/closed card)' % r['costPer']
+        if r['blocked']:
+            line += ', %d blocked/refused' % r['blocked']
+        lines.append(line)
+    share = (max(rows, key=lambda r: r['spend']) if rows else None)
+    if share and total_spend > 0 and share['spend'] / total_spend >= 0.5:
+        lines.append('- CONCENTRATION: %s is %.0f%% of the window\'s chat '
+                     'spend ($%.4f of $%.4f) -- worth a look before the '
+                     'budget latch fires' % (
+                         share['agent'], 100.0 * share['spend'] / total_spend,
+                         share['spend'], total_spend))
+    return lines
+
+
 def _gini(values):
     """Gini coefficient of a list of non-negative counts: 0 = perfectly
     equal, 1 = one agent does everything. Standard sorted-pairs formula."""
@@ -383,6 +454,12 @@ def write_telegram_alert_digest(now=None, since_ts=None):
                      'direction 2026-12-02)')
         lines.append('')
         lines.extend(participation_lines)
+        lines.append('')
+    pod_shop_lines = _pod_shop_lines(now)
+    if pod_shop_lines:
+        lines.append('## Pod-shop scoreboard (24h spend vs output)')
+        lines.append('')
+        lines.extend(pod_shop_lines)
         lines.append('')
     rel = telegram_digest_scan_path(now)
     target = _safe_library_path(rel)

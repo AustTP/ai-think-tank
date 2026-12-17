@@ -993,18 +993,41 @@ def _search_library_files(base, key, agent_id, query):
     return []
 
 
+def _serendipity_block(base, key, agent_id):
+    """The tank's watercooler (a16z 2027 item 2): 1-2 high-trail in-scope
+    Library files this agent has never read, surfaced UNPROMPTED at task
+    start. Search is request-driven; nothing in the tank's design otherwise
+    guarantees an agent ever meets knowledge she wasn't looking for. Degrades
+    to '' on any failure -- serendipity is a garnish, never a dependency."""
+    try:
+        data = _serve._http_json('GET', base,
+                                 f'/api/library/serendipity?agentId={urllib.parse.quote(agent_id)}&limit=2',
+                                 None, key)
+        items = (data or {}).get('items') if isinstance(data, dict) else None
+        if not items:
+            return ''
+        lines = [f'- {m["path"]} ({m.get("size", "?")} bytes, trail {m.get("trail", "?")})'
+                 for m in items[:2]]
+        return ('Files other agents keep returning to that you have never read '
+                '-- worth a skim if related:\n' + '\n'.join(lines))
+    except Exception:
+        return ''
+
+
 def _gather_unified_context(snapshot, base, key, agent_id, sandbox_id, topic, priority_files=None):
     """Port of world.js gatherUnifiedContext: sandbox files + Library search +
-    the agent's recent mailbox, assembled into one context blob. The mailbox
-    block reads the snapshot's real mailbox when available. Deliberately skips
-    the markMailRead side effect -- that only clears a live-browser HUD counter;
-    the server executor has no such counter to clear."""
+    the agent's recent mailbox + a serendipity garnish, assembled into one
+    context blob. The mailbox block reads the snapshot's real mailbox when
+    available. Deliberately skips the markMailRead side effect -- that only
+    clears a live-browser HUD counter; the server executor has no such
+    counter to clear."""
     sandbox = _get_sandbox_context(base, key, agent_id, sandbox_id,
                                    priority_files=priority_files)
     library_matches = _search_library_files(base, key, agent_id, topic) if topic else []
     full_agent = (snapshot.get('agents') or {}).get(agent_id)
     recent_mail = (full_agent or {}).get('mailbox') or [] if isinstance((full_agent or {}).get('mailbox'), list) else []
     recent_mail = recent_mail[-5:]
+    serendipity = _serendipity_block(base, key, agent_id)
 
     if library_matches:
         head = ['- {p}: {s}'.format(p=m.get('path', ''), s=m.get('snippet') or '(filename match, open it directly for content)')
@@ -1033,9 +1056,15 @@ def _gather_unified_context(snapshot, base, key, agent_id, sandbox_id, topic, pr
         library_block, 'your Library knowledge base')
     mail_wrapped, _n, _t, mail_inst = _serve.wrap_external_content(
         mail_block, 'mail from other agents')
-    return (f'## Current sandbox files\n{sandbox_inst}\n\n{sandbox_wrapped}\n\n'
-            f'## Relevant Library knowledge (searched: "{topic or "none given"}")\n{library_inst}\n\n{library_wrapped}\n\n'
-            f'## Your mailbox (most recent)\n{mail_inst}\n\n{mail_wrapped}')
+    out = (f'## Current sandbox files\n{sandbox_inst}\n\n{sandbox_wrapped}\n\n'
+           f'## Relevant Library knowledge (searched: "{topic or "none given"}")\n{library_inst}\n\n{library_wrapped}\n\n'
+           f'## Your mailbox (most recent)\n{mail_inst}\n\n{mail_wrapped}')
+    if serendipity:
+        serendipity_wrapped, _n, _t, _ser_inst = _serve.wrap_external_content(
+            serendipity, 'your Library knowledge base')
+        out += (f'\n\n## Chance encounters (not requested -- FYI only)\n'
+                f'{_ser_inst}\n\n{serendipity_wrapped}')
+    return out
 
 
 def _review_screenshot(base, key, agent_id, sandbox_id, path, question, task_id=None):
