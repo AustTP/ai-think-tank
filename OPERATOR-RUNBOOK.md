@@ -486,3 +486,36 @@ denial logs.
   welcome) + the client-isolation rule; seed updated to match
   (bd6a60c8). Budgets at drill time: Straitly $34.26, OpenRouter ~$4.71
   (latch active), last-hour spend $0.17.
+
+### Operator tier lock (commit fd0f0c33)
+
+`MODEL_TIER_OVERRIDE` pins EVERY paid model band (low, mid, high, coding,
+bounty, vision, aliased bands) to ONE model slug so a quality experiment
+shows in the work itself, not in the routing. Value forms:
+`model-id` (tier tables / default transport) or `model-id@provider`
+(dials that provider directly; `_PROVIDER_DIALING` entry required).
+`MODEL_TIER_OVERRIDE_UNTIL` bounds it in time (epoch seconds; empty =
+indefinite). Availability guard is the existing model circuit breaker:
+3 consecutive failures open the pinned model's circuit and the normal
+tier ladder resumes until cooldown clears or restart. Untouched by
+design: sublow (never spends), `@provider:<band>` operator pins (they
+outrank the lock), and every `@freepool:` route.
+
+LIVE 2026-12-17: `MODEL_TIER_OVERRIDE=z-ai/glm-5.3-flash@straitly`
+(quality-drop experiment, no time limit). Verified: `tier_override_active`
+edge logged exactly once; freepool lanes still rotate groq relays
+(untouched); direct dial through the pin answered via Straitly's
+transport (provider counter lastAt incremented, cost 2.28e-05). Revert:
+empty `MODEL_TIER_OVERRIDE` in .env, restart.
+
+### task-40134 disposition (verified 2026-12-17)
+
+Card terminal in both task_live (cancelled) and task_archive (failed);
+the delivered report is real and grounded
+(`library/archive/1797197038760-report-task-40134.md`, verdict ADOPT +
+conditions, 2026-12-13). Its alert classes were already tracked
+(DEV-260/265/267/268); the false "no fetch evidence" refusal that killed
+the card was the pre-ELI-74 false-refusal class, since fixed. Nothing to
+re-open: the recommendation shipped as the scheduled digest item, and
+the recap directive was added 2026-12-17. Recorded, not re-minted
+(no follow-up cards until operator taste is recorded).
