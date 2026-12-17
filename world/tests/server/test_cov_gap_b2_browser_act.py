@@ -813,6 +813,55 @@ class PipelineConfirmationTests(unittest.TestCase):
         self.assertEqual(409, resp.status_code)
 
 
+class VerifyPageStateTests(unittest.TestCase):
+    """The verify op's decision question must use the record shape the
+    decisions API requires (criteria: id -> text). ffac49d1 sent a bare
+    string, which 400s on the typed endpoint -- and the chat fallback
+    would have iterated the string's CHARACTERS as options."""
+
+    def _run(self, decision, model='m'):
+        captured = {}
+
+        def fake_call(model_arg, state, questions, **kwargs):
+            captured.update(questions or {})
+            return {'answers': {'q': {'choice': decision, 'confidence': 0.8}},
+                    'usage': {'cost': 0.01}}
+
+        with mock.patch.object(serve, '_jev_model', return_value=model), \
+             mock.patch.object(serve, '_call_openrouter_decision_sync',
+                               side_effect=fake_call):
+            result = serve._verify_page_state(
+                'expect this', {'url': 'https://x', 'title': 'T', 'text': 'body'})
+        criteria = ((captured.get('choice') or {}).get('criteria'))
+        return result, criteria
+
+    def test_criteria_is_a_record_and_yes_verifies(self):
+        (verified, confidence, note), criteria = self._run('yes')
+        self.assertEqual({'yes', 'no'}, set(criteria or {}))
+        self.assertTrue(all(isinstance(v, str) and v for v in criteria.values()))
+        self.assertIs(True, verified)
+        self.assertEqual(0.8, confidence)
+        self.assertIsNone(note)
+
+    def test_no_denies(self):
+        (verified, _, _), criteria = self._run('no')
+        self.assertEqual({'yes', 'no'}, set(criteria or {}))
+        self.assertIs(False, verified)
+
+    def test_unrecognized_verdict_is_none(self):
+        (verified, confidence, note), _ = self._run('perhaps')
+        self.assertIsNone(verified)
+        self.assertIn('unrecognized verdict', note)
+
+    def test_no_model_configured_fails_open_with_note(self):
+        with mock.patch.object(serve, '_jev_model', return_value=None):
+            verified, confidence, note = serve._verify_page_state(
+                'expect this', {'url': 'https://x', 'title': 'T', 'text': 'body'})
+        self.assertIsNone(verified)
+        self.assertIsNone(confidence)
+        self.assertEqual('no decisions model configured', note)
+
+
 if __name__ == '__main__':
     unittest.main()
 

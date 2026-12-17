@@ -443,7 +443,14 @@ def _verify_page_state(expect, parsed_result):
         _questions = {'choice': {'type': 'choice',
                                  'instructions': ('Did a browser action produce the expected result? '
                                                   f'Expectation: {expect}. Page state: {_state_text}'),
-                                 'criteria': 'yes | no'},
+                                 # The decisions API takes criteria as a RECORD
+                                 # (id -> text); a bare string 400s on the typed
+                                 # endpoint (criteria-as-record, see
+                                 # _normalize_decision_questions) and the chat
+                                 # fallback would iterate the string's CHARACTERS
+                                 # as options. Same shape the classifier uses.
+                                 'criteria': {'yes': 'the page state matches the expectation',
+                                              'no': 'the page state does not match the expectation'}},
                       '_kind': 'browser_verify'}
         _data = _call_openrouter_decision_sync(
             _model, {'messages': [], 'signals': {}}, _questions)
