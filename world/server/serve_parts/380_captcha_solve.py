@@ -906,7 +906,12 @@ async def execute(request: Request):
         _finish_confirmation(confirmation_id, 'executed')
         sync_prototypes(agent_id, sandbox_dir)
     await run_in_threadpool(_execute_tail)
-    return JSONResponse({'allowed': True, 'sandboxId': sandbox_id, **result})
+    # `now` on every result (2026-12-17, atel-derived): agents burned 45+
+    # execute calls on nothing but `date -u` to anchor freshness math. The
+    # wall clock is in the response, so the next `date` call is waste.
+    return JSONResponse({'allowed': True, 'sandboxId': sandbox_id, **result,
+                         'now': int(time.time()),
+                         'nowIso': time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime()) + ' UTC'})
 
 
 # browser_act -- the think tank's only real headed-browser primitive

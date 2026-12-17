@@ -959,49 +959,26 @@ def _format_page_probe_result(data):
 
 
 def _get_sandbox_context(base, key, agent_id, sandbox_id, priority_files=None):
-    """Port of tasks.js getSandboxContext: read every real *.html *.js *.css
-    *.py *.md in the sandbox, skipping whole oversized files once an accumulate
-    budget is spent (never truncate mid-file), so serve.py's own _serve.SANDBOX_MAX_OUTPUT
-    cap is never hit. priority_files (repo-relative paths) are read FIRST with
-    the same budget: the story's own code lives in subdirectories (world/,
-    tests/) the top-level glob never reaches, which is why reviewers kept
-    reporting 'the sandbox contains only health.py' while the implementation
-    sat unread in world/ (DEV-139's reviews, 2026-11-03)."""
-    prio_cmd = ''
+    """Read every real *.html *.js *.css *.py *.md in the sandbox under the
+    same accumulate budget as before (whole-file skips, oversize head+tail
+    excerpts, never truncate mid-file), priority files first. Deterministic
+    host-side read since 2026-12-17: the old form hand-built the identical
+    shell loop and sent it through /api/execute -- 508 identical runs by 14
+    agents in eleven days of action_log, each paying a sandbox boot, a Jev
+    classification, and a model round trip for a pure read. /api/sandbox
+    /files does the identical walk on the host; priority_files (repo-relative)
+    ride the endpoint's `priorities` param with the same traversal refusal."""
     prio = [p for p in (priority_files or [])
             if isinstance(p, str) and p and not p.startswith('/')
             and '..' not in p.split('/') and len(p) <= 200]
+    body = {'agentId': agent_id, 'sandboxId': sandbox_id,
+            'purpose': 'Reading current sandbox files for context before the next step.'}
     if prio:
-        listed = ' '.join('"%s"' % p for p in prio)
-        # An oversized priority file was SKIPPED whole (never truncate
-        # mid-file), so a changed file bigger than the context budget
-        # (real case: a 103KB serve_parts fragment, live task-39377) never
-        # reached the reviewer at all -- "the target file was omitted from
-        # the supplied context" on every pass. Read head+tail excerpts
-        # instead: the reviewer still sees the file identity, its size,
-        # and both ends (where recent edits on a long file typically
-        # live), under the same /api/execute output cap. Mid-file content
-        # stays readable through a targeted follow-up read.
-        prio_cmd = ('for f in %s; do [ -f "$f" ] || continue; '
-                    'sz=$(wc -c < "$f"); '
-                    'if [ $((total + sz)) -le $budget ]; then '
-                    'echo "--- $f ---"; cat "$f"; total=$((total + sz)); '
-                    'elif [ "$sz" -gt 24000 ]; then '
-                    'echo "--- $f --- (oversize: $sz bytes; head+tail excerpts, middle omitted)"; '
-                    'head -c 6000 "$f"; echo; echo "[... $((sz - 12000)) bytes omitted ...]"; echo; tail -c 6000 "$f"; '
-                    'total=$((total + 12000)); '
-                    'else echo "--- $f --- (skipped, over context budget)"; fi; done; ' % listed)
-    command = ("budget=15000; total=0; " + prio_cmd +
-               "for f in *.html *.js *.css *.py *.md; do [ -f \"$f\" ] || continue; "
-               "sz=$(wc -c < \"$f\"); if [ $((total + sz)) -gt $budget ]; then echo \"--- $f --- (skipped, over context budget)\"; continue; fi; "
-               "echo \"--- $f ---\"; cat \"$f\"; total=$((total + sz)); done")
-    data = _serve._http_json('POST', base, '/api/execute',
-                      {'agentId': agent_id, 'command': command,
-                       'purpose': 'Reading current sandbox files for context before the next step.',
-                       'sandboxId': sandbox_id}, key)
-    if not isinstance(data, dict) or not data.get('allowed') or not data.get('stdout'):
+        body['priorities'] = prio
+    data = _serve._http_json('POST', base, '/api/sandbox/files', body, key)
+    if not isinstance(data, dict) or not data.get('allowed') or not data.get('context'):
         return '(nothing written yet)'
-    return data['stdout']
+    return data['context']
 
 
 def _search_library_files(base, key, agent_id, query):

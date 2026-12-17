@@ -146,6 +146,19 @@ async def search_library(q: str, request: Request):
     requester = _resolve_requester(request)
     allowed = _requester_villages(requester)
     matches = await run_in_threadpool(_library_search_sync, query, allowed)
+    if not matches:
+        # Zero-match navigation surface (2026-12-17, atel-derived): 58% of
+        # searches returned zero and the reply named nothing to act on.
+        # Return the newest in-scope paths as `suggest` so the caller can
+        # navigate instead of firing near-identical queries. Zero-match is
+        # the rare path: the recent-paths walk loading its own state is
+        # acceptable there.
+        try:
+            suggest = await run_in_threadpool(_library_recent_paths, allowed)
+        except Exception:
+            suggest = []
+        return JSONResponse({'query': query, 'matches': [],
+                             'suggest': [m['path'] for m in suggest[:10]]})
     return JSONResponse({'query': query, 'matches': matches[:50]})
 
 
@@ -286,6 +299,43 @@ def _library_search_matches(query, allowed=None, state=None, clearances=None):
     now = time.time()
     matches.sort(key=lambda m: (-_library_trail_score(m['path'], usage, now), -m['modified']))
     return matches
+
+
+def _library_recent_paths(allowed=None, state=None, clearances=None, limit=12):
+    """Newest Library paths in the caller's scope, for the zero-match
+    navigation surface (2026-12-17, atel-derived): 58% of search_library
+    calls returned ZERO matches and the zero-match reply named nothing the
+    caller could act on, so agents responded by firing more searches
+    (search->search was 995 adjacent pairs). Same enumeration + village/
+    client scope filters as _library_search_matches, ranked by mtime."""
+    if state is None:
+        state = get_state_from_db()
+    out = []
+    for root, _dirs, filenames in os.walk(LIBRARY_DIR):
+        for fn in filenames:
+            if fn.startswith('.'):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, LIBRARY_DIR)
+            if not _scope_allows(allowed, _library_path_village(rel, state)):
+                continue
+            if clearances is not None:
+                client_info = _library_path_client(rel)
+                if client_info:
+                    clients, restricted_allow = clearances
+                    if client_info[0] not in clients:
+                        continue
+                    if client_info[1] and client_info[0] not in restricted_allow:
+                        continue
+            if os.path.splitext(fn)[1].lower() in INGEST_IMAGE_EXTENSIONS:
+                continue
+            try:
+                out.append({'path': rel, 'size': os.path.getsize(full),
+                            'modified': os.path.getmtime(full)})
+            except OSError:
+                continue
+    out.sort(key=lambda m: -m['modified'])
+    return out[:max(1, int(limit or 12))]
 
 
 @app.get('/api/library/file')

@@ -388,6 +388,7 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
                                                     task.get('id'))
     treg_tool = _make_treg_tools_executor()
     pixellab_tool = _make_pixellab_tools_executor(agent_id, key)
+    activity_log_tool = _make_activity_log_executor(agent_id)
     google_tool = _make_google_tools_executor(agent_id)
     github_tool = _make_github_tools_executor(agent_id, key)
     apify_tool = _make_apify_tools_executor(agent_id, key)
@@ -409,7 +410,8 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
                                             _GMAIL_SEARCH_TOOL, _GMAIL_READ_TOOL, _GMAIL_CREATE_DRAFT_TOOL,
                                              _GOOGLE_DOCS_READ_TOOL, _GOOGLE_DOCS_CREATE_TOOL,
                                              _PUBLISH_SKILL_TOOL, _WRITE_SPIKE_REPORT_TOOL,
-                                            _serve._BLENDER_TOOL, _serve._FFMPEG_TOOL]
+                                            _serve._BLENDER_TOOL, _serve._FFMPEG_TOOL,
+                                            _ACTIVITY_LOG_TOOL]
     # Scoped player-folder + Notes access (world/fs.py): offered to spike
     # workers under the same condition as the ask lane -- FILE_ACCESS_ENABLED
     # AND a grant from state OR the operator-edited world/grants.json. Every
@@ -495,6 +497,8 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
                                              verdict_target=args.get('verdictTarget'))
         if tool_name in ('search_library', 'read_library_file'):
             return library_tool(tool_name, args)
+        if tool_name == 'activity_log':
+            return activity_log_tool(tool_name, args)
         if tool_name == 'write_library_file':
             return library_write_tool(tool_name, args)
         if tool_name in ('pulse_watch', 'read_pulse'):

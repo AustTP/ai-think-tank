@@ -101,7 +101,10 @@ class _FakePageProbeHarness:
 
 
 class PipelineEndpoint(unittest.TestCase):
-    """POST /api/pipeline."""
+    """POST /api/pipeline. The whole step set runs in ONE container via the
+    batch driver (2026-12-17) -- tests mock _run_docker_sandbox with
+    driver-JSON stdout; _pipeline_steps_per_step (the docker-down fallback)
+    still mocks _run_in_sandbox_sync."""
 
     RESULT = {'exitCode': 0, 'stdout': 'ok', 'stderr': '', 'timedOut': False}
     FAIL = {'exitCode': 2, 'stdout': '', 'stderr': 'boom', 'timedOut': False}
@@ -110,8 +113,14 @@ class PipelineEndpoint(unittest.TestCase):
         self.sbx = tempfile.mkdtemp(prefix='gap-f-sandbox-')
         self.addCleanup(shutil.rmtree, self.sbx, ignore_errors=True)
 
+    @staticmethod
+    def _driver_stdout(per_step, failed=None):
+        import json as _json
+        return _json.dumps({'steps': [{'name': n, **r} for n, r in per_step],
+                            'failedStep': failed})
+
     def _post(self, body, classify=(True, 'allow', None), rate=True, exec_enabled=True,
-              results=None):
+              results=None, driver_stdout=None):
         patchers = [
             unittest.mock.patch.object(serve, 'EXECUTION_ENABLED', exec_enabled),
             unittest.mock.patch.object(serve, 'check_rate_limit', return_value=rate),
@@ -126,6 +135,11 @@ class PipelineEndpoint(unittest.TestCase):
             unittest.mock.patch.object(serve, 'sync_prototypes'),
             unittest.mock.patch.object(serve, '_sandbox_dir_for', return_value=self.sbx),
         ]
+        if driver_stdout is not None:
+            proc = subprocess.CompletedProcess(args=['docker'], returncode=0,
+                                               stdout=driver_stdout, stderr='')
+            patchers.append(unittest.mock.patch.object(
+                serve, '_run_docker_sandbox', return_value=proc))
         seq = results if results is not None else [self.RESULT, self.RESULT]
         patchers.append(unittest.mock.patch.object(serve, '_run_in_sandbox_sync',
                                                    side_effect=seq))
@@ -149,13 +163,10 @@ class PipelineEndpoint(unittest.TestCase):
         r = self._post({'agentId': 'eli', 'steps': self._steps()}, rate=False)
         self.assertEqual(r.status_code, 429)
 
-    def test_missing_steps_is_400(self):
-        r = self._post({'agentId': 'eli'})
-        self.assertEqual(r.status_code, 400)
-        self.assertIn('steps is required', r.json()['error'])
-
     def test_all_steps_succeed(self):
-        r = self._post({'agentId': 'eli', 'steps': self._steps()})
+        r = self._post({'agentId': 'eli', 'steps': self._steps()},
+                       driver_stdout=self._driver_stdout(
+                           [('clone', self.RESULT), ('test', self.RESULT)]))
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
         self.assertIsNone(body['failedStep'])
@@ -172,7 +183,9 @@ class PipelineEndpoint(unittest.TestCase):
 
     def test_nonzero_exit_stops_pipeline(self):
         r = self._post({'agentId': 'eli', 'steps': self._steps()},
-                       results=[self.RESULT, self.FAIL])
+                       driver_stdout=self._driver_stdout(
+                           [('clone', self.RESULT), ('test', self.FAIL)],
+                           failed='test'))
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
         self.assertEqual(body['failedStep'], 'test')

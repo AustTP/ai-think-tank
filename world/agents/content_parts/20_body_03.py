@@ -4,20 +4,20 @@ def _find_dangling_selector_refs(base, key, agent_id, sandbox_id):
     """Port of tasks.js _findDanglingSelectorRefs: JS queries a .class/#id that
     neither any markup creates nor any JS creates dynamically. Static and
     heuristic (only simple .class/#id/getElementById forms), advisory only --
-    there is no safe auto-fix, just a surface-the-finding result."""
-    read_command = 'for f in *.html *.js; do [ -f "$f" ] || continue; echo "--- $f ---"; cat "$f"; done'
-    data = _serve._http_json('POST', base, '/api/execute',
-                      {'agentId': agent_id, 'command': read_command,
-                       'purpose': 'Checking for JS selectors with no matching markup or dynamic creation anywhere in the sandbox.',
-                       'sandboxId': sandbox_id}, key)
-    if not isinstance(data, dict) or not data.get('allowed') or not data.get('stdout'):
+    there is no safe auto-fix, just a surface-the-finding result.
+    Deterministic host-side read since 2026-12-17 (the old form sent a
+    hand-built cat loop through /api/execute 130 times)."""
+    data = _serve._http_json('POST', base, '/api/sandbox/files',
+                      {'agentId': agent_id, 'sandboxId': sandbox_id,
+                       'patterns': ['*.html', '*.js']}, key)
+    if not isinstance(data, dict) or not data.get('allowed') or not data.get('context'):
         return []
-    blob = data.get('stdout') or ''
+    blob = data.get('context') or ''
 
     files = {}
     current = None
     for line in blob.split('\n'):
-        m = re.match(r'^--- (.+) ---$', line)
+        m = re.match(r'^--- (.+?) (?:---|\()', line)
         if m:
             current = m.group(1)
             files[current] = []
@@ -428,14 +428,15 @@ def _run_quality_pipeline(base, key, agent_id, sandbox_id, purpose, scope_files=
         # the command MENTIONED, not files that verifiably landed. A fix run in
         # a workspace where the earlier write never landed got mypy's "can't
         # read file" and a red pipeline on a phantom (live: task-5838). Probe
-        # existence and gate on what is really there.
-        _probe = ' ; '.join('[ -f "%s" ] && echo PYEXISTS:%s' % (f, f) for f in scope_files)
-        _probe_data = _serve._http_json('POST', base, '/api/execute',
-                               {'agentId': agent_id, 'command': _probe,
-                                'purpose': 'Checking which scoped files exist before the quality pipeline',
-                                'sandboxId': sandbox_id}, key)
-        _probe_out = (_probe_data.get('stdout') or '') if isinstance(_probe_data, dict) else ''
-        _existing = [f for f in scope_files if ('PYEXISTS:' + f) in _probe_out]
+        # existence and gate on what is really there. Deterministic host-side
+        # read since 2026-12-17 (the old probe was a hand-built
+        # `[ -f ] && echo PYEXISTS` shell chain through /api/execute -- 44+
+        # identical runs in eleven days of action_log).
+        _probe = _serve._http_json('POST', base, '/api/sandbox/files',
+                            {'agentId': agent_id, 'sandboxId': sandbox_id,
+                             'paths': list(scope_files)}, key)
+        _existing = [f['path'] for f in ((_probe or {}).get('files') or [])
+                     if isinstance(f, dict) and f.get('exists')]
         if not _existing:
             return {'ok': False, 'failedStep': 'scope', 'results': [],
                     'note': ('none of the scoped files exist in this workspace ('

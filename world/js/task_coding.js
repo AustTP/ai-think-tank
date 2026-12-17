@@ -19,20 +19,21 @@
 // before including it means the shell itself never emits enough to hit
 // that ceiling, and an oversized file is skipped WHOLE with a clear note,
 // never truncated mid-content.
+// Deterministic sandbox read (2026-12-17): the context walk used to be a
+// hand-built shell loop POSTed through /api/execute -- 508 identical runs
+// by 14 agents in eleven days of action_log, each paying a sandbox boot,
+// a Jev classification, and a full agent round trip for a pure read of
+// the agent's own workspace. /api/sandbox/files does the identical
+// budget-aware walk on the host; nothing here types shell for it anymore.
 async function getSandboxContext(agentId, sandboxId) {
   try {
-    const res = await agentFetch('/api/execute', agentId, {
+    const res = await agentFetch('/api/sandbox/files', agentId, {
       method: 'POST',
-      body: JSON.stringify({
-        agentId,
-        command: "budget=15000; total=0; for f in *.html *.js *.css *.py *.md; do [ -f \"$f\" ] || continue; sz=$(wc -c < \"$f\"); if [ $((total + sz)) -gt $budget ]; then echo \"--- $f --- (skipped, over context budget)\"; continue; fi; echo \"--- $f ---\"; cat \"$f\"; total=$((total + sz)); done",
-        purpose: 'Reading current sandbox files for context before the next step.',
-        sandboxId,
-      }),
+      body: JSON.stringify({ agentId, sandboxId }),
     });
     const data = await res.json();
-    if (!data.allowed || !data.stdout) return '(nothing written yet)';
-    return data.stdout;
+    if (!data.allowed || data.error || !data.context) return '(nothing written yet)';
+    return data.context;
   } catch (e) {
     return '(could not read current sandbox state)';
   }
@@ -243,17 +244,14 @@ function _extractWrittenJsFiles(command) {
 // linked from one of those, not index.html, used to get wrongly flagged
 // as unlinked.
 async function _findUnlinkedJsFiles(agentId, sandboxId, jsFiles) {
-  const checkCommand = jsFiles
-    .map(f => `grep -q 'src="${f}"' *.html 2>/dev/null && echo "LINKED:${f}" || echo "UNLINKED:${f}"`)
-    .join(' ; ');
   try {
-    const res = await agentFetch('/api/execute', agentId, {
+    const res = await agentFetch('/api/sandbox/files', agentId, {
       method: 'POST',
-      body: JSON.stringify({ agentId, command: checkCommand, purpose: 'Verifying newly written script files are actually linked into index.html.', sandboxId }),
+      body: JSON.stringify({ agentId, sandboxId, patterns: ['*.html'] }),
     });
     const data = await res.json();
-    const stdout = data.stdout || '';
-    return jsFiles.filter(f => stdout.includes(`UNLINKED:${f}`));
+    const html = (data.context || '');
+    return jsFiles.filter(f => !html.includes(`src="${f}"`));
   } catch (e) {
     // Can't confirm either way -- treat as unlinked so the follow-up at
     // least attempts a fix rather than silently trusting an unconfirmed file.
@@ -273,14 +271,14 @@ async function _findUnlinkedJsFiles(agentId, sandboxId, jsFiles) {
 async function _guessLinkTargetHtml(agentId, sandboxId, jsFile) {
   const base = jsFile.replace(/\.js$/, '');
   if (base === 'index') return 'index.html';
-  const checkCommand = `[ -f "${base}.html" ] && echo yes || echo no`;
   try {
-    const res = await agentFetch('/api/execute', agentId, {
+    const res = await agentFetch('/api/sandbox/files', agentId, {
       method: 'POST',
-      body: JSON.stringify({ agentId, command: checkCommand, purpose: `Checking whether ${jsFile} has a same-named HTML page to link into.`, sandboxId }),
+      body: JSON.stringify({ agentId, sandboxId, paths: [`${base}.html`] }),
     });
     const data = await res.json();
-    return (data.stdout || '').includes('yes') ? `${base}.html` : 'index.html';
+    const hit = (data.files || []).find(f => f.path === `${base}.html`);
+    return (hit && hit.exists) ? `${base}.html` : 'index.html';
   } catch (e) {
     return 'index.html';
   }
@@ -339,15 +337,41 @@ async function _autoLinkJsFiles(agentId, sandboxId, unlinkedFiles, messages, tie
 // never looked past index.html. Every *.html file in the sandbox gets
 // the same check now, not just the entry page.
 async function _findPhantomScriptRefs(agentId, sandboxId) {
-  const checkCommand = `for html in *.html; do [ -f "$html" ] || continue; for f in $(grep -oE 'src="[^"]+\\.js"' "$html" | sed -E 's/src="//;s/"$//' | sort -u); do [ -f "$f" ] && echo "EXISTS:$html:$f" || echo "PHANTOM:$html:$f"; done; done`;
   try {
-    const res = await agentFetch('/api/execute', agentId, {
+    // Two deterministic host reads (2026-12-17): every HTML file's content,
+    // then an existence check for every referenced .js file. The old form
+    // was one hand-built grep+existence shell loop through /api/execute
+    // (130 identical runs by 17 agents in eleven days of action_log).
+    const htmlRes = await agentFetch('/api/sandbox/files', agentId, {
       method: 'POST',
-      body: JSON.stringify({ agentId, command: checkCommand, purpose: 'Verifying every <script src> reference in every HTML file actually corresponds to a real file.', sandboxId }),
+      body: JSON.stringify({ agentId, sandboxId, patterns: ['*.html'] }),
     });
-    const data = await res.json();
-    const stdout = data.stdout || '';
-    return [...stdout.matchAll(/PHANTOM:([^:\n]+):(\S+)/g)].map(m => ({ html: m[1], file: m[2] }));
+    const htmlData = await htmlRes.json();
+    const refs = new Set();
+    for (const m of ((htmlData.context || '').matchAll(/src="([^"]+\.js)"/g))) {
+      refs.add(m[1]);
+    }
+    if (!refs.size) return [];
+    const existRes = await agentFetch('/api/sandbox/files', agentId, {
+      method: 'POST',
+      body: JSON.stringify({ agentId, sandboxId, paths: [...refs] }),
+    });
+    const existData = await existRes.json();
+    const exists = new Set((existData.files || []).filter(f => f.exists).map(f => f.path));
+    const missing = [...refs].filter(f => !exists.has(f));
+    if (!missing.length) return [];
+    // Map each missing file back to the HTML file(s) that reference it.
+    const phantom = [];
+    let current = null;
+    for (const line of (htmlData.context || '').split('\n')) {
+      const hm = line.match(/^--- (.+?) (?:---|\()/);
+      if (hm) { current = hm[1]; continue; }
+      if (!current) continue;
+      for (const f of missing) {
+        if (line.includes(`src="${f}"`)) phantom.push({ html: current, file: f });
+      }
+    }
+    return phantom;
   } catch (e) {
     return []; // can't confirm -- don't guess-remove something that might be real
   }
@@ -406,16 +430,15 @@ async function _removePhantomScriptRefs(agentId, sandboxId, phantomRefs) {
 // at all, neither in markup nor created dynamically, which is
 // unambiguous regardless of when or how the page actually runs.
 async function _findDanglingSelectorRefs(agentId, sandboxId) {
-  const readCommand = `for f in *.html *.js; do [ -f "$f" ] || continue; echo "--- $f ---"; cat "$f"; done`;
   let blob;
   try {
-    const res = await agentFetch('/api/execute', agentId, {
+    const res = await agentFetch('/api/sandbox/files', agentId, {
       method: 'POST',
-      body: JSON.stringify({ agentId, command: readCommand, purpose: 'Checking for JS selectors with no matching markup or dynamic creation anywhere in the sandbox.', sandboxId }),
+      body: JSON.stringify({ agentId, sandboxId, patterns: ['*.html', '*.js'] }),
     });
     const data = await res.json();
-    if (!data.allowed || !data.stdout) return [];
-    blob = data.stdout;
+    if (!data.allowed || !data.context) return [];
+    blob = data.context;
   } catch (e) {
     return []; // can't confirm either way -- don't flag on a read failure
   }
@@ -423,7 +446,7 @@ async function _findDanglingSelectorRefs(agentId, sandboxId) {
   const files = {};
   let current = null;
   for (const line of blob.split('\n')) {
-    const m = line.match(/^--- (.+) ---$/);
+    const m = line.match(/^--- (.+?) (?:---|\()/);
     if (m) { current = m[1]; files[current] = []; continue; }
     if (current) files[current].push(line);
   }
@@ -701,12 +724,15 @@ async function runGradedReviewLoop(agentId, task, projectLabel, isQA, hooks) {
         `# Revision round ${task.revisions + 1} -- ${task.title}\n\nProject: ${projectLabel}\n\nFailed requirements:\n${reqText}\n`, 'firsthand');
       let ctxSummary = '';
       try {
-        const lsRes = await agentFetch('/api/execute', agentId, {
+        const lsRes = await agentFetch('/api/sandbox/files', agentId, {
           method: 'POST',
-          body: JSON.stringify({ agentId, sandboxId: WORKROOM_SANDBOX_ID, command: 'ls -la' }),
+          body: JSON.stringify({ agentId, sandboxId: WORKROOM_SANDBOX_ID, list: true }),
         });
         const lsData = await lsRes.json();
-        if (lsData.allowed && lsData.stdout) ctxSummary = `Current files in the shared Work Room sandbox:\n${lsData.stdout}`;
+        if (lsData.allowed && (lsData.entries || []).length) {
+          ctxSummary = `Current files in the shared Work Room sandbox:\n`
+            + lsData.entries.map(e => e.kind === 'dir' ? `${e.name}/` : `${e.name} (${e.bytes} bytes)`).join('\n');
+        }
       } catch (e) { /* fallbacks below cover an empty summary */ }
       const reviseBrief = `A ${isQA ? 'QA pass' : 'review'} of "${projectLabel}" found these requirements failing. Fix EACH of them, building on the existing files (do not start over or invent capabilities to pass the check):\n${reqText}`;
       await runCodingTask(agentId, WORKROOM_SANDBOX_ID, reviseBrief, ctxSummary, projectLabel);

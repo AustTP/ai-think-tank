@@ -840,6 +840,7 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
     backlog_tool = _make_supervisor_backlog_executor(agent_id)
     db_tool = _make_supervisor_db_executor(agent_id)
     state_tool = _make_supervisor_state_executor(agent_id)
+    activity_tool = _make_activity_log_executor(agent_id)
     avatar_tool = _make_generate_agent_avatar_executor(agent_id)
     village_tool = _make_generate_village_map_executor(agent_id)
     prices_tool = _make_service_prices_executor(agent_id)
@@ -861,6 +862,8 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
             return db_tool(tool_name, args)
         if tool_name == 'state_records':
             return state_tool(tool_name, args)
+        if tool_name == 'activity_log':
+            return activity_tool(tool_name, args)
         if tool_name == 'generate_agent_avatar':
             return avatar_tool(tool_name, args)
         if tool_name == 'generate_village_map':
@@ -885,7 +888,8 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
              _SUPERVISOR_LIVE_READ_TOOL, _SUPERVISOR_DELEGATE_TOOL,
              _SUPERVISOR_SCHEDULES_TOOL, _SUPERVISOR_RUNBOOK_TOOL,
              _GENERATE_AGENT_AVATAR_TOOL, _GENERATE_VILLAGE_MAP_TOOL,
-             _serve._SERVICE_PRICES_TOOL, _REVIEW_EXECUTE_TOOL]
+             _serve._SERVICE_PRICES_TOOL, _REVIEW_EXECUTE_TOOL,
+             _ACTIVITY_LOG_TOOL]
     if is_admin:
         tools += [_SUPERVISOR_BACKLOG_TOOL, _SUPERVISOR_DB_TOOL,
                   _SUPERVISOR_STATE_TOOL]

@@ -859,3 +859,87 @@ def _escalation_review_chain(state, esc):
     # 3. The chief of staff is the last internal rung before the owner.
     _add(admin, 'admin')
     return chain
+
+
+def supervisor_activity_log(agent_id, args):
+    """Rank-scoped READ-ONLY query over the agent's own action_log history
+    (2026-12-17, atel-derived). Every tool call is already logged, but the
+    query surface (`db_records`/`state_records`) was chief-of-staff-only, so
+    a worker asking "what did I just do / what keeps failing" had no
+    deterministic answer and re-derived it by memory. ops:
+
+    - timeline (default): newest rows first, bounded (limit 1-200, default
+      50), optional action filter and literal details search, id<beforeId
+      paging.
+    - summary: counts by action since windowHours ago (default 24, max 168).
+
+    A caller reads only its OWN rows; only the chief of staff may pass
+    agentId to read someone else's. Parameterized SQL, no writes, no
+    secrets tables -- action_log is the same surface the action history
+    view already renders for the player."""
+    args = args or {}
+    op = str(args.get('op') or 'timeline').strip().lower()
+    try:
+        state = get_state_from_db() or {}
+    except Exception:
+        state = {}
+    target = str(args.get('agentId') or agent_id or '').strip()
+    if target != agent_id and not _is_admin(state, agent_id):
+        return {'error': 'you may query only your own activity; '
+                         'chief of staff may pass agentId'}
+    if not target:
+        return {'error': 'agentId required'}
+    if op not in ('timeline', 'summary'):
+        return {'error': 'op must be timeline or summary'}
+    try:
+        with _db() as conn:
+            if op == 'summary':
+                try:
+                    hours = max(1, min(168, int(args.get('windowHours') or 24)))
+                except (TypeError, ValueError):
+                    hours = 24
+                since = time.time() - hours * 3600
+                rows = conn.execute(
+                    'SELECT action, count(*) AS n FROM action_log '
+                    'WHERE agent_id = ? AND ts >= ? GROUP BY action '
+                    'ORDER BY n DESC', (target, since)).fetchall()
+                return {'ok': True, 'agentId': target, 'windowHours': hours,
+                        'actions': [{'action': r[0], 'count': r[1]} for r in rows]}
+            try:
+                limit = max(1, min(200, int(args.get('limit') or 50)))
+            except (TypeError, ValueError):
+                limit = 50
+            sql = ('SELECT id, ts, action, details, authorized FROM action_log '
+                   'WHERE agent_id = ?')
+            params = [target]
+            action_filter = str(args.get('action') or '').strip()
+            if action_filter:
+                sql += ' AND action = ?'
+                params.append(action_filter)
+            search = str(args.get('search') or '').strip()
+            if search:
+                sql += ' AND details LIKE ? ESCAPE \'\\\''
+                params.append('%' + search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%')
+            try:
+                before_id = int(args.get('beforeId') or 0)
+            except (TypeError, ValueError):
+                before_id = 0
+            if before_id > 0:
+                sql += ' AND id < ?'
+                params.append(before_id)
+            sql += ' ORDER BY id DESC LIMIT ?'
+            params.append(limit)
+            rows = conn.execute(sql, params).fetchall()
+            events = []
+            for r in rows:
+                details = r[3]
+                try:
+                    details = json.loads(details) if details else {}
+                except Exception:
+                    pass
+                events.append({'id': r[0], 'ts': r[1], 'action': r[2],
+                               'details': details, 'authorized': bool(r[4])})
+            return {'ok': True, 'agentId': target, 'events': events,
+                    'nextBeforeId': rows[-1][0] if len(rows) == limit else None}
+    except Exception as e:
+        return {'error': f'activity log unavailable: {str(e)[:200]}'}

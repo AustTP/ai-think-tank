@@ -552,7 +552,9 @@ _LIBRARY_SEARCH_TOOL = {
             "on something already done inside this think tank (e.g. \"review Team A's approach before "
             "we build something similar\") -- guessing at another team's work instead of actually "
             "reading it produces a fabricated review. Returns matching file paths with a short real "
-            "snippet around each hit; call read_library_file on a promising path for the full text."
+            "snippet around each hit; call read_library_file on a promising path for the full text. "
+            "If zero matches, the reply lists the newest files in your scope -- reword the query "
+            "rather than firing near-identical searches again."
         ),
         'parameters': {
             'type': 'object',
@@ -570,10 +572,11 @@ _LIBRARY_READ_TOOL = {
     'function': {
         'name': 'read_library_file',
         'description': (
-            'Read the real content of one Library file by its exact path (from '
+            'Read the real content of Library file(s) by exact path (from '
             "search_library's results). Use this to actually read another team's finished work -- "
             'its findings, code notes, or CSV -- instead of relying on a search snippet alone. '
-            'One call returns up to ~20k characters from the given byte offset; if the file is '
+            'For SEVERAL known paths pass `paths` (up to 12 in one call) instead of one call '
+            'per file. One call returns up to ~20k characters per file; if a file is '
             'longer, call again with offset set to the next position to read the rest (a truncated '
             'read means there is more -- do not treat it as the whole file).'
         ),
@@ -581,6 +584,8 @@ _LIBRARY_READ_TOOL = {
             'type': 'object',
             'properties': {
                 'path': {'type': 'string', 'description': 'Exact Library-relative path, e.g. "archive/1234-spike-task-9.md".'},
+                'paths': {'type': 'array', 'items': {'type': 'string'},
+                          'description': 'Up to 12 Library-relative paths to read in ONE call (batch mode; per-file 20k chars, 50k total). Overrides path.'},
                 'offset': {'type': 'integer', 'description': 'Byte offset to start reading from (default 0). Pass the last offset you read to continue a long file.'},
                 'limit': {'type': 'integer', 'description': 'Max characters to return (default 20000, max 50000).'},
                 'query': {'type': 'string', 'description': 'Optional: return only the most relevant excerpts for this query instead of a raw byte window.'},
@@ -630,6 +635,88 @@ def _library_written_since(ts):
         return bool(row and row[0] and float(row[0]) > ts)
     except Exception:
         return True
+
+
+def _library_recent_read_ts(agent_id, path):
+    """The agent's LAST read of this exact path, or None. Feeds the re-read
+    note: 2447 of 5055 read_library_file calls (eleven days of action_log)
+    re-read a file the same agent had read under five minutes earlier --
+    usually because the model lost track of what was already in context.
+    The note surfaces that fact; it never withholds content, because a
+    caller whose context was compacted legitimately needs the text again."""
+    try:
+        with _serve._db() as conn:
+            row = conn.execute(
+                "SELECT ts FROM action_log WHERE agent_id = ? "
+                "AND action = 'read_library_file' "
+                "AND json_extract(details, '$.path') = ? "
+                "ORDER BY id DESC LIMIT 1", (agent_id, path)).fetchone()
+        return float(row[0]) if row else None
+    except Exception:
+        return None
+
+
+def _library_read_one(agent_id, path, offset, limit, query):
+    """One Library file read, shared by the single-call and batch-call
+    read_library_file paths (same containment, clearance, trail, and logging
+    as the original inline body). Returns the model-facing text."""
+    path = (path or '').strip()
+    target = _serve._safe_library_path(path)
+    if not target or not os.path.isfile(target):
+        _serve.log_action(agent_id, 'read_library_file',
+                          {'path': path, 'found': False}, authorized=True)
+        return f'Not found: {path}'
+    # Client-engagement isolation (2026-12-16): a client tree the
+    # agent is not cleared for is unreadable -- the tool is the
+    # in-process path, so the guard lives here, not only on the HTTP
+    # endpoint. The denial names the path the caller already named.
+    if not _serve._may_access_client_path_for(agent_id, path):
+        _serve.log_action(agent_id, 'library_read_denied',
+                          {'path': path}, authorized=True)
+        return (f'Not authorized: {path} is client-restricted '
+                'material you are not cleared for.')
+    try:
+        with open(target, 'r', errors='replace') as f:
+            if query:
+                # Retrieval mode: read a bounded body, split it, and
+                # return only matching sections. This is the cheap path
+                # for long articles and Library reports; the raw window
+                # remains available when the caller needs exact bytes.
+                whole = f.read(300_000)
+                content_text = retrieval.excerpts(
+                    whole, query, top_k=4, max_chars=1200)
+                if not content_text:
+                    content_text = whole[:limit]
+            else:
+                if offset:
+                    f.seek(offset)
+                content_text = f.read(limit)
+    except OSError:
+        return f'Could not read {path}'
+    # Trail reinforcement: a real, actual read of this
+    # finding by another team's investigation is exactly the signal
+    # that should make it rank higher in future search_library calls.
+    _serve.record_library_read(path)
+    log_details = {'path': path, 'found': True, 'offset': offset,
+                   'bytes': len(content_text)}
+    prev_ts = _library_recent_read_ts(agent_id, path)
+    if prev_ts and time.time() - prev_ts < 300:
+        log_details['reread'] = True
+    if query:
+        log_details['query'] = query
+    _serve.log_action(agent_id, 'read_library_file', log_details,
+                      authorized=True)
+    if offset and not content_text:
+        return f'EOF: no content at offset {offset} in {path}'
+    if prev_ts and time.time() - prev_ts < 300 and offset == 0 and not query:
+        # A fresh top-of-file re-read within five minutes: the caller almost
+        # certainly already has this content in context. Say so -- never
+        # withhold the text (a compacted context legitimately re-reads).
+        when = time.strftime('%H:%M:%S', time.gmtime(prev_ts)) + ' UTC'
+        content_text = (f'(note: you read this file at {when}, under five '
+                        'minutes ago -- it is likely still in your context; '
+                        're-reads are usually wasted calls)\n\n' + content_text)
+    return content_text
 
 
 def _make_library_tools_executor(agent_id, struck_tools=None):
@@ -688,7 +775,27 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
                                'paths': [m.get('path') for m in matches[:10]]},
                               authorized=True)
             if not matches:
-                return f'No Library matches for "{query}" -- no internal record of this was found.'
+                # Zero-match navigation surface (2026-12-17, atel-derived):
+                # 58% of searches returned ZERO and the reply named nothing
+                # the caller could act on, so agents responded by firing
+                # more searches (search->search was 995 adjacent pairs).
+                # Hand the caller the newest files in its own scope instead.
+                try:
+                    recent = _serve._library_recent_paths(
+                        allowed if allowed is None else set(allowed),
+                        clearances=_serve._searcher_client_clearances(agent_id))
+                except Exception:
+                    recent = []
+                _serve.log_action(agent_id, 'search_library',
+                                  {'query': query, 'matches': 0,
+                                   'suggested': len(recent)}, authorized=True)
+                lines = [f'No Library matches for "{query}" -- no internal record of this was found.']
+                if recent:
+                    lines.append('The Library is keyword-searched, so try different wording; '
+                                 'the newest files in your scope are:')
+                    for m in recent[:10]:
+                        lines.append(f'- {m["path"]} ({m.get("size", "?")} bytes)')
+                return '\n'.join(lines)
             # Gap: the top-ranked match isn't
             # always the most substantial one -- a live run read the first
             # (most recent) result, which happened to be a prior attempt's
@@ -705,7 +812,29 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
                        'than one before concluding.)')
             return '\n'.join(lines) + hint
         if name == 'read_library_file':
-            path = (args.get('path') or '').strip()
+            raw_paths = args.get('paths')
+            if isinstance(raw_paths, list) and len(raw_paths) > 1:
+                # Batch mode (2026-12-17, atel-derived): 3030 of 5055 reads
+                # fired in bursts 2.1s apart -- the model paging through
+                # files one round trip per call. One call, N paths.
+                if len(raw_paths) > 12:
+                    return ('paths accepts at most 12 files per call '
+                            f'(got {len(raw_paths)})')
+                sections = []
+                total = 0
+                for raw in raw_paths[:12]:
+                    p = (raw or '').strip() if isinstance(raw, str) else ''
+                    if not p:
+                        continue
+                    text = _library_read_one(agent_id, p, 0, 20_000, '')
+                    if total + len(text) > 50_000:
+                        sections.append(f'=== {p} ===\n(not included: the batch '
+                                        'budget is spent -- read this path in '
+                                        'its own call)')
+                        continue
+                    sections.append(f'=== {p} ===\n{text}')
+                    total += len(text)
+                return '\n\n'.join(sections)
             # offset/limit: the old hard 20k cap made it impossible to read past
             # byte 20k of a large file -- no offset, no continuation -- which is
             # why deep source reads kept coming back truncated mid-section with
@@ -720,52 +849,9 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
                 limit = min(max(1, int(args.get('limit') or 20_000)), 50_000)
             except (TypeError, ValueError):
                 limit = 20_000
-            target = _serve._safe_library_path(path)
-            if not target or not os.path.isfile(target):
-                _serve.log_action(agent_id, 'read_library_file',
-                                  {'path': path, 'found': False}, authorized=True)
-                return f'Not found: {path}'
-            # Client-engagement isolation (2026-12-16): a client tree the
-            # agent is not cleared for is unreadable -- the tool is the
-            # in-process path, so the guard lives here, not only on the HTTP
-            # endpoint. The denial names the path the caller already named.
-            if not _serve._may_access_client_path_for(agent_id, path):
-                _serve.log_action(agent_id, 'library_read_denied',
-                                  {'path': path}, authorized=True)
-                return (f'Not authorized: {path} is client-restricted '
-                        'material you are not cleared for.')
+            path = (args.get('path') or '').strip()
             query = (args.get('query') or '').strip()
-            try:
-                with open(target, 'r', errors='replace') as f:
-                    if query:
-                        # Retrieval mode: read a bounded body, split it, and
-                        # return only matching sections. This is the cheap path
-                        # for long articles and Library reports; the raw window
-                        # remains available when the caller needs exact bytes.
-                        whole = f.read(300_000)
-                        content_text = retrieval.excerpts(
-                            whole, query, top_k=4, max_chars=1200)
-                        if not content_text:
-                            content_text = whole[:limit]
-                    else:
-                        if offset:
-                            f.seek(offset)
-                        content_text = f.read(limit)
-            except OSError:
-                return f'Could not read {path}'
-            # Trail reinforcement: a real, actual read of this
-            # finding by another team's investigation is exactly the signal
-            # that should make it rank higher in future search_library calls.
-            _serve.record_library_read(path)
-            log_details = {'path': path, 'found': True, 'offset': offset,
-                           'bytes': len(content_text)}
-            if query:
-                log_details['query'] = query
-            _serve.log_action(agent_id, 'read_library_file', log_details,
-                              authorized=True)
-            if offset and not content_text:
-                return f'EOF: no content at offset {offset} in {path}'
-            return content_text
+            return _library_read_one(agent_id, path, offset, limit, query)
         raise ValueError(f'unknown tool: {name}')
     return execute_tool
 

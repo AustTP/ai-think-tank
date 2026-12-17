@@ -698,6 +698,52 @@ def _make_supervisor_db_executor(agent_id):
     return run
 
 
+_ACTIVITY_LOG_TOOL = {
+    'type': 'function',
+    'function': {
+        'name': 'activity_log',
+        'description': (
+            'Query your OWN action history in the think tank activity log -- '
+            'every tool call you made is already recorded there. Use it to '
+            'answer "what did I just do", "which calls kept failing", or '
+            '"did I already run X" deterministically instead of re-deriving '
+            'it from memory. Ops: timeline (newest rows first, optional '
+            'action filter and literal `search` over the recorded details) '
+            'and summary (counts by action over the last N hours). '
+            'Read-only; you can only read your own rows.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'op': {'type': 'string',
+                       'enum': ['timeline', 'summary'],
+                       'description': 'timeline = recent rows; summary = counts by action.'},
+                'action': {'type': 'string',
+                           'description': 'Optional exact action filter for timeline, e.g. "execute" or "browser_act".'},
+                'search': {'type': 'string',
+                           'description': 'Optional literal substring to match inside the recorded details (timeline only).'},
+                'limit': {'type': 'integer',
+                          'description': 'timeline rows (1-200, default 50).'},
+                'beforeId': {'type': 'integer',
+                             'description': 'Paging: return rows older than this id (timeline only).'},
+                'windowHours': {'type': 'integer',
+                                'description': 'summary lookback in hours (1-168, default 24).'},
+            },
+            'required': [],
+        },
+    },
+}
+
+
+def _make_activity_log_executor(agent_id):
+    def run(name, args):
+        import json as _json
+        import serve as _serve
+        return _json.dumps(_serve.supervisor_activity_log(agent_id, args),
+                           sort_keys=True)
+    return run
+
+
 def _make_supervisor_report_executor(agent_id):
     """Read-only, team-scoped live report for a supervisor. Loads the state at
     call time (so the report is fresh), resolves the agent's own team, and

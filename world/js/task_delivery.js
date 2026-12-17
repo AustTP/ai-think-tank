@@ -35,12 +35,15 @@ async function runWorkroomTask(agentId, task) {
     const backlogItem = task.instructions ? `${task.title} -- ${task.instructions}` : task.title;
     let contextSummary = '';
     try {
-      const lsRes = await agentFetch('/api/execute', agentId, {
+      const lsRes = await agentFetch('/api/sandbox/files', agentId, {
         method: 'POST',
-        body: JSON.stringify({ agentId, sandboxId: WORKROOM_SANDBOX_ID, command: 'ls -la' }),
+        body: JSON.stringify({ agentId, sandboxId: WORKROOM_SANDBOX_ID, list: true }),
       });
       const lsData = await lsRes.json();
-      if (lsData.allowed && lsData.stdout) contextSummary = `Current files in the shared Work Room sandbox:\n${lsData.stdout}`;
+      if (lsData.allowed && (lsData.entries || []).length) {
+        contextSummary = `Current files in the shared Work Room sandbox:\n`
+          + lsData.entries.map(e => e.kind === 'dir' ? `${e.name}/` : `${e.name} (${e.bytes} bytes)`).join('\n');
+      }
     } catch (e) { /* fine without it -- runCodingTask's own fallback text covers an empty summary */ }
 
     const result = await runCodingTask(agentId, WORKROOM_SANDBOX_ID, backlogItem, contextSummary, projectLabel);

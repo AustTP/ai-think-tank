@@ -829,44 +829,233 @@ async def _pipeline_execute_locked(request: Request, body: dict):
     has_py = _sandbox_has_python_files(sandbox_dir)
     results = []
     job = _PIPELINE_JOBS.get(body.get('_jobId'))
+    batch = await _pipeline_steps_batch(
+        agent_id, sandbox_dir, steps, has_py, results, job, authorized)
+    failed, _step_failed = batch
+    if failed is not None:
+        _finish_confirmation(confirmation_id, 'failed', f'step {failed} failed')
+        sync_prototypes(agent_id, sandbox_dir)
+        return JSONResponse({'sandboxId': sandbox_id, 'results': results, 'failedStep': failed})
+    _finish_confirmation(confirmation_id, 'executed')
+    sync_prototypes(agent_id, sandbox_dir)
+    return JSONResponse({'sandboxId': sandbox_id, 'results': results, 'failedStep': None})
+
+
+# One container for the WHOLE quality pipeline (2026-12-17, atel-derived):
+# eleven days of action_log showed the six standard steps paying six full
+# sandbox boots AND six Jev classifications per verify, ~370 times. The
+# steps are deterministic server-side orchestrator code (built by
+# _quality_pipeline_steps, never model output), so the whole set is
+# classified ONCE and runs ONCE inside a driver that stops at the first
+# failing step and reports per-step exit/stdout/stderr -- identical result
+# shape, 1/N the boots and classifications. The driver is a standalone
+# script mounted read-only with the steps JSON; it never touches the
+# workspace outside what the commands themselves touch.
+_PIPELINE_BATCH_DRIVER = '''import json, subprocess, sys
+steps = json.load(open(sys.argv[1]))
+cap = int(steps.get('capBytes') or 20000)
+out_steps, failed = [], None
+for s in steps['steps']:
+    try:
+        r = subprocess.run(['bash', '-c', s['command']], capture_output=True,
+                           text=True, timeout=int(steps['stepTimeoutS']))
+        st = {'name': s['name'], 'exitCode': r.returncode,
+              'stdout': (r.stdout or '')[-cap:], 'stderr': (r.stderr or '')[-cap:],
+              'timedOut': False}
+    except subprocess.TimeoutExpired as e:
+        st = {'name': s['name'], 'exitCode': None,
+              'stdout': (e.stdout or '')[-cap:] if isinstance(e.stdout, str) else '',
+              'stderr': (e.stderr or '')[-cap:] if isinstance(e.stderr, str) else '',
+              'timedOut': True}
+    out_steps.append(st)
+    if st['exitCode'] != 0 or st['timedOut']:
+        failed = st['name']
+        break
+print(json.dumps({'steps': out_steps, 'failedStep': failed}))
+'''
+
+
+def _pipeline_batch_docker_cmd(sandbox_dir, steps_path, driver_path, timeout_s):
+    proxy_url = _proxy_url_for_sandbox()
+    limits = resources.limits_for('light')
+    return [
+        'docker', 'run', '--rm',
+        '--network', SANDBOX_NETWORK,
+        '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges',
+        '-e', f'http_proxy={proxy_url}', '-e', f'https_proxy={proxy_url}',
+        '-e', f'HTTP_PROXY={proxy_url}', '-e', f'HTTPS_PROXY={proxy_url}',
+        '--memory', f"{int(limits.get('memoryMb') or 512)}m",
+        '--cpus', str(limits.get('cpus') or 1),
+        '--pids-limit', str(int(limits.get('pidsLimit') or 128)),
+        '--user', f'{os.getuid()}:{os.getgid()}',
+        '-v', f'{sandbox_dir}:/workspace',
+        '-w', '/workspace',
+        '-v', f'{steps_path}:/tmp/.pipeline_steps.json:ro',
+        '-v', f'{driver_path}:/tmp/.pipeline_driver.py:ro',
+        SANDBOX_IMAGE,
+        'python3', '/tmp/.pipeline_driver.py',
+        '/tmp/.pipeline_steps.json',
+    ], int(timeout_s)
+
+
+async def _pipeline_steps_batch(agent_id, sandbox_dir, steps, has_py, results,
+                                job, authorized):
+    """Run the whole step list in ONE sandbox container via the batch driver.
+    Appends per-step results (same shapes as the old per-step loop) to
+    `results` and returns (failedStep|None, failing_step|None). Returns None
+    when every step was skipped server-side (all-green, nothing ran). Docker
+    unavailable falls back to the old per-step path (which carries the Colab
+    fallback); classification already happened once for the whole set."""
+    runnable = []
     for step in steps:
         name = step.get('name', 'step')
         if job:
             job['currentStep'] = name
-        command = (step.get('command') or '').strip()
         if not has_py and name in ('mypy', 'bandit', 'pytest-cov'):
             results.append({'name': name, 'allowed': True, 'exitCode': 0,
                             'stdout': '', 'stderr': '(skipped: no .py files in sandbox)',
                             'timedOut': False})
             continue
-        allowed, reason, block_kind = await _classify_command(command, f'CI/CD pipeline step "{name}"', agent_id)
-        if not allowed:
-            # Same supervisor-override path as /api/execute, per step.
-            overridden, override_note = await _supervisor_override_decision(
-                agent_id, f'pipeline step "{name}"', command, f'CI/CD pipeline step "{name}"', reason, EXECUTE_BLOCK_CATEGORIES)
-            if not overridden:
-                log_action(agent_id, 'execute', {'sandboxId': sandbox_id, 'command': command, 'decision': 'blocked', 'reason': reason, 'blockKind': block_kind, 'supervisorNote': override_note}, authorized=authorized)
-                results.append({'name': name, 'allowed': False, 'reason': reason, 'blockKind': block_kind, 'supervisorNote': override_note})
-                _finish_confirmation(confirmation_id, 'failed', f'blocked step {name}')
-                sync_prototypes(agent_id, sandbox_dir)
-                return JSONResponse({'sandboxId': sandbox_id, 'results': results, 'failedStep': name})
-            log_action(agent_id, 'execute', {'sandboxId': sandbox_id, 'command': command, 'decision': 'allowed_supervisor_override', 'reason': reason, 'supervisorNote': override_note}, authorized=authorized)
-
-        await asyncio.to_thread(_snapshot_sandbox, sandbox_id, sandbox_dir)
-        result = await asyncio.to_thread(_run_in_sandbox_sync, sandbox_dir, command,
-                                         agent_id=agent_id)
-        log_action(agent_id, 'execute', {'sandboxId': sandbox_id, 'command': command, 'decision': 'allowed', 'exitCode': result['exitCode']}, authorized=authorized)
-        results.append({'name': name, 'allowed': True, **result})
+        runnable.append({'name': name, 'command': (step.get('command') or '').strip()})
+    if not runnable:
+        return None, None
+    # ONE classification for the whole deterministic step set (the steps are
+    # built by server code, not the model): a joined text, capped so the
+    # classify prompt stays bounded.
+    joined = ' ; '.join(s['command'] for s in runnable)[:8000]
+    allowed, reason, block_kind = await _classify_command(
+        joined, 'CI/CD quality pipeline (deterministic server-built steps)', agent_id)
+    if not allowed:
+        overridden, override_note = await _supervisor_override_decision(
+            agent_id, 'quality pipeline', joined,
+            'CI/CD quality pipeline (deterministic server-built steps)',
+            reason, EXECUTE_BLOCK_CATEGORIES)
+        if not overridden:
+            log_action(agent_id, 'pipeline', {'sandboxId': os.path.basename(sandbox_dir),
+                                              'decision': 'blocked', 'reason': reason,
+                                              'blockKind': block_kind,
+                                              'steps': [s['name'] for s in runnable],
+                                              'supervisorNote': override_note},
+                       authorized=authorized)
+            results.append({'name': runnable[0]['name'], 'allowed': False,
+                            'reason': reason, 'blockKind': block_kind,
+                            'supervisorNote': override_note})
+            return runnable[0]['name'], {'command': joined}
+        log_action(agent_id, 'pipeline', {'sandboxId': os.path.basename(sandbox_dir),
+                                          'decision': 'allowed_supervisor_override',
+                                          'reason': reason,
+                                          'supervisorNote': override_note},
+                   authorized=authorized)
+    step_timeout = int(resources.limits_for('light').get('timeoutS') or SANDBOX_TIMEOUT_S)
+    # Snapshot BEFORE the batch run, not per step: the pre-destructive-write
+    # rationale holds the same, one snapshot covers the whole run, and the
+    # steps are the deterministic quality gate (same as before -- only the
+    # container count changed).
+    await asyncio.to_thread(_snapshot_sandbox, os.path.basename(sandbox_dir), sandbox_dir)
+    fd, steps_path = tempfile.mkstemp(prefix='pipeline_steps_', suffix='.json')
+    with os.fdopen(fd, 'w') as f:
+        json.dump({'steps': runnable, 'stepTimeoutS': step_timeout,
+                   'capBytes': SANDBOX_MAX_OUTPUT}, f)
+    fd2, driver_path = tempfile.mkstemp(prefix='pipeline_driver_', suffix='.py')
+    with os.fdopen(fd2, 'w') as f:
+        f.write(_PIPELINE_BATCH_DRIVER)
+    total_timeout = min(900, step_timeout * max(1, len(runnable)) + 30)
+    try:
+        docker_cmd, total_timeout = _pipeline_batch_docker_cmd(
+            sandbox_dir, steps_path, driver_path, total_timeout)
+        try:
+            # Off the event loop: a docker run blocks for the whole batch
+            # (the old per-step path used to_thread for the same reason).
+            raw = await asyncio.to_thread(_run_docker_sandbox,
+                                          docker_cmd, total_timeout)
+        except subprocess.TimeoutExpired as e:
+            return _pipeline_batch_timeout(agent_id, sandbox_dir, runnable, results,
+                                           e, authorized)
+        except FileNotFoundError:
+            # docker binary missing on the host: the old per-step path
+            # carries the Colab fallback, so ride it without re-classifying.
+            return await _pipeline_steps_per_step(agent_id, sandbox_dir, runnable,
+                                                  results, authorized)
+        if raw.returncode != 0 and _docker_unavailable(raw.returncode, raw.stderr):
+            return await _pipeline_steps_per_step(agent_id, sandbox_dir, runnable,
+                                                  results, authorized)
+        try:
+            report = json.loads(raw.stdout or '')
+        except ValueError:
+            log_action(agent_id, 'pipeline', {'sandboxId': os.path.basename(sandbox_dir),
+                                              'decision': 'error',
+                                              'reason': (raw.stderr or '')[-300:]},
+                       authorized=authorized)
+            first = runnable[0]
+            results.append({'name': first['name'], 'allowed': True, 'exitCode': None,
+                            'stdout': '', 'stderr': 'batch driver produced no parseable report',
+                            'timedOut': False})
+            return first['name'], {'command': first['command']}
+        failed = None
+        failed_step = None
+        for st in report.get('steps') or []:
+            results.append({'name': st.get('name'), 'allowed': True,
+                            'exitCode': st.get('exitCode'),
+                            'stdout': _compact_command_output(st.get('stdout') or ''),
+                            'stderr': _compact_command_output(st.get('stderr') or ''),
+                            'timedOut': bool(st.get('timedOut'))})
+            log_action(agent_id, 'execute', {
+                'sandboxId': os.path.basename(sandbox_dir),
+                'command': next((s['command'] for s in runnable
+                                 if s['name'] == st.get('name')), ''),
+                'decision': 'allowed', 'exitCode': st.get('exitCode'),
+                'timedOut': bool(st.get('timedOut')),
+                'batched': True}, authorized=authorized)
+            if st.get('name') == report.get('failedStep'):
+                failed = st.get('name')
+                failed_step = {'command': next((s['command'] for s in runnable
+                                                if s['name'] == st.get('name')), '')}
         if job:
             job['stepsCompleted'] = len(results)
-        if result['exitCode'] != 0 or result['timedOut']:
-            _finish_confirmation(confirmation_id, 'failed', f'step {name} failed')
-            sync_prototypes(agent_id, sandbox_dir)
-            return JSONResponse({'sandboxId': sandbox_id, 'results': results, 'failedStep': name})
+        return failed, failed_step
+    finally:
+        for p in (steps_path, driver_path):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
-    _finish_confirmation(confirmation_id, 'executed')
-    sync_prototypes(agent_id, sandbox_dir)
-    return JSONResponse({'sandboxId': sandbox_id, 'results': results, 'failedStep': None})
+
+def _pipeline_batch_timeout(agent_id, sandbox_dir, runnable, results, exc, authorized):
+    """The batch container as a whole timed out: report the steps as a
+    failed first step (nothing completed) with the container's tail."""
+    tail = (exc.stderr or '') if isinstance(exc.stderr, str) else ''
+    results.append({'name': runnable[0]['name'], 'allowed': True, 'exitCode': None,
+                    'stdout': '', 'stderr': _compact_command_output(tail or 'batch pipeline timed out'),
+                    'timedOut': True})
+    log_action(agent_id, 'pipeline', {'sandboxId': os.path.basename(sandbox_dir),
+                                      'decision': 'error',
+                                      'reason': 'batch pipeline timed out'},
+               authorized=authorized)
+    return runnable[0]['name'], {'command': runnable[0]['command']}
+
+
+async def _pipeline_steps_per_step(agent_id, sandbox_dir, runnable, results, authorized):
+    """Docker-unavailable fallback: the old one-container-per-step loop,
+    WITHOUT re-classification (the whole set was already classified once) --
+    this path keeps the Colab fallback per step that _run_in_sandbox_sync
+    carries."""
+    failed = None
+    failed_step = None
+    for s in runnable:
+        result = await asyncio.to_thread(
+            _run_in_sandbox_sync, sandbox_dir, s['command'], agent_id=agent_id)
+        results.append({'name': s['name'], 'allowed': True, **result})
+        log_action(agent_id, 'execute', {
+            'sandboxId': os.path.basename(sandbox_dir), 'command': s['command'],
+            'decision': 'allowed', 'exitCode': result.get('exitCode')},
+            authorized=authorized)
+        if result.get('exitCode') != 0 or result.get('timedOut'):
+            failed = s['name']
+            failed_step = {'command': s['command']}
+            break
+    return failed, failed_step
 
 
 @app.post('/api/youtube-transcript')
