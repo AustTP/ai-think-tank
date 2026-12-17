@@ -910,7 +910,7 @@ _BROWSER_ACT_TOOL = {
                        'description': 'The one browser op to perform.'},
                 'url': {'type': 'string', 'description': 'Required for op=goto: the http(s) url to load.'},
                 'element': {'type': 'integer', 'description': 'Preferred over selector for click/fill/submit: the N of an entry in the `elements` table of your previous result. The driver re-verifies the element before acting and refuses a stale one (staleTarget=true comes back with a fresh table).'},
-                'expect': {'type': 'string', 'description': 'For op=verify: a short description of the expected page state; a decisions model judges the returned state against it (verified: true/false/unknown).' },
+                'expect': {'type': 'string', 'description': 'For op=verify: a short description of the expected page state; a decisions model judges the returned state against it (verified: true/false/unknown).'},
                 'selector': {'type': 'string', 'description': 'Required for op=fill/click when element is not given: a css selector for the target field/button. For op=submit, optional (defaults to the form\'s submit button).'},
                 'value': {'type': 'string', 'description': 'Required for op=fill (plain text): the text to type into the field. Do NOT use this for secrets -- use credentialHandle/credentialField instead.'},
                 'credentialHandle': {'type': 'string', 'description': 'For op=fill of a player-stored login: the capability handle (from list_capability_handles, kind=login). The server injects the secret; you never see it. Overrides value.'},
