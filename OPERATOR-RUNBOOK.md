@@ -605,3 +605,46 @@ picks + tier fallback ladder are the only lanes. Revert: set enabled
 back to true (mode was `free-first`). Post-restart verification: zero
 freepool rows in action_log after restart ts 1797482xxx (the pre-restart
 churn rows at 1797480291 predate the flip).
+
+### Deterministic work surfaces (commit c3303473) — 2026-12-17
+
+Eleven days of action_log (49,418 rows) were mined atel-style: find the
+commands that repeat verbatim across agents and turn them into
+deterministic server code. What changed, with the evidence that forced it:
+
+- `POST /api/sandbox/files` (new, read-only): `context` mode walks the
+  workspace budget-first (whole-file skips, oversize head+tail excerpts,
+  optional `priorities` read first, optional `patterns`), `paths` mode is
+  a per-path existence check, `list` mode is a top-level inventory. Every
+  response carries `now`/`nowIso`. Replaces the 508x context-dump shell
+  loop (14 agents), 130x phantom-asset probe (17 agents), 365x `ls -la`
+  context summaries, and 44+ `[ -f ] && echo PYEXISTS` scope probes --
+  each of those paid a container boot + Jev classify + agent round trip
+  for a pure host-side read; now zero of any.
+- Quality pipeline = ONE container: all steps run via a mounted driver
+  that stops at the first failing step (identical per-step result shapes
+  and action_log rows, steps carry `batched: true`), and the whole
+  server-built step set is classified ONCE instead of once per step.
+  ~370 verifies previously paid 6 boots + 6 Jev calls each. Docker-down
+  falls back to the old per-step path (Colab fallback preserved).
+- `read_library_file` accepts `paths` (up to 12 in one call, 50k char
+  total budget) and prepends a re-read note when the same agent re-reads
+  a file within 5 minutes (2447/5055 reads were such re-reads; the note
+  never withholds content). `search_library` zero-match replies list the
+  newest in-scope paths (58% of 2213 searches returned zero with nothing
+  to act on; search->search was 995 adjacent pairs); `/api/library/
+  search` returns the same list as `suggest`.
+- `activity_log` tool (workers + supervisor lane): rank-scoped READ-ONLY
+  own-history queries -- timeline (action filter, literal details search,
+  beforeId paging) and summary (counts by action over windowHours).
+  Previously the only log query surface was chief-of-staff-only.
+- `/api/execute` responses carry `now`/`nowIso` (45+ calls were nothing
+  but `date -u` freshness checks).
+
+Suites at commit: server 4682 passed, agents+village 2557 passed,
+driver fakes 68 passed. LIVE verified post-restart: context/existence
+modes return real workspace reads with `nowIso`; a 3-step pipeline ran
+in one container and stopped at the injected failure; activity_log
+timeline/summary read real rows. Known pre-existing failure unrelated to
+this commit: test_serve_plan_approvals PlanApprovalApi
+test_budget_and_route_errors fails on clean HEAD too.
