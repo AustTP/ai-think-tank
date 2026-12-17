@@ -470,3 +470,19 @@ surface is the note/card surfaces, which are now guarded. Before the first
 real engagement, run the 10-minute denial drill: fake client file,
 non-cleared agent tries read/search/write/cite/board/pulse, confirm the
 denial logs.
+
+## 2026-12-17
+
+- Denial drill executed against the LIVE server (all PASS): uncleared
+  read -> 404 (no existence leak), uncleared write -> 403 + no file,
+  grant via POST /api/clients/clearance -> read 200 + write 200, revoke
+  -> 404 again. Lesson learned: grant/revoke MUST go through the
+  operator endpoint, never a raw state write from a second process --
+  the server's own tick overwrites external state edits. Drill file
+  removed; audit rows remain in action_log as the drill's trail.
+- Digest value-add recap (operator directive) live: the
+  sch-rvp-telegram-digest item now carries the VALUE-ADD RECAP block
+  (one value-add line per ingested paper/post, honest no-value lines
+  welcome) + the client-isolation rule; seed updated to match
+  (bd6a60c8). Budgets at drill time: Straitly $34.26, OpenRouter ~$4.71
+  (latch active), last-hour spend $0.17.
