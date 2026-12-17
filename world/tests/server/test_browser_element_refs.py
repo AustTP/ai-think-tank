@@ -6,6 +6,7 @@ into selector+elementExpect by looking the entry up in the table stored
 from the agent's previous result. These tests cover the store/resolve
 discipline without any browser, DB, or network.
 """
+import json
 import os
 import shutil
 import sys
@@ -130,6 +131,61 @@ class ElementRefs(unittest.TestCase):
         z = {'op': 'click', 'element': 1}
         serve._resolve_element_ref('ruth:box-z', z)
         self.assertEqual(z['elementExpect']['name'], 'Z')
+
+
+class FinishBrowserResult(unittest.TestCase):
+    """_finish_browser_result is the ONLY production store path: it must
+    unpack _read_browser_act_result's (parsed, err) tuple and store the
+    PARSED dict. ffac49d1 stored the tuple instead -- the .get on a tuple
+    raised, the swallow hid it, and no table ever landed (every live
+    element resolution failed with 'no element table on file')."""
+
+    def setUp(self):
+        serve._ELEMENT_TABLES.clear()
+        self._tmp = tempfile.mkdtemp(prefix='tt-finish-refs-')
+
+    def tearDown(self):
+        serve._ELEMENT_TABLES.clear()
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _result_file(self, payload):
+        path = os.path.join(self._tmp, 'result.json')
+        with open(path, 'w') as f:
+            json.dump(payload, f)
+        return path
+
+    def test_finish_stores_the_parsed_table(self):
+        table = {'ok': True, 'elements': [
+            {'n': 1, 'role': 'button', 'name': 'Go',
+             'path': '/html/body[1]/button[1]'}]}
+        parsed, err = serve._finish_browser_result(
+            'nora:box-a', None, self._result_file(table),
+            os.path.join(self._tmp, 'no-shot.png'))
+        self.assertIsNone(err)
+        self.assertIn('nora:box-a', serve._ELEMENT_TABLES)
+        self.assertEqual(serve._ELEMENT_TABLES['nora:box-a'][1]['name'], 'Go')
+
+    def test_finish_clears_when_the_result_has_no_table(self):
+        serve._store_element_table('nora:box-a', {'ok': True, 'elements': [
+            {'n': 1, 'role': 'button', 'name': 'Go', 'path': '/html/body[1]/a[1]'}]})
+        parsed, err = serve._finish_browser_result(
+            'nora:box-a', None, self._result_file({'ok': False}),
+            os.path.join(self._tmp, 'no-shot.png'))
+        self.assertIsNone(err)
+        self.assertNotIn('nora:box-a', serve._ELEMENT_TABLES)
+
+    def test_finish_clears_on_unparseable_output(self):
+        serve._store_element_table('nora:box-a', {'ok': True, 'elements': [
+            {'n': 1, 'role': 'button', 'name': 'Go', 'path': '/html/body[1]/a[1]'}]})
+        raw = unittest.mock.Mock()
+        raw.stdout = 'not json at all'
+        raw.stderr = ''
+        parsed, err = serve._finish_browser_result(
+            'nora:box-a', raw, os.path.join(self._tmp, 'missing.json'),
+            os.path.join(self._tmp, 'no-shot.png'))
+        self.assertIsNone(parsed)
+        self.assertIn('no parseable result', err)
+        self.assertNotIn('nora:box-a', serve._ELEMENT_TABLES)
 
 
 if __name__ == '__main__':

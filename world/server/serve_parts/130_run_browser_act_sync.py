@@ -133,13 +133,20 @@ def _resolve_element_ref(key, action):
 
 def _finish_browser_result(key, result, result_path, shot_path):
     """Read the driver result and remember the element table it carried."""
-    parsed = _read_browser_act_result(result, result_path, shot_path)
+    # _read_browser_act_result returns (parsed, err): store the PARSED dict.
+    # Storing the tuple would make _store_element_table's .get raise (tuple
+    # has no .get), the swallow would hide it, and the table would never
+    # land -- which is exactly what shipped in ffac49d1 and broke every
+    # element resolution until the live check caught it.
+    parsed, parse_err = _read_browser_act_result(result, result_path, shot_path)
     if key:
         try:
+            # parsed=None (unparseable driver output) clears the slot:
+            # a stale #N must fail closed, never click through a wrong page.
             _store_element_table(key, parsed)
         except Exception:
             pass  # bookkeeping must never lose the op result
-    return parsed
+    return parsed, parse_err
 
 
 def _run_browser_act_sync(sandbox_dir, action, agent_id=None):
