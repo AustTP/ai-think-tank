@@ -1724,8 +1724,7 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     # _openrouter_chat_post's capped retry.
     if reasoning_override is not None:
         reasoning = reasoning_override
-    elif model in (_coding_tier_slug(), _high_tier_slug(), _mid_tier_slug(),
-                   _reasoning_tier_slug(), _3d_tier_slug()):
+    elif model in _reasoning_band_slugs():
         reasoning = {'max_tokens': max_tokens // 2}
     else:
         reasoning = {'enabled': False}
@@ -2008,8 +2007,7 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
     # A mandatory-reasoning model that rejects the disabled override is
     # recovered by _openrouter_chat_post's capped retry.
     reasoning = {'enabled': False}
-    if model in (_coding_tier_slug(), _high_tier_slug(), _mid_tier_slug(),
-                 _reasoning_tier_slug(), _3d_tier_slug()):
+    if model in _reasoning_band_slugs():
         if max_tokens is not None:
             reasoning = {'max_tokens': max_tokens // 2}
     body['reasoning'] = reasoning

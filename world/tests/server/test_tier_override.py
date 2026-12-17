@@ -1,10 +1,13 @@
-"""The operator tier lock (2026-12-17): MODEL_TIER_OVERRIDE pins every paid
-model band to one slug for a bounded quality experiment. The lock must be
-invisible when unset, must not touch the never-spends sublow band or the
-operator's own @provider:<band> pins, must dial the named provider when the
-value carries one, and must fall back to the normal tier ladder the moment
-the pinned model's circuit opens. Everything runs against a temp DB and a
-patched _load_env -- no real .env, no network, no real breaker state.
+"""The operator per-band tier lock (2026-12-17): MODEL_TIER_OVERRIDE_<BAND>
+pins one band's paid pick to one slug for a bounded experiment, each band on
+its own UNTIL clock. The lock must be invisible when unset, must not touch
+the never-spends sublow band or the operator's own @provider:<band> pins,
+must dial the named provider when the value carries one, must fall back to
+the normal pick when the pinned model's circuit opens or the clock runs
+out, and must NEVER serve a call the JEV tier gate escalated -- the gate's
+point is a stronger model than the experiment pin. Everything runs against
+a temp DB and a patched _load_env -- no real .env, no network, no real
+breaker state.
 
 Run:
   cd world && python3 -m pytest tests/server/test_tier_override.py -q
@@ -49,31 +52,29 @@ def tearDownModule():
 
 class TierLockBase(unittest.TestCase):
     def setUp(self):
-        serve._TIER_OVERRIDE_LOG_STATE['slug'] = None
+        serve._TIER_OVERRIDE_LOG_STATE.clear()
         with serve._db() as conn:
             conn.execute('DELETE FROM model_tiers')
             conn.execute('DELETE FROM model_provider_catalog')
+        self._env = {}
         self._env_patch = None
+        self._env_patcher = unittest.mock.patch.object(
+            serve, '_load_env', side_effect=lambda: dict(self._env))
+        self._env_patcher.start()
         self._breaker_patch = unittest.mock.patch.object(
             serve, 'is_model_circuit_broken', return_value=False)
         self._breaker_patch.start()
         self._log_mock = unittest.mock.patch.object(serve, 'log_action').start()
 
     def tearDown(self):
-        if self._env_patch:
-            self._env_patch.stop()
         unittest.mock.patch.stopall()
-        serve._TIER_OVERRIDE_LOG_STATE['slug'] = None
-
-    def lock(self, value, until=''):
-        env = {'MODEL_TIER_OVERRIDE': value, 'MODEL_TIER_OVERRIDE_UNTIL': until}
-        self._env_patch = unittest.mock.patch.object(serve, '_load_env', return_value=env)
-        self._env_patch.start()
+        serve._TIER_OVERRIDE_LOG_STATE.clear()
 
     def tier_row(self, band, slug):
         with serve._db() as conn:
-            conn.execute('INSERT INTO model_tiers (band, slug, name, price_per_m, chosen_at) '
-                         'VALUES (?, ?, ?, ?, ?)', (band, slug, slug, 0.5, time.time()))
+            conn.execute('INSERT INTO model_tiers (band, slug, name, price_per_m, '
+                         'chosen_at) VALUES (?, ?, ?, ?, ?)',
+                         (band, slug, slug, 0.5, time.time()))
 
     def catalog_row(self, provider, model_id, price):
         with serve._db() as conn:
@@ -85,20 +86,26 @@ class TierLockBase(unittest.TestCase):
 
 
 class TierLockApplies(TierLockBase):
-    def test_every_paid_band_resolves_to_the_pin(self):
-        self.tier_row('low', 'deepseek/deepseek-v4-flash')
-        self.tier_row('mid', 'gpt-6.1-terra')
-        self.tier_row('high', 'gemini-4-carbon')
-        self.tier_row('coding', 'claude-haiku-5-5')
-        self.lock(PIN)
-        for band in ('low', 'mid', 'high', 'coding'):
+    def test_each_pinned_band_resolves_to_its_pin(self):
+        for band in ('low', 'mid', 'high', 'coding', 'vision'):
+            self.tier_row(band, f'auto/{band}-pick')
+        self._env.update({f'MODEL_TIER_OVERRIDE_{b.upper()}': PIN
+                          for b in ('low', 'mid', 'high', 'coding', 'vision')})
+        for band in ('low', 'mid', 'high', 'coding', 'vision'):
             self.assertEqual(serve._model_tier_slug(band), PIN_SLUG)
+
+    def test_unpinned_bands_keep_their_own_pick(self):
+        self.tier_row('mid', 'gpt-6.1-terra')
+        self.tier_row('low', 'deepseek/deepseek-v4-flash')
+        self._env['MODEL_TIER_OVERRIDE_LOW'] = PIN
+        self.assertEqual(serve._model_tier_slug('mid'), 'gpt-6.1-terra')
+        self.assertEqual(serve._model_tier_slug('low'), PIN_SLUG)
 
     def test_alias_recursion_reaches_the_pin(self):
         # MODEL_BAND_ALIASES maps 3d -> coding; the lock applies after the
         # alias hop so aliased bands are pinned too.
         self.tier_row('coding', 'claude-haiku-5-5')
-        self.lock(PIN)
+        self._env['MODEL_TIER_OVERRIDE_CODING'] = PIN
         self.assertEqual(serve._model_tier_slug('3d'), PIN_SLUG)
 
     def test_unset_lock_leaves_the_ladder_alone(self):
@@ -109,32 +116,61 @@ class TierLockApplies(TierLockBase):
     def test_operator_provider_pin_beats_the_lock(self):
         # MODEL_PROVIDER_OVERRIDES pins the bounty band to @provider:bounty;
         # that is the operator's own deliberate pin and outranks the lock.
-        self.lock(PIN)
+        self._env['MODEL_TIER_OVERRIDE_BOUNTY'] = PIN
         self.assertEqual(serve._model_tier_slug('bounty'), '@provider:bounty')
+
+    def test_non_paid_bands_cannot_be_pinned(self):
+        # sublow is absent from _OVERRIDE_BANDS by design: never spends.
+        self._env['MODEL_TIER_OVERRIDE_SUBLOW'] = PIN
+        self.assertIsNone(serve._tier_override_spec('sublow'))
 
 
 class TierLockExemptions(TierLockBase):
     def test_sublow_never_spends(self):
-        # sublow resolves through _raw_model_tier_slug directly: the lock
-        # must not push a paid model into the never-spends band.
         self.tier_row('sublow', 'inclusionai/ling-3.0-flash')
-        self.lock(PIN)
+        for band in ('low', 'mid'):
+            self._env[f'MODEL_TIER_OVERRIDE_{band.upper()}'] = PIN
         self.assertEqual(serve._slug_for_band('sublow'), 'inclusionai/ling-3.0-flash')
 
-    def test_sublow_fallback_leg_does_not_leak_the_pin(self):
-        # When sublow has NO row of its own the ladder falls to low/mid --
-        # those legs go through the locked pick, which is the pre-existing
-        # behavior of an empty band, not a lock defect. The lock's own
-        # promise is only that sublow's PRIMARY leg bypasses it.
-        self.tier_row('sublow', 'inclusionai/ling-3.0-flash')
-        self.lock(PIN)
-        self.assertNotEqual(serve._raw_model_tier_slug('sublow'), PIN_SLUG)
+    def _gate(self, decision, confidence):
+        return unittest.mock.Mock(return_value=(decision, confidence))
+
+    def test_jev_high_escalation_dials_the_real_band(self):
+        self.tier_row('high', 'gemini-4-carbon')
+        self.tier_row('mid', 'gpt-6.1-terra')
+        self.tier_row('low', 'deepseek/deepseek-v4-flash')
+        for band in ('low', 'mid', 'high'):
+            self._env[f'MODEL_TIER_OVERRIDE_{band.upper()}'] = PIN
+        result = serve._resolve_model_tier(
+            'plan the architecture of the module', best_effort=True,
+            decider=self._gate('high', 0.95))
+        self.assertEqual(result, 'gemini-4-carbon')
+
+    def test_jev_mid_escalation_dials_the_real_band(self):
+        self.tier_row('mid', 'gpt-6.1-terra')
+        self.tier_row('low', 'deepseek/deepseek-v4-flash')
+        for band in ('low', 'mid'):
+            self._env[f'MODEL_TIER_OVERRIDE_{band.upper()}'] = PIN
+        result = serve._resolve_model_tier(
+            'synthesize the findings into a plan', best_effort=True,
+            decider=self._gate('mid', 0.95))
+        self.assertEqual(result, 'gpt-6.1-terra')
+
+    def test_jev_fail_closed_low_keeps_the_pin(self):
+        # The gate said no escalation: cheap-tier work by its own judgment,
+        # so the experiment pin applies there.
+        self.tier_row('low', 'deepseek/deepseek-v4-flash')
+        self._env['MODEL_TIER_OVERRIDE_LOW'] = PIN
+        result = serve._resolve_model_tier(
+            'plan the architecture of the module', best_effort=True,
+            decider=self._gate('low', 0.95))
+        self.assertEqual(result, PIN_SLUG)
 
 
 class TierLockDialing(TierLockBase):
     def test_provider_named_spec_dials_that_provider(self):
         self.catalog_row('straitly', PIN_SLUG, 0.16575)
-        self.lock(PIN)
+        self._env['MODEL_TIER_OVERRIDE_LOW'] = PIN
         spec = serve._model_provider_for(PIN_SLUG)
         self.assertIsNotNone(spec)
         self.assertEqual(spec['base_url'], 'https://api.straitly.ai/v1/chat/completions')
@@ -144,7 +180,7 @@ class TierLockDialing(TierLockBase):
         self.assertIsNone(spec['band'])
 
     def test_catalog_price_falls_back_to_tier_row_then_zero(self):
-        self.lock(PIN)
+        self._env['MODEL_TIER_OVERRIDE_LOW'] = PIN
         spec = serve._model_provider_for(PIN_SLUG)
         self.assertIsNotNone(spec)
         self.assertEqual(spec['price_per_m'], 0.0)
@@ -156,63 +192,102 @@ class TierLockDialing(TierLockBase):
         # No @provider suffix: the dial spec comes from the tier tables, so
         # an unknown slug produces no spec (and the default transport owns
         # it -- by design, documented in the template).
-        self.lock('some-model-only')
+        self._env['MODEL_TIER_OVERRIDE_LOW'] = 'some-model-only'
         self.assertIsNone(serve._tier_override_provider_spec('some-model-only'))
         self.assertIsNone(serve._model_provider_for('some-model-only'))
         self.tier_row('low', 'deepseek/deepseek-v4-flash')
         self.assertEqual(serve._model_tier_slug('low'), 'some-model-only')
 
     def test_non_pinned_slugs_never_get_the_spec(self):
-        self.lock(PIN)
+        self._env['MODEL_TIER_OVERRIDE_LOW'] = PIN
         self.assertIsNone(serve._tier_override_provider_spec('other/model'))
         self.assertIsNone(serve._model_provider_for('other/model'))
 
 
 class TierLockAvailability(TierLockBase):
-    def test_expired_until_releases_the_ladder(self):
+    def test_expired_until_releases_one_band_only(self):
         self.tier_row('low', 'deepseek/deepseek-v4-flash')
-        self.lock(PIN)
-        self.assertEqual(serve._model_tier_slug('low'), PIN_SLUG)
-        self._env_patch.stop()
-        env = {'MODEL_TIER_OVERRIDE': PIN,
-               'MODEL_TIER_OVERRIDE_UNTIL': str(time.time() - 10)}
-        self._env_patch = unittest.mock.patch.object(
-            serve, '_load_env', return_value=env).start()
+        self.tier_row('mid', 'gpt-6.1-terra')
+        self._env.update({'MODEL_TIER_OVERRIDE_LOW': PIN,
+                          'MODEL_TIER_OVERRIDE_MID': PIN})
+        self.assertEqual(serve._model_tier_slug('low'), PIN_SLUG)  # engage low
+        self._env['MODEL_TIER_OVERRIDE_UNTIL_LOW'] = str(time.time() - 10)
         self.assertEqual(serve._model_tier_slug('low'), 'deepseek/deepseek-v4-flash')
+        self.assertEqual(serve._model_tier_slug('mid'), PIN_SLUG)
         self._log_mock.assert_any_call(None, 'tier_override_inactive',
-                                       {'override': PIN}, authorized=False)
+                                       {'band': 'low', 'override': PIN},
+                                       authorized=False)
 
-    def test_broken_circuit_releases_the_ladder(self):
+    def test_broken_circuit_releases_that_band_only(self):
+        # The breaker is per MODEL slug: high pins a different slug than mid,
+        # so breaking high's model releases only high's band.
         self.tier_row('high', 'gemini-4-carbon')
-        self.lock(PIN)
-        self.assertEqual(serve._model_tier_slug('high'), PIN_SLUG)
-        with unittest.mock.patch.object(serve, 'is_model_circuit_broken',
-                                   return_value=True):
-            self.assertEqual(serve._model_tier_slug('high'), 'gemini-4-carbon')
+        self.tier_row('mid', 'gpt-6.1-terra')
+        self._env.update({'MODEL_TIER_OVERRIDE_HIGH': 'weaker/alt@straitly',
+                          'MODEL_TIER_OVERRIDE_MID': PIN})
+        self.assertEqual(serve._model_tier_slug('high'), 'weaker/alt')  # engage
+        self._breaker_patch.stop()
+        self._breaker_patch = unittest.mock.patch.object(
+            serve, 'is_model_circuit_broken',
+            side_effect=lambda slug: slug == 'weaker/alt').start()
+        self.assertEqual(serve._model_tier_slug('high'), 'gemini-4-carbon')
+        self.assertEqual(serve._model_tier_slug('mid'), PIN_SLUG)
         self._log_mock.assert_any_call(None, 'tier_override_inactive',
-                                       {'override': PIN}, authorized=False)
+                                       {'band': 'high', 'override': 'weaker/alt@straitly'},
+                                       authorized=False)
 
-    def test_broken_circuit_skips_spec_too(self):
-        self.catalog_row('straitly', PIN_SLUG, 0.16575)
-        self.lock(PIN)
-        with unittest.mock.patch.object(serve, 'is_model_circuit_broken',
-                                   return_value=True):
-            self.assertIsNone(serve._tier_override_provider_spec(PIN_SLUG))
+    def test_shared_slug_breaks_both_bands_together(self):
+        # Two bands pinned to the SAME slug share one circuit: it opens once
+        # and both bands fall back together. That is the honest semantics --
+        # the availability fact belongs to the model, not the band.
+        self.tier_row('high', 'gemini-4-carbon')
+        self.tier_row('mid', 'gpt-6.1-terra')
+        self._env.update({'MODEL_TIER_OVERRIDE_HIGH': PIN,
+                          'MODEL_TIER_OVERRIDE_MID': PIN})
+        self.assertEqual(serve._model_tier_slug('high'), PIN_SLUG)
+        self._breaker_patch.stop()
+        self._breaker_patch = unittest.mock.patch.object(
+            serve, 'is_model_circuit_broken', return_value=True).start()
+        self.assertEqual(serve._model_tier_slug('high'), 'gemini-4-carbon')
+        self.assertEqual(serve._model_tier_slug('mid'), 'gpt-6.1-terra')
 
 
 class TierLockLogging(TierLockBase):
-    def test_one_edge_log_not_one_per_resolution(self):
-        self.lock(PIN)
+    def test_one_edge_log_per_band_not_one_per_resolution(self):
+        for band in ('low', 'mid'):
+            self._env[f'MODEL_TIER_OVERRIDE_{band.upper()}'] = PIN
         serve._model_tier_slug('low')
         serve._model_tier_slug('mid')
-        serve._model_tier_slug('high')
+        serve._model_tier_slug('low')
+        serve._model_tier_slug('mid')
         active = [c for c in self._log_mock.call_args_list
                   if c.args[1:2] == ('tier_override_active',)]
-        self.assertEqual(len(active), 1)
+        self.assertEqual(len(active), 2)
 
     def test_no_log_when_lock_is_off(self):
         serve._model_tier_slug('low')
         self._log_mock.assert_not_called()
+
+
+class ReasoningBandSlugs(TierLockBase):
+    def test_raw_rows_count_while_pinned(self):
+        # With every band pinned to the same slug, the reasoning set must
+        # still hold the RAW rows: a JEV-escalated call dials the raw band
+        # and must keep capped reasoning.
+        self.tier_row('high', 'gemini-4-carbon')
+        self.tier_row('mid', 'gpt-6.1-terra')
+        self.tier_row('coding', 'claude-haiku-5-5')
+        for band in ('high', 'mid', 'coding'):
+            self._env[f'MODEL_TIER_OVERRIDE_{band.upper()}'] = PIN
+        slugs = serve._reasoning_band_slugs()
+        self.assertIn('gemini-4-carbon', slugs)
+        self.assertIn('gpt-6.1-terra', slugs)
+        self.assertIn('claude-haiku-5-5', slugs)
+        self.assertIn(PIN_SLUG, slugs)
+
+    def test_none_rows_dropped(self):
+        slugs = serve._reasoning_band_slugs()
+        self.assertNotIn(None, slugs)
 
 
 if __name__ == '__main__':

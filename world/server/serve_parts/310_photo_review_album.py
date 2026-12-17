@@ -916,7 +916,11 @@ async def chat(request: Request):
             # month's high-tier allowance is spent. Single accrual point -- this
             # is the one place the expensive tier's cost is counted (was doubled
             # by a duplicate block halving the effective budget).
-            if model == _high_tier_slug():
+            # High-band work: the pick (which may be the pin) AND the raw
+            # row -- a JEV-escalated call dials the raw band while the
+            # per-band override is active, and its cost belongs in this
+            # budget exactly as much (operator directive 2026-12-17).
+            if model in (_high_tier_slug(), _raw_model_tier_slug('high')):
                 _accrue_high_tier_spend(usage_cost)
         log_action(agent_id, 'chat', {'model': model, 'service': service, 'cost': float(usage_cost) if isinstance(usage_cost, (int, float)) else 0.0, 'best_of': best_n}, authorized=authorized)
         # includeUsage: the caller already authenticated and the cost is

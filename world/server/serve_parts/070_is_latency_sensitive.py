@@ -154,15 +154,27 @@ def _resolve_model_tier(purpose, task_type=None, allow_high=False, decider=None,
             )
     except Exception:
         decision, confidence = None, 0.0
-    if decision == 'high' and allow_high and confidence >= TIER_GATE_MIN_CONFIDENCE:
-        # High tier is expensive and designed for RARE use -- a dollar budget,
-        # not just a confidence gate. If the month's high-tier allowance is
-        # spent, fail CLOSED to mid rather than overrunning the expensive tier.
-        if _high_tier_budget_exceeded():
+    # The JEV gate's verdict is the one authority that outranks the per-band
+    # tier lock (operator directive 2026-12-17): an escalated call must get
+    # the band the gate chose, not the experiment pin. The flag makes the
+    # lock itself inert while the escalated branches resolve, so the
+    # mockable per-band wrappers stay the seam and every existing test of
+    # these branches keeps its shape. Fail-closed low below runs AFTER the
+    # flag clears: cheap-tier work by the gate's own judgment keeps the pin.
+    _jev_token = _JEV_ESCALATION_FLAG.set(True)
+    try:
+        if decision == 'high' and allow_high and confidence >= TIER_GATE_MIN_CONFIDENCE:
+            # High tier is expensive and designed for RARE use -- a dollar
+            # budget, not just a confidence gate. If the month's high-tier
+            # allowance is spent, fail CLOSED to mid rather than overrunning
+            # the expensive tier.
+            if _high_tier_budget_exceeded():
+                return _mid_tier_slug() or _low_tier_slug()
+            return _high_tier_slug() or _mid_tier_slug() or _low_tier_slug()
+        if decision == 'mid' and confidence >= TIER_GATE_MIN_CONFIDENCE:
             return _mid_tier_slug() or _low_tier_slug()
-        return _high_tier_slug() or _mid_tier_slug() or _low_tier_slug()
-    if decision == 'mid' and confidence >= TIER_GATE_MIN_CONFIDENCE:
-        return _mid_tier_slug() or _low_tier_slug()
+    finally:
+        _JEV_ESCALATION_FLAG.reset(_jev_token)
     # Everything else -- low decision, low confidence, outage, or a high pick
     # on a non-allow_high call -- stays on the cheap tier.
     return _low_tier_slug() or _mid_tier_slug()

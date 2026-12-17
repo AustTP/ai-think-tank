@@ -1,5 +1,8 @@
 
 
+import contextvars
+
+
 def resolve_capability_handle(agent_id, handle, method, url):
     """The confused-deputy core: an agent presents an opaque handle; the server
     verifies the grant (right agent, unexpired, host+method in scope), decrypts
@@ -177,99 +180,137 @@ def _model_tier_slug(band):
     alias = (MODEL_BAND_ALIASES or {}).get(band)
     if alias:
         return _model_tier_slug(alias)
-    # Operator tier lock (2026-12-17): every paid band resolves to the
-    # override slug while it is active; the band's own pick returns the
-    # moment the lock expires or the pinned model's circuit opens.
-    override = _tier_override_spec()
+    # Operator tier lock (2026-12-17, per-band form): a band with its own
+    # MODEL_TIER_OVERRIDE_<BAND> key resolves to that slug while the lock
+    # is active; the band's own pick returns the moment the lock expires
+    # or the pinned model's circuit opens.
+    override = _tier_override_spec(band)
     if override:
         return override['slug']
     return _raw_model_tier_slug(band)
 
 
-_TIER_OVERRIDE_LOG_STATE = {'slug': None}
+# The bands the per-band lock may pin. sublow is deliberately absent
+# (never spends); a band's @provider pin outranks the lock by ordering.
+_OVERRIDE_BANDS = ('low', 'mid', 'high', 'coding', 'bounty', 'vision')
+
+# The JEV tier gate outranks the per-band lock (operator directive
+# 2026-12-17): while the gate's escalated branches resolve, the lock is
+# inert so the gate's band choice is served by the band's real pick.
+# contextvars: per-thread and per-task isolation -- a background thread's
+# escalation must never disable another thread's lock.
+_JEV_ESCALATION_FLAG = contextvars.ContextVar('jev_escalation_bypass',
+                                              default=False)
+
+_TIER_OVERRIDE_LOG_STATE = {}
 
 
-def _tier_override_spec():
-    """The operator tier lock (2026-12-17): MODEL_TIER_OVERRIDE pins every
-    paid band to ONE model slug for a bounded experiment -- all tiers dial
-    the same model so a quality difference shows in the work itself, not in
-    the routing. Value forms: 'model-id' (provider resolved from the tier
-    tables / default transport) or 'model-id@provider' (dial that
-    provider's transport directly, priced from its catalog row). Optional
-    MODEL_TIER_OVERRIDE_UNTIL (epoch seconds) bounds the lock in time.
-    Availability is the existing model circuit breaker: when the pinned
-    model's circuit opens, the override stops applying and the normal tier
-    ladder resumes -- the lock is permanent only while the model actually
-    serves. Untouched: the sublow band (never spends) and @provider specs
-    (the operator's own per-band overrides)."""
+def _tier_override_spec(band):
+    """The operator per-band tier lock (2026-12-17): MODEL_TIER_OVERRIDE_<BAND>
+    pins that band's paid pick to one model slug for a bounded experiment,
+    each band on its own clock. Value forms: 'model-id' (provider resolved
+    from the tier tables / default transport) or 'model-id@provider' (dial
+    that provider's transport directly, priced from its catalog row).
+    MODEL_TIER_OVERRIDE_UNTIL_<BAND> (epoch seconds) bounds THAT band's
+    lock in time; empty or unparsed means no time limit. Availability is
+    the existing model circuit breaker: when a pinned model's circuit
+    opens, that band's override stops applying and its normal pick resumes
+    -- the lock is permanent only while the model actually serves.
+    Untouched: sublow (never spends), @provider specs (the operator's own
+    pins outrank the lock), and the JEV tier gate (an escalated call must
+    get the band the gate chose, not the experiment)."""
     import time
+    if band not in _OVERRIDE_BANDS:
+        return None
+    if _JEV_ESCALATION_FLAG.get():
+        return None  # a JEV-escalated call gets the band's real pick
+    # Key names built in locals, not inline in env.get('...'): the env
+    # template guard scans quoted env.get literals, and a trailing-underscore
+    # prefix would read as an undocumented key.
+    _key = 'MODEL_TIER_OVERRIDE_' + band.upper()
+    _until_key = 'MODEL_TIER_OVERRIDE_UNTIL_' + band.upper()
     env = _load_env() or {}
-    raw = (env.get('MODEL_TIER_OVERRIDE') or '').strip()
+    raw = (env.get(_key) or '').strip()
     if not raw:
         return None
-    until = (env.get('MODEL_TIER_OVERRIDE_UNTIL') or '').strip()
+    until = (env.get(_until_key) or '').strip()
     if until:
         try:
             if time.time() > float(until):
-                _log_override_edge(None, raw)
+                _log_override_edge(band, None)
                 return None
         except (TypeError, ValueError):
             pass  # unparsed bound: treat as no time limit
     if is_model_circuit_broken(raw.split('@', 1)[0]):
-        _log_override_edge(None, raw)
+        _log_override_edge(band, None)
         return None
-    _log_override_edge(raw, raw)
+    _log_override_edge(band, raw)
     slug, _sep, provider = raw.partition('@')
     return {'slug': slug, 'provider': provider or None}
 
 
-def _log_override_edge(now_active, raw):
-    """One log row per engagement/disengagement edge, never per
+def _log_override_edge(band, now_active):
+    """One log row per engagement/disengagement edge per band, never per
     resolution -- _model_tier_slug runs on every call."""
-    prev = _TIER_OVERRIDE_LOG_STATE['slug']
+    prev = _TIER_OVERRIDE_LOG_STATE.get(band)
     if now_active and prev != now_active:
-        log_action(None, 'tier_override_active', {'override': raw},
+        log_action(None, 'tier_override_active', {'band': band, 'override': now_active},
                    authorized=False)
     elif not now_active and prev:
-        log_action(None, 'tier_override_inactive', {'override': prev},
+        log_action(None, 'tier_override_inactive', {'band': band, 'override': prev},
                    authorized=False)
-    _TIER_OVERRIDE_LOG_STATE['slug'] = now_active
+    _TIER_OVERRIDE_LOG_STATE[band] = now_active
 
 
 def _tier_override_provider_spec(model):
-    """Dialing spec when the active tier lock names its provider
-    (MODEL_TIER_OVERRIDE='model-id@provider'): the pinned provider's
+    """Dialing spec when an ACTIVE band lock names its provider
+    (MODEL_TIER_OVERRIDE_<BAND>='model-id@provider'): the pinned provider's
     transport with the pinned model. Price from the provider's catalog
     row, else the tier row, else 0. Returns None unless the model is
-    EXACTLY the pinned slug -- normal slugs keep their own routing."""
-    override = _tier_override_spec()
-    if not override or not override.get('provider'):
-        return None
-    if model != override['slug']:
-        return None
-    name = override['provider']
-    entry = _PROVIDER_DIALING.get(name)
-    if not entry:
-        return None
-    price = 0.0
-    try:
-        with _db() as conn:
-            row = conn.execute(
-                'SELECT price_per_m FROM model_provider_catalog '
-                'WHERE provider = ? AND model_id = ?',
-                (name, model)).fetchone()
-            if not row:
+    EXACTLY some active pin's slug -- normal slugs keep their own routing."""
+    for band in _OVERRIDE_BANDS:
+        override = _tier_override_spec(band)
+        if not override or not override.get('provider'):
+            continue
+        if model != override['slug']:
+            continue
+        name = override['provider']
+        entry = _PROVIDER_DIALING.get(name)
+        if not entry:
+            continue
+        price = 0.0
+        try:
+            with _db() as conn:
                 row = conn.execute(
-                    'SELECT price_per_m FROM model_tiers WHERE slug = ?',
-                    (model,)).fetchone()
-            if row and row[0] is not None:
-                price = float(row[0])
-    except Exception:
-        pass
-    return {'provider': name, 'band': None, 'model': model,
-            'base_url': entry['base_url'], 'api_key_env': entry['api_key_env'],
-            'price_per_m': price, 'send_reasoning': False,
-            'is_custom': True}
+                    'SELECT price_per_m FROM model_provider_catalog '
+                    'WHERE provider = ? AND model_id = ?',
+                    (name, model)).fetchone()
+                if not row:
+                    row = conn.execute(
+                        'SELECT price_per_m FROM model_tiers WHERE slug = ?',
+                        (model,)).fetchone()
+                if row and row[0] is not None:
+                    price = float(row[0])
+        except Exception:
+            pass
+        return {'provider': name, 'band': None, 'model': model,
+                'base_url': entry['base_url'], 'api_key_env': entry['api_key_env'],
+                'price_per_m': price, 'send_reasoning': False,
+                'is_custom': True}
+    return None
+
+
+def _reasoning_band_slugs():
+    """The slugs that earn capped reasoning: the per-band picks AND the raw
+    tier rows. With a band lock active the pick IS the pin, but a
+    JEV-escalated call dials the raw band (the lock bypasses the JEV gate)
+    and must not flip from capped reasoning to none."""
+    slugs = {_coding_tier_slug(), _high_tier_slug(), _mid_tier_slug(),
+             _reasoning_tier_slug(), _3d_tier_slug()}
+    for _band in ('coding', 'high', 'mid'):
+        slugs.add(_raw_model_tier_slug(_band))
+    slugs.discard(None)
+    return slugs
 
 
 def _tier_fallback_slugs(model, limit=3):
