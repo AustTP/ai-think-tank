@@ -58,15 +58,16 @@ class ElementRefs(unittest.TestCase):
              'path': '/html/body[1]/input[1]'},
         ]}
         serve._store_element_table('nora:box-a', result)
-        table = serve._ELEMENT_TABLES['nora:box-a']
-        self.assertEqual(set(table), {1, 2})
-        self.assertEqual(table[1]['path'], '/html/body[1]/button[1]')
+        slot = serve._ELEMENT_TABLES['nora:box-a']
+        self.assertEqual(set(slot['table']), {1, 2})
+        self.assertEqual(slot['table'][1]['path'], '/html/body[1]/button[1]')
         # A second result replaces the first: numbering is always the
         # newest table the agent saw.
         serve._store_element_table('nora:box-a', {'ok': True, 'elements': [
             {'n': 1, 'role': 'link', 'name': 'Home',
              'path': '/html/body[1]/a[1]'}]})
-        self.assertEqual(set(serve._ELEMENT_TABLES['nora:box-a']), {1})
+        self.assertEqual(
+            set(serve._ELEMENT_TABLES['nora:box-a']['table']), {1})
 
     def test_store_without_table_clears_stale_refs(self):
         serve._store_element_table('nora:box-a', {'ok': True, 'elements': [
@@ -80,7 +81,8 @@ class ElementRefs(unittest.TestCase):
         serve._store_element_table('nora:box-a', {'ok': True, 'elements': [
             {'n': 0}, {'n': 2, 'path': ''}, 'not-a-dict',
             {'n': 3, 'role': 'button', 'name': 'Ok', 'path': '/html/body[1]/b[1]'}]})
-        self.assertEqual(set(serve._ELEMENT_TABLES['nora:box-a']), {3})
+        self.assertEqual(
+            set(serve._ELEMENT_TABLES['nora:box-a']['table']), {3})
 
     def test_resolve_injects_selector_and_expect(self):
         serve._store_element_table('nora:box-a', {'ok': True, 'elements': [
@@ -132,6 +134,35 @@ class ElementRefs(unittest.TestCase):
         serve._resolve_element_ref('ruth:box-z', z)
         self.assertEqual(z['elementExpect']['name'], 'Z')
 
+    def test_store_remembers_the_page_url(self):
+        """The 2026-12-17 live miss: element-addressed acts launched a fresh
+        browser at about:blank because nothing remembered WHERE the table
+        was read. The slot must carry the page URL so the endpoint can
+        re-navigate an element op that names no url."""
+        serve._store_element_table('nora:box-a', {
+            'ok': True, 'url': 'https://example.com/',
+            'elements': [
+                {'n': 1, 'role': 'link', 'name': 'Learn more',
+                 'path': '/html/body[1]/a[1]'}]})
+        self.assertEqual(serve._stored_element_url('nora:box-a'),
+                         'https://example.com/')
+        # A goto result that re-stores the table updates the URL too.
+        serve._store_element_table('nora:box-a', {
+            'ok': True, 'url': 'https://example.com/other',
+            'elements': [
+                {'n': 1, 'role': 'link', 'name': 'Other',
+                 'path': '/html/body[1]/a[1]'}]})
+        self.assertEqual(serve._stored_element_url('nora:box-a'),
+                         'https://example.com/other')
+        # No url in the result -> empty string, never None/garbage.
+        serve._store_element_table('ruth:box-a', {
+            'ok': True, 'elements': [
+                {'n': 1, 'role': 'button', 'name': 'Go',
+                 'path': '/html/body[1]/button[1]'}]})
+        self.assertEqual(serve._stored_element_url('ruth:box-a'), '')
+        # Unknown key -> empty string (endpoint treats it as no injection).
+        self.assertEqual(serve._stored_element_url('nobody:box-x'), '')
+
 
 class FinishBrowserResult(unittest.TestCase):
     """_finish_browser_result is the ONLY production store path: it must
@@ -163,7 +194,8 @@ class FinishBrowserResult(unittest.TestCase):
             os.path.join(self._tmp, 'no-shot.png'))
         self.assertIsNone(err)
         self.assertIn('nora:box-a', serve._ELEMENT_TABLES)
-        self.assertEqual(serve._ELEMENT_TABLES['nora:box-a'][1]['name'], 'Go')
+        self.assertEqual(
+            serve._ELEMENT_TABLES['nora:box-a']['table'][1]['name'], 'Go')
 
     def test_finish_clears_when_the_result_has_no_table(self):
         serve._store_element_table('nora:box-a', {'ok': True, 'elements': [

@@ -63,6 +63,23 @@ async def browser_act(request: Request):
             for _f in _early_fields:
                 if isinstance(_f, dict) and not (_f.get('credentialHandle') or '').strip():
                     _f['credentialHandle'] = _fallback
+    # Element addressing (freefall pattern, 2026-12-17): an op may address
+    # `element: N` from the table its previous result carried, instead of a
+    # CSS selector. Keyed agent+sandbox: lanes can run browser ops for one
+    # agent concurrently, each against its own sandbox, and a table keyed by
+    # agent alone would be swapped underneath.
+    _element_key = f'{agent_id}:{sandbox_id}'
+    # Every act is a fresh one-shot browser: an element-addressed op that
+    # names no url must re-navigate to the page the stored table was read
+    # on, or the driver lands on about:blank and the stale-target check
+    # refuses (live miss 2026-12-17, misread as a store failure). Injected
+    # BEFORE the read-only social guard and classification, so both judge
+    # the real destination -- the same url the agent's goto already cleared.
+    if (op in ('click', 'fill', 'submit') and body.get('element') is not None
+            and not url and not (body.get('pageUrl') or '').strip()):
+        _stored = _stored_element_url(_element_key)
+        if _stored:
+            url = _stored
     social_error = _social_readonly_guard(
         op, url, (body.get('pageUrl') or '').strip(), body.get('fields') or [])
     if social_error:
@@ -215,17 +232,13 @@ async def browser_act(request: Request):
             return JSONResponse({'error': f'the stored credential has no {credential_field}'}, status_code=400)
         value = injected  # only reaches the sandbox action file; never logged or returned
 
-    # Element addressing (freefall pattern, 2026-12-17): an op may address
-    # `element: N` from the table its previous result carried, instead of a
-    # CSS selector. The server resolves N against the agent's stored table
-    # and injects the structural XPath + the expected role/name; the driver
-    # re-verifies the element right before acting and refuses a stale one
-    # (`staleTarget` + fresh state in one round trip). Resolved BEFORE the
-    # action doc is built; classification above is unchanged (it judges the
-    # op + url, never the addressing style). Keyed agent+sandbox: lanes can
-    # run browser ops for one agent concurrently, each against its own
-    # sandbox, and a table keyed by agent alone would be swapped underneath.
-    _element_key = f'{agent_id}:{sandbox_id}'
+    # Element-addressed RESOLUTION (the url inheritance itself happens just
+    # above, before the social guard): resolve N against the agent's stored
+    # table and inject the structural XPath + the expected role/name; the
+    # driver re-verifies the element right before acting and refuses a stale
+    # one (`staleTarget` + fresh state in one round trip). Resolved BEFORE
+    # the action doc is built; classification above is unchanged (it judges
+    # the op + url, never the addressing style).
     if op in ('click', 'fill', 'submit'):
         _element = body.get('element')
         if _element is not None:

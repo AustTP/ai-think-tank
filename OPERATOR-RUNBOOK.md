@@ -550,9 +550,11 @@ From walidboulanouar/freefall (MIT), four patterns adopted for browser_act
    fixture page: table build, element click/fill, in-run stale refusal,
    fresh-table retry. Skips where playwright is absent.
 
-Element addressing is one-shot-run-aware: each op reloads the page, so
-cross-run DOM changes do not persist; carry the `url` on element ops
-(the stale check is exactly the guard for pages that changed anyway).
+Element addressing is one-shot-run-aware: each act is a fresh browser.
+An element op that names no `url` inherits the page the stored table was
+read on (2026-12-17 fix below); an explicit `url` still wins (e.g. after
+a click changed pages). The stale check is exactly the guard for pages
+that changed anyway.
 Tool description updated (browser_step/browser_act) so agents prefer
 `element: N` for clicks and fills.
 
@@ -582,6 +584,19 @@ LIVE (2026-12-17, post-restart): goto dreyx.com -> 76 elements + full
 clocks; `click element:5` on the same sandbox resolved from the stored
 table (ok, actMs clock, no staleTarget); `op=verify` with `expect` ->
 verified=true @ 0.98, verifyMs 422.
+
+A SECOND live check the same day caught a third defect: an element-
+addressed click that named NO `url` launched the fresh one-shot browser
+at about:blank, so the stale-target check (correctly) refused every
+time. First misread as another store failure; the store was fine. Fix
+(commit this section): the stored slot now also carries the page URL
+the table was read on (`_stored_element_url`), and the endpoint injects
+it into a click/fill/submit that names no url, BEFORE the read-only
+social guard and classification, so the fresh browser lands on the page
+the table describes (and a stored social-host page still gets the
+write-guard). Verified live: goto example.com -> `click element:1`
+with no url re-navigates from the stored page and clicks (its link
+target, iana.org, is unreachable from this VM's tunnel -- unrelated).
 
 ### Per-band tier lock + free tier off (commit ebc02002, 2026-12-17)
 

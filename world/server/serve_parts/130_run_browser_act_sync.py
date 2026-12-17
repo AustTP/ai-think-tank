@@ -86,9 +86,15 @@ _ELEMENT_TABLES = {}
 
 
 def _store_element_table(key, result):
-    """Remember the newest element table a result carried. A result WITHOUT
-    a table (challenge page, error before any state read) clears the old
-    one: a stale #N must fail closed, never click through a wrong page."""
+    """Remember the newest element table a result carried, PLUS the page URL
+    it was read on. The URL is what makes element addressing work at all:
+    every act is a fresh one-shot browser, so an element-addressed click
+    with no url of its own would otherwise launch Chromium at about:blank
+    and the stale-target check would (correctly) refuse -- the live miss of
+    2026-12-17 was exactly this, misread as a store failure. A result
+    WITHOUT a table (challenge page, error before any state read) clears
+    the old one: a stale #N must fail closed, never click through a wrong
+    page."""
     els = (result or {}).get('elements')
     table = {}
     if isinstance(els, list):
@@ -102,9 +108,18 @@ def _store_element_table(key, result):
                             'role': str(el.get('role') or ''),
                             'name': str(el.get('name') or '')}
     if table:
-        _ELEMENT_TABLES[key] = table
+        _ELEMENT_TABLES[key] = {'table': table,
+                                'url': str((result or {}).get('url') or '')}
     else:
         _ELEMENT_TABLES.pop(key, None)
+
+
+def _stored_element_url(key):
+    """The page URL the stored table was read on (or ''). The endpoint
+    injects it into an element-addressed op that names no url, so the fresh
+    browser lands on the page the table describes."""
+    slot = _ELEMENT_TABLES.get(key) or {}
+    return slot.get('url') or ''
 
 
 def _resolve_element_ref(key, action):
@@ -117,10 +132,11 @@ def _resolve_element_ref(key, action):
         return None
     if not isinstance(n, int) or isinstance(n, bool) or n < 1:
         return 'element must be a positive integer'
-    table = _ELEMENT_TABLES.get(key)
-    if not table:
+    slot = _ELEMENT_TABLES.get(key)
+    if not slot:
         return ('no element table on file: run op=read or op=goto first '
                 '(every result carries an `elements` table)')
+    table = slot.get('table') or {}
     entry = table.get(n)
     if not entry:
         return (f'element {n} is not in the stored table ({len(table)} '
