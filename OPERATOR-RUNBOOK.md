@@ -648,3 +648,29 @@ in one container and stopped at the injected failure; activity_log
 timeline/summary read real rows. Known pre-existing failure unrelated to
 this commit: test_serve_plan_approvals PlanApprovalApi
 test_budget_and_route_errors fails on clean HEAD too.
+
+### Reputation pricing, library watercooler, pod-shop scoreboard (commits 210eb5d0, fbdce9c1) — 2026-12-17
+
+From the a16z Big Ideas 2027 assessment (tank strongest in agent-labor-
+market and firm-economics theses; three were buildable on existing
+machinery):
+
+- Track-record pricing: `rank_assignees` (core/policies.py) carries a
+  trailing-reliability term -- mean of REAL deliverable grades only
+  (fabricated fallbacks / gradeSuspect / auxiliary rubric excluded, same
+  rules as sim's `_agent_trailing_grade`). Activates at >=2 real grades,
+  proportional 4.0-weight delta around the 5.0 floor, soft preference
+  never a lock, new agents unpunished. Shadow mode logs the reasons
+  strings; flip `OPTIMIZATION_POLICY_MODE=apply` when the shadow log
+  looks sane.
+- Watercooler: `GET /api/library/serendipity?agentId=X&limit=2` returns
+  high-trail in-scope files the agent never read (own-read exclusion
+  from action_log; village + client-clearance filtered; files over
+  `SERENDIPITY_MAX_BYTES` = 200k skipped after the live feed surfaced a
+  53MB ingest corpus). `_gather_unified_context` appends a capped
+  "Chance encounters (not requested -- FYI only)" block, EXTERNAL_DATA
+  wrapped, degrading to '' on any failure.
+- Pod-shop scoreboard: the telegram digest gains a 24h per-agent
+  spend-vs-output section (tasks closed, chat spend, cost/closed card,
+  blocked count, CONCENTRATION flag at 50%+ of window spend). Pure
+  action_log SQL; expected on the next scheduled digest write.
