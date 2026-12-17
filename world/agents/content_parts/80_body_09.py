@@ -478,7 +478,7 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
         if tool_name == 'audit_agent_readiness':
             return audit_agent_readiness(web_tool, args)
         if tool_name == 'project_board':
-            return project_board(args)
+            return project_board(args, agent_id)
         if tool_name == 'solve_captcha':
             return captcha_solve_tool(tool_name, args)
         if tool_name == 'list_capability_handles':

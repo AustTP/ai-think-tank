@@ -77,7 +77,7 @@ def _make_web_tools_executor(agent_id, agent_key, default_location=None, default
             # Read-only live queue/assignment view (DB-only, no state change) --
             # offered to spikes too, so a spike can see what the team is doing
             # before it decides how to fit its findings in.
-            return _team_status_text()
+            return _team_status_text(agent_id=agent_id)
         if name == 'allowlist_status':
             # Read-only allowlist pending-queue / host-tier view -- the
             # observability half of request_allowlist.

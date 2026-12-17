@@ -149,6 +149,25 @@ def _searcher_client_clearances(agent_id):
 _TASK_SCOPE_RE = re.compile(r'clients/([a-z0-9][a-z0-9_.-]*)/', re.IGNORECASE)
 
 
+def _may_see_task(state, agent_id, task):
+    """Card-level confidentiality (2026-12-16): a client-scoped task's
+    title, criteria, paths, and notes are visible only to agents cleared
+    for that engagement (player/admin cross). Internal tasks stay visible
+    to everyone -- today's behavior, unchanged. A synthetic path reuses the
+    path-based clearance logic for the scope name."""
+    if not isinstance(task, dict):
+        return True
+    scope = _task_client_scope(task)
+    if not scope:
+        return True
+    return _may_access_client_path(state, agent_id, 'clients/%s/x.md' % scope)
+
+
+def _may_see_task_for(agent_id, task):
+    """The state-loading form the task-surface tools call."""
+    return _may_see_task(get_state_from_db(), agent_id, task)
+
+
 def _task_client_scope(task):
     """The engagement a task works on, derived from client-namespace
     references in the task's own fields (instructions, user story,

@@ -438,5 +438,118 @@ class HybridMemoryInheritance(unittest.TestCase):
             e.assert_not_called()
 
 
+class TaskSurfaceVisibility(unittest.TestCase):
+    """Card-level confidentiality: client-scoped tasks are invisible or
+    neutralized on the shared task surfaces (project_board, team_status)
+    for viewers without the engagement's clearance; internal tasks are
+    unchanged for everyone."""
+
+    def _state(self, clearances=None, admin=False):
+        entry = {'id': 'worker'}
+        if clearances:
+            entry['clientClearances'] = clearances
+        return {'agentRoster': [dict(entry, isAdmin=admin) if admin else entry]}
+
+    def _task(self, **over):
+        task = {'id': 'task-e1', 'title': 'Acme integration sync',
+                'taskType': 'report', 'status': 'open',
+                'instructions': 'work over clients/acme/brief.md'}
+        task.update(over)
+        return task
+
+    def test_helper_hides_scoped_tasks_from_uncleared_viewers(self):
+        state = self._state()
+        self.assertFalse(serve._may_see_task(state, 'worker', self._task()))
+        self.assertTrue(serve._may_see_task(
+            state, 'worker', self._task(instructions='internal work')))
+        self.assertTrue(serve._may_see_task(
+            self._state(clearances=['acme']), 'worker', self._task()))
+        self.assertTrue(serve._may_see_task(
+            self._state(admin=True), 'worker', self._task()))
+
+    def test_project_board_hides_scoped_tasks_and_their_counts(self):
+        state = {'agentRoster': [{'id': 'worker'}],
+                 'tasks': {'task-e1': self._task(),
+                           'task-i1': {'id': 'task-i1', 'title': 'internal',
+                                       'status': 'open'}}}
+        with unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value=state):
+            out = content.project_board({}, agent_id='worker')
+            self.assertIn('task-i1', out)
+            self.assertNotIn('task-e1', out)
+            self.assertNotIn('Acme integration sync', out)
+            cleared = content.project_board({}, agent_id='player')
+            self.assertIn('task-e1', cleared)
+
+    def test_team_status_neutralizes_scoped_titles(self):
+        state = {
+            'agentRoster': [{'id': 'worker'}],
+            'agents': {'worker': {'task': 'task-e1'}},
+            'tasks': {'task-e1': self._task(status='working')},
+            'workQueue': [],
+            'teams': [],
+        }
+        with unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value=state), \
+                unittest.mock.patch.object(serve, '_db',
+                                           side_effect=OSError('no db')), \
+                unittest.mock.patch.object(serve, '_load_escalations',
+                                           return_value={}):
+            hidden = serve._team_status_text(agent_id='worker')
+            seen = serve._team_status_text(agent_id='player')
+        self.assertNotIn('Acme integration sync', hidden)
+        self.assertIn('not visible at your clearance', hidden)
+        self.assertIn('Acme integration sync', seen)
+
+    def test_team_status_queue_hides_scoped_items(self):
+        state = {
+            'agentRoster': [{'id': 'worker'}],
+            'agents': {},
+            'tasks': {},
+            'workQueue': [{'taskType': 'meeting', 'title': 'Acme sync',
+                           'instructions': 'clients/acme/…',
+                           'room': 'clients-acme'}],
+            'teams': [],
+        }
+        with unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value=state), \
+                unittest.mock.patch.object(serve, '_db',
+                                           side_effect=OSError('no db')), \
+                unittest.mock.patch.object(serve, '_load_escalations',
+                                           return_value={}):
+            hidden = serve._team_status_text(agent_id='worker')
+            seen = serve._team_status_text(agent_id='player')
+        self.assertNotIn('Acme sync', hidden)
+        self.assertIn('QUEUE: empty', hidden)
+        self.assertIn('Acme sync', seen)
+
+
+class SharedBufferAndBridge(unittest.TestCase):
+    """Two cross-surface rules: a client-scoped task's note never enters the
+    shared findings buffer, and the /api/chat hybrid bridge finds relocated
+    client memory only for a cleared caller."""
+
+    def test_findings_buffer_skips_scoped_tasks(self):
+        import agents.findings_buffer as fb
+        task = {'id': 'task-e2', 'title': 'Engagement work',
+                'instructions': 'work over clients/acme/brief.md'}
+        with unittest.mock.patch.object(fb, 'append') as append, \
+                unittest.mock.patch.object(serve, '_task_client_scope',
+                                           return_value='acme'):
+            sim._apply_content_result({}, task,
+                                      {'note': 'client secret findings',
+                                       'ok': True})
+            append.assert_not_called()
+        internal = {'id': 'task-i2', 'title': 'Internal',
+                    'instructions': 'read findings/x.md'}
+        with unittest.mock.patch.object(fb, 'append') as append, \
+                unittest.mock.patch.object(serve, '_task_client_scope',
+                                           return_value=None):
+            sim._apply_content_result({}, internal,
+                                      {'note': 'internal findings',
+                                       'ok': True})
+            append.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

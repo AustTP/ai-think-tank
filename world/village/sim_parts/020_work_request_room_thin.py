@@ -916,8 +916,15 @@ def _apply_content_result(state, task, result, now_ms=None):
             and not result.get('budgetExhausted') and not result.get('infra'):
         try:
             import agents.findings_buffer as findings_buffer
-            findings_buffer.append(state, task.get('assignedTo'), task, note,
-                                   library_path=result.get('libraryPath'))
+            # Client isolation (2026-12-16): a client-scoped task's note
+            # never enters the SHARED findings buffer -- peers read it on
+            # later dispatches, and the buffer file lives in the internal
+            # findings/ tree the read guard cannot protect per-task.
+            import serve as _serve_iso
+            if not _serve_iso._task_client_scope(task):
+                findings_buffer.append(state, task.get('assignedTo'), task,
+                                       note,
+                                       library_path=result.get('libraryPath'))
         except Exception:
             pass
     # Review diagnostics and workspace handoff survive the result channel.

@@ -416,7 +416,7 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
         if name == 'project_board':
             tools_used.append(name)
             import content as _content
-            return _content.project_board(args)
+            return _content.project_board(args, pick)
         if name in ('search_web', 'browse_page', 'download_file', 'read_ais_feed', 'read_rss_feed', 'read_market_feed', 'read_live_feed'):
             tools_used.append(name)
             return _web_tool(name, args)
@@ -434,7 +434,7 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
             # Read-only live queue/assignment view (who works on what now,
             # what's queued, what's stuck) -- same DB-only safety as digest.
             tools_used.append(name)
-            return _team_status_text()
+            return _team_status_text(agent_id=pick)
         if name == 'generate_village':
             # Village founding at team capacity: pure data generation (grid,
             # door triggers, scenes.json entry). The tool self-gates on the
@@ -456,7 +456,7 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
             tools_used.append(name)
             parts = [
                 '=== TEAM STATUS (live queue) ===',
-                _team_status_text(),
+                _team_status_text(agent_id=pick),
                 '',
                 '=== TEAM DIGEST (what shipped) ===',
                 _team_digest_text(),

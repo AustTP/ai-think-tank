@@ -672,6 +672,22 @@ async def chat(request: Request):
             and str(_load_env().get('HYBRID_MODE', 'off')).strip().lower() != 'off'):
         _hy_path = os.path.join(LIBRARY_DIR, 'hybrid', agent_id,
                                 f'{_hy_task}.md')
+        if not os.path.isfile(_hy_path):
+            # Client-scoped memory relocation (2026-12-16): an engagement
+            # task's working memory lives at
+            # hybrid/<agent>/clients/<client>/<task>.md. Find it, and serve
+            # it only to a caller cleared for that engagement -- the file
+            # name is the agent's own, but the clearance check is the
+            # mechanical boundary, not a courtesy.
+            import glob as _glob
+            for _hy_cand in _glob.glob(os.path.join(
+                    LIBRARY_DIR, 'hybrid', agent_id, 'clients', '*',
+                    f'{_hy_task}.md')):
+                _hy_rel = os.path.relpath(_hy_cand, LIBRARY_DIR)
+                if _may_access_client_path(get_state_from_db(), agent_id,
+                                           _hy_rel):
+                    _hy_path = _hy_cand
+                break
         try:
             with open(_hy_path, encoding='utf-8', errors='replace') as _hy_f:
                 _hy_digest = _hy_f.read(2000)

@@ -1,6 +1,6 @@
 
 
-def project_board(args):
+def project_board(args, agent_id=None):
     args = args or {}
     status = (args.get('status') or 'open').strip().lower()
     team = (args.get('team') or '').strip()
@@ -12,6 +12,12 @@ def project_board(args):
     counts = {'open': 0, 'done': 0, 'other': 0}
     for task_id, task in tasks.items():
         if not isinstance(task, dict):
+            continue
+        # Card-level confidentiality (2026-12-16): a client-scoped task's
+        # title/criteria/paths are invisible to agents not cleared for that
+        # engagement (player/admin cross). Hidden from the COUNTS too --
+        # existence itself is the leak.
+        if not _serve._may_see_task_for(agent_id, task):
             continue
         st = str(task.get('status') or '')
         if st in ('done',):

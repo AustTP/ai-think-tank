@@ -1,12 +1,16 @@
 
 
-def _team_status_text(max_chars=1600):
+def _team_status_text(max_chars=1600, agent_id=None):
     """Read-only, DB-only FORWARD-LOOKING team view: who is working on what
     right now, what is queued, what failed, and what is waiting on a human.
     Complements team_digest (which is retrospective, from the action log) --
     added for the live agent complaint 'I can't see how work moves between
     teammates... nothing I can reach shows the planning queue, spike status,
-    or review backlog' (Clara). No LLM, no network."""
+    or review backlog' (Clara). No LLM, no network.
+
+    Card-level confidentiality (2026-12-16): client-scoped tasks are hidden
+    or neutralized for viewers without that engagement's clearance
+    (player/admin cross) -- the same rule project_board enforces."""
     state = get_state_from_db() or {}
     agents = state.get('agents') or {}
     tasks = state.get('tasks') or {}
@@ -45,10 +49,17 @@ def _team_status_text(max_chars=1600):
             # Room included: the 2026-10-13 review asked for cross-room
             # visibility ('I cannot see other rooms' active workflows unless
             # they send a handoff'). Task title alone does not say WHERE.
-            working.append(f'- {aid}: {t.get("title") or tid} [{t.get("status") or "?"}'
+            # A client-scoped task keeps its WORKER visible (staffing is not
+            # secret) but its title is neutralized for uncleared viewers.
+            if _may_see_task_for(agent_id, t):
+                subject = t.get('title') or tid
+            else:
+                subject = '[engagement work -- title not visible at your clearance]'
+            working.append(f'- {aid}: {subject} [{t.get("status") or "?"}'
                            f'{", " + t["room"] if t.get("room") else ""}]')
     lines.append('WORKING NOW:\n' + ('\n'.join(working) if working else '- nobody is on a task right now'))
-    queue = [w for w in (state.get('workQueue') or []) if isinstance(w, dict)]
+    queue = [w for w in (state.get('workQueue') or []) if isinstance(w, dict)
+             and _may_see_task_for(agent_id, w)]
     if queue:
         # Owner shown: 'nothing shows who picks up queued work' was the
         # complaint that hid a 21k-attempt wedge -- assignedTo existed in the
@@ -79,7 +90,15 @@ def _team_status_text(max_chars=1600):
         counts[st] = counts.get(st, 0) + 1
         if st in ('failed', 'blocked') or (st == 'working' and t.get('workUntil')
                                            and t['workUntil'] < time.time() - 300):
-            entry = f'- {tid}: {st} -- {t.get("title") or "??"}'
+            # Counts stay global (they carry no client identity); the
+            # ATTENTION lines carry titles, so a scoped task is neutralized
+            # for uncleared viewers rather than hidden -- a stuck card the
+            # operator's own governance should still be discoverable for.
+            if _may_see_task_for(agent_id, t):
+                subject = t.get('title') or '??'
+            else:
+                subject = '[engagement work -- title not visible at your clearance]'
+            entry = f'- {tid}: {st} -- {subject}'
             if last_note.get(tid):
                 entry += f'\n    why: {last_note[tid]}'
             attention.append(entry)

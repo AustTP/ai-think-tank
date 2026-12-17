@@ -534,7 +534,8 @@ def _queue_refined_meeting(state, req, pending):
         agenda += f"\n\nNEVER:\n{never}"
     queue_work(state, [{
         'title': req['title'],
-        'room': req.get('room') or 'pressoffice',
+        'room': ('clients-%s' % scope) if scope else (
+            req.get('room') or 'pressoffice'),
         'goal': req.get('title'),
         'instructions': agenda,
         'teamId': req.get('teamId'),
