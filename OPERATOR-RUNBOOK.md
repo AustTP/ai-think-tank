@@ -456,3 +456,17 @@ discipline (the agenda's NEVER line); action_log rows keep real client paths
 in the operator's DB record — agent-facing log redaction is a later slice.
 File field-level sharing: classify at DOCUMENT level; mixed-classification
 content = public summary + client-confidential appendix.
+
+Slice 3 (commit cbe1ad23) -- card-level confidentiality, mechanically
+enforced: project_board hides scoped tasks + counts from uncleared viewers;
+team_status neutralizes scoped titles ("[engagement work -- title not
+visible at your clearance]") and hides scoped queue items; a scoped task's
+note never enters the shared findings buffer; the /api/chat hybrid bridge
+serves relocated engagement memory only to cleared callers; scoped meetings
+route to their own clients-<scope> room. Remaining known gap (discipline,
+not enforcement): an agent manually typing client material into a
+conversation -- conversation text is not stored tank-wide, so the exposure
+surface is the note/card surfaces, which are now guarded. Before the first
+real engagement, run the 10-minute denial drill: fake client file,
+non-cleared agent tries read/search/write/cite/board/pulse, confirm the
+denial logs.
