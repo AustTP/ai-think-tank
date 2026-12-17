@@ -1114,22 +1114,34 @@ def _extract_written_python_files(command):
 
 
 def _find_unlinked_js_files(base, key, agent_id, sandbox_id, js_files):
-    """Port of tasks.js _findUnlinkedJsFiles: mechanical grep of every *.html for
-    src="<file>" -- a file never referenced by any real page is "unlinked".
+    """Port of tasks.js _findUnlinkedJsFiles: mechanical check of every *.html
+    for src="<file>" -- a file never referenced by any real page is "unlinked".
     On a read failure we can't confirm one way or the other, so treat the file
-    as unlinked so the follow-up at least attempts a fix."""
+    as unlinked so the follow-up at least attempts a fix.
+    Deterministic host-side read since 2026-12-17 (the old form sent a
+    hand-built grep-or-echo chain through /api/execute)."""
     if not js_files:
         return []
-    check_command = ' ; '.join(
-        f"grep -q 'src=\"{f}\"' *.html 2>/dev/null && echo \"LINKED:{f}\" || echo \"UNLINKED:{f}\"" for f in js_files)
-    data = _serve._http_json('POST', base, '/api/execute',
-                      {'agentId': agent_id, 'command': check_command,
-                       'purpose': 'Verifying newly written script files are actually linked into index.html.',
-                       'sandboxId': sandbox_id}, key)
+    data = _serve._http_json('POST', base, '/api/sandbox/files',
+                      {'agentId': agent_id, 'sandboxId': sandbox_id,
+                       'patterns': ['*.html']}, key)
     if not isinstance(data, dict):
+        # Network-level failure: can't confirm either way -- treat every file
+        # as unlinked so the follow-up at least attempts a fix.
         return js_files
-    stdout = data.get('stdout') or ''
-    return [f for f in js_files if f'UNLINKED:{f}' in stdout]
+    if not data.get('allowed'):
+        # The endpoint actively refused (auth/rate limit): the old grep chain
+        # produced no LINKED/UNLINKED lines in this case either and the port
+        # preserves that optimistic "don't flag" semantics -- a read artifact
+        # is not evidence the file is unlinked, and flagging here would burn
+        # a model round trip on every refusal.
+        return []
+    html = data.get('context') or ''
+    if not html.strip():
+        # No HTML content readable at all (empty workspace): same optimistic
+        # semantics as the old grep chain -- nothing to be linked into.
+        return []
+    return [f for f in js_files if f'src="{f}"' not in html]
 
 
 def _guess_link_target_html(base, key, agent_id, sandbox_id, js_file):
@@ -1138,12 +1150,12 @@ def _guess_link_target_html(base, key, agent_id, sandbox_id, js_file):
     base_name = js_file[:-3] if js_file.endswith('.js') else js_file
     if base_name == 'index':
         return 'index.html'
-    data = _serve._http_json('POST', base, '/api/execute',
-                      {'agentId': agent_id,
-                       'command': ('[ -f "%s.html" ] && echo yes || echo no' % base_name),
-                       'purpose': f'Checking whether {js_file} has a same-named HTML page to link into.',
-                       'sandboxId': sandbox_id}, key)
-    if isinstance(data, dict) and data.get('allowed') and 'yes' in (data.get('stdout') or ''):
+    data = _serve._http_json('POST', base, '/api/sandbox/files',
+                      {'agentId': agent_id, 'sandboxId': sandbox_id,
+                       'paths': [f'{base_name}.html']}, key)
+    files = (data or {}).get('files') if isinstance(data, dict) else None
+    hit = next((f for f in (files or []) if f.get('path') == f'{base_name}.html'), {})
+    if hit.get('exists'):
         return f'{base_name}.html'
     return 'index.html'
 
@@ -1196,20 +1208,42 @@ def _auto_link_js_files(base, key, agent_id, sandbox_id, unlinked_files, message
 def _find_phantom_script_refs(base, key, agent_id, sandbox_id):
     """Port of tasks.js _findPhantomScriptRefs: which real <script src="...">
     references in ANY *.html file point at a .js file that doesn't exist.
-    Returns [] on a read failure -- don't guess-remove something that might be real."""
-    check_command = ('for html in *.html; do [ -f "$html" ] || continue; for f in $(grep -oE \'src="[^"]+\\.js"\' "$html" | '
-                     "sed -E 's/src=\"//;s/\"$//' | sort -u); do [ -f \"$f\" ] && echo \"EXISTS:$html:$f\" || echo \"PHANTOM:$html:$f\"; done; done")
-    data = _serve._http_json('POST', base, '/api/execute',
-                      {'agentId': agent_id, 'command': check_command,
-                       'purpose': 'Verifying every <script src> reference in every HTML file actually corresponds to a real file.',
-                       'sandboxId': sandbox_id}, key)
-    if not isinstance(data, dict):
+    Returns [] on a read failure -- don't guess-remove something that might
+    be real. Deterministic host-side reads since 2026-12-17: every HTML
+    file's content, then an existence check for every referenced .js file
+    (the old form was one hand-built grep+existence shell loop through
+    /api/execute -- 130 identical runs by 17 agents in eleven days)."""
+    data = _serve._http_json('POST', base, '/api/sandbox/files',
+                      {'agentId': agent_id, 'sandboxId': sandbox_id,
+                       'patterns': ['*.html']}, key)
+    if not isinstance(data, dict) or not data.get('allowed'):
         return []
-    stdout = data.get('stdout') or ''
-    refs = []
-    for m in re.finditer(r'PHANTOM:([^:\n]+):(\S+)', stdout):
-        refs.append({'html': m.group(1), 'file': m.group(2)})
-    return refs
+    context = data.get('context') or ''
+    refs = set()
+    for m in re.finditer(r'src="([^"]+\.js)"', context):
+        refs.add(m.group(1))
+    if not refs:
+        return []
+    exist = _serve._http_json('POST', base, '/api/sandbox/files',
+                       {'agentId': agent_id, 'sandboxId': sandbox_id,
+                        'paths': sorted(refs)}, key)
+    missing = {f.get('path') for f in ((exist or {}).get('files') or [])
+               if isinstance(f, dict) and not f.get('exists')}
+    if not missing:
+        return []
+    out = []
+    current = None
+    for line in context.split('\n'):
+        m = re.match(r'^--- (.+?) (?:---|\()', line)
+        if m:
+            current = m.group(1)
+            continue
+        if not current:
+            continue
+        for f in missing:
+            if f'src="{f}"' in line:
+                out.append({'html': current, 'file': f})
+    return out
 
 
 def _remove_phantom_script_refs(base, key, agent_id, sandbox_id, phantom_refs):

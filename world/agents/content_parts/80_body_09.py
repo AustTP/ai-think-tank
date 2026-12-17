@@ -939,13 +939,17 @@ def _run_workroom_content(snapshot, agent_id, task, base_ctx=None):
         # (walks reviewOf), so the file listing is the story's tree, not the
         # shared one.
         ls_sandbox = _review_sandbox_id(snapshot, task, agent_id)
-        ls = _serve._http_json('POST', _serve.SELF_BASE_URL, '/api/execute',
-                        {'agentId': agent_id, 'sandboxId': ls_sandbox, 'command': 'ls -la'},
+        ls = _serve._http_json('POST', _serve.SELF_BASE_URL, '/api/sandbox/files',
+                        {'agentId': agent_id, 'sandboxId': ls_sandbox, 'list': True},
                         _serve.get_or_create_agent_key(agent_id))
-        if isinstance(ls, dict) and ls.get('allowed') and ls.get('stdout'):
+        entries = (ls or {}).get('entries') if isinstance(ls, dict) else None
+        if entries:
             where = ('this story\'s worktree' if ls_sandbox != WORKROOM_SANDBOX_ID
                      else 'shared Work Room sandbox')
-            context_summary = f'Current files in the {where}:\n{ls["stdout"]}'
+            context_summary = (f'Current files in the {where}:\n'
+                               + '\n'.join(f"{e['name']} ({e.get('bytes', 0)} bytes)"
+                                           if e.get('kind') != 'dir' else f"{e['name']}/"
+                                           for e in entries))
         # Item 1: the sim's perception (base_ctx) must survive this path -- the
         # file listing is extra context, not a replacement for who/where/why.
         if base_ctx:

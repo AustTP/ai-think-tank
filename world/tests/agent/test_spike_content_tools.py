@@ -308,12 +308,29 @@ class LibraryReviewTools(unittest.TestCase):
     def test_search_library_no_matches_says_so_plainly(self):
         executor = content._make_library_tools_executor('cora')
         with unittest.mock.patch.object(serve, '_library_search_matches', return_value=[]), \
+             unittest.mock.patch.object(serve, '_library_recent_paths',
+                                        return_value=[]), \
              unittest.mock.patch.object(serve, '_searcher_client_clearances',
                                         return_value=None):
             out = executor('search_library', {'query': 'nonexistent thing'})
         self.assertIn('No Library matches', out)
         self.assertIn('no internal record', out.lower())
-        self.log_action.assert_called_once_with('cora', 'search_library', {'query': 'nonexistent thing', 'matches': 0, 'paths': []}, authorized=True)
+        self.log_action.assert_called_once_with('cora', 'search_library', {'query': 'nonexistent thing', 'matches': 0, 'suggested': 0}, authorized=True)
+
+    def test_search_library_zero_match_suggests_newest_paths(self):
+        # The zero-match navigation surface (2026-12-17): 58% of searches
+        # returned zero with nothing actionable, and agents answered by
+        # firing near-identical searches. The reply now names the newest
+        # in-scope paths so the caller can navigate instead of shotgun.
+        executor = content._make_library_tools_executor('cora')
+        with unittest.mock.patch.object(serve, '_library_search_matches', return_value=[]), \
+             unittest.mock.patch.object(serve, '_library_recent_paths',
+                                        return_value=[{'path': 'archive/x.md', 'size': 12, 'modified': 1}]), \
+             unittest.mock.patch.object(serve, '_searcher_client_clearances',
+                                        return_value=None):
+            out = executor('search_library', {'query': 'nonexistent thing'})
+        self.assertIn('newest files in your scope', out)
+        self.assertIn('archive/x.md', out)
 
     def test_read_library_file_returns_real_content_and_records_a_trail_read(self):
         tmp = tempfile.mkdtemp(prefix='think tank-lib-tool-')

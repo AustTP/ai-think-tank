@@ -573,19 +573,15 @@ class CodingExecutorQualityGate(unittest.TestCase):
                 return '_raw = saved'
             if path == '/api/pipeline':
                 return pipeline
+            if path == '/api/sandbox/files':
+                body = body or {}
+                if body.get('paths') is not None:
+                    return {'allowed': True, 'files': [{'path': p, 'exists': True, 'bytes': 3}
+                                                       for p in body['paths']]}
+                return {'allowed': True, 'mode': 'context', 'context': '--- index.html ---\n<html></html>\n'}
             if path == '/api/execute':
                 body = body or {}
                 command = (body.get('command') or '')
-                if command.startswith('budget=15000'):
-                    return {'allowed': True, 'stdout': '--- index.html ---\n<html></html>\n', 'exitCode': 0}
-                if command == 'ls -la':
-                    return {'allowed': True, 'stdout': 'index.html\napp.py\n', 'exitCode': 0}
-                if command.startswith('grep -q'):
-                    return {'allowed': True, 'stdout': 'LINKED:app.js', 'exitCode': 0}
-                if 'PHANTOM:' in command and 'EXISTS:' in command:
-                    return {'allowed': True, 'stdout': '', 'exitCode': 0}
-                if command.startswith('for f in *.html *.js'):
-                    return {'allowed': True, 'stdout': '', 'exitCode': 0}
                 if 'PYEXISTS:' in command:
                     # The scope-existence probe (2026-11-03): in this scenario
                     # the heredoc write DID land, so app.py is really there.

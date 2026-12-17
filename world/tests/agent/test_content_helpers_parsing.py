@@ -153,16 +153,16 @@ class SandboxContextHelpers(unittest.TestCase):
         with mock.patch.object(serve, '_http_json', return_value={'allowed': False}):
             self.assertEqual(content._get_sandbox_context('b', 'k', 'a', 'sb'),
                              '(nothing written yet)')
-        with mock.patch.object(serve, '_http_json', return_value={'allowed': True, 'stdout': ''}):
+        with mock.patch.object(serve, '_http_json', return_value={'allowed': True, 'context': ''}):
             self.assertEqual(content._get_sandbox_context('b', 'k', 'a', 'sb'),
                              '(nothing written yet)')
         with mock.patch.object(serve, '_http_json', return_value=None):
             self.assertEqual(content._get_sandbox_context('b', 'k', 'a', 'sb'),
                              '(nothing written yet)')
 
-    def test_get_sandbox_context_returns_stdout(self):
+    def test_get_sandbox_context_returns_context(self):
         with mock.patch.object(serve, '_http_json', return_value={'allowed': True,
-                                                                  'stdout': 'file contents'}):
+                                                                  'context': 'file contents'}):
             self.assertEqual(content._get_sandbox_context('b', 'k', 'a', 'sb'), 'file contents')
 
     def test_review_sandbox_id_shared_fallback_for_non_code_lane(self):
@@ -190,7 +190,7 @@ class SandboxContextHelpers(unittest.TestCase):
             {'text': 'new mail', 'read': False},
         ]}}}
         with mock.patch.object(serve, '_http_json',
-                               side_effect=[{'allowed': True, 'stdout': 'sb files'},
+                               side_effect=[{'allowed': True, 'context': 'sb files'},
                                             {'matches': [{'path': 'p', 'snippet': 'sn'}]}]):
             out = content._gather_unified_context(snapshot, 'b', 'k', 'a', 'sb', 'topic')
         self.assertIn('sb files', out)
@@ -200,7 +200,7 @@ class SandboxContextHelpers(unittest.TestCase):
 
     def test_gather_unified_context_no_matches_no_mail(self):
         with mock.patch.object(serve, '_http_json',
-                               side_effect=[{'allowed': True, 'stdout': 'sb'}, {}]):
+                               side_effect=[{'allowed': True, 'context': 'sb'}, {}]):
             out = content._gather_unified_context({}, 'b', 'k', 'a', 'sb', None)
         self.assertIn('(no relevant Library files', out)
         self.assertIn('(nothing in your mailbox)', out)
@@ -208,7 +208,7 @@ class SandboxContextHelpers(unittest.TestCase):
     def test_gather_unified_context_non_list_mailbox(self):
         snapshot = {'agents': {'a': {'mailbox': 'not a list'}}}
         with mock.patch.object(serve, '_http_json',
-                               side_effect=[{'allowed': True, 'stdout': 'sb'}, {}]):
+                               side_effect=[{'allowed': True, 'context': 'sb'}, {}]):
             out = content._gather_unified_context(snapshot, 'b', 'k', 'a', 'sb', 't')
         self.assertIn('(nothing in your mailbox)', out)
 
@@ -291,7 +291,8 @@ class JsFileIntegrity(unittest.TestCase):
         with mock.patch.object(serve, '_http_json', return_value=None):
             self.assertEqual(content._find_unlinked_js_files('b', 'k', 'a', 'sb', ['a.js']), ['a.js'])
         with mock.patch.object(serve, '_http_json',
-                               return_value={'stdout': 'LINKED:a.js\nUNLINKED:b.js\n'}):
+                               return_value={'allowed': True,
+                                             'context': '<script src="a.js"></script>'}):
             self.assertEqual(content._find_unlinked_js_files('b', 'k', 'a', 'sb',
                                                              ['a.js', 'b.js']), ['b.js'])
 
@@ -299,11 +300,15 @@ class JsFileIntegrity(unittest.TestCase):
         self.assertEqual(content._guess_link_target_html('b', 'k', 'a', 'sb', 'index.js'),
                          'index.html')
         with mock.patch.object(serve, '_http_json',
-                               return_value={'allowed': True, 'stdout': 'yes'}):
+                               return_value={'allowed': True,
+                                             'files': [{'path': 'settings.html', 'exists': True,
+                                                        'bytes': 1}]}):
             self.assertEqual(content._guess_link_target_html('b', 'k', 'a', 'sb', 'settings.js'),
                              'settings.html')
         with mock.patch.object(serve, '_http_json',
-                               return_value={'allowed': True, 'stdout': 'no'}):
+                               return_value={'allowed': True,
+                                             'files': [{'path': 'settings.html', 'exists': False,
+                                                        'bytes': None}]}):
             self.assertEqual(content._guess_link_target_html('b', 'k', 'a', 'sb', 'settings.js'),
                              'index.html')
         with mock.patch.object(serve, '_http_json', return_value=None):
@@ -367,8 +372,12 @@ class JsFileIntegrity(unittest.TestCase):
     def test_find_phantom_script_refs(self):
         with mock.patch.object(serve, '_http_json', return_value=None):
             self.assertEqual(content._find_phantom_script_refs('b', 'k', 'a', 'sb'), [])
-        with mock.patch.object(serve, '_http_json',
-                               return_value={'stdout': 'EXISTS:index.html:real.js\nPHANTOM:index.html:ghost.js\n'}):
+        with mock.patch.object(serve, '_http_json', side_effect=[
+                {'allowed': True,
+                 'context': '--- index.html (18 bytes) ---\n'
+                            '<script src="real.js"></script>\n<script src="ghost.js"></script>'},
+                {'allowed': True, 'files': [{'path': 'real.js', 'exists': True, 'bytes': 1},
+                                            {'path': 'ghost.js', 'exists': False, 'bytes': None}]}]):
             refs = content._find_phantom_script_refs('b', 'k', 'a', 'sb')
             self.assertEqual(refs, [{'html': 'index.html', 'file': 'ghost.js'}])
 
@@ -389,7 +398,7 @@ class JsFileIntegrity(unittest.TestCase):
 
     def _dangling(self, blob):
         with mock.patch.object(serve, '_http_json', return_value={'allowed': True,
-                                                                  'stdout': blob}):
+                                                                  'context': blob}):
             return content._find_dangling_selector_refs('b', 'k', 'a', 'sb')
 
     def test_find_dangling_selector_refs_no_output(self):
@@ -431,15 +440,18 @@ class JsFileIntegrity(unittest.TestCase):
 
 
 class UnifiedContextPriorityFiles(unittest.TestCase):
-    """The sandbox-context builder's priority-file command (2026-12-09)."""
+    """The sandbox-context builder's priority files (2026-12-09). Since
+    2026-12-17 the builder POSTs to /api/sandbox/files and passes priorities
+    through; the oversize head+tail excerpt logic lives server-side in
+    _sandbox_budget_walk (see tests/server/test_sandbox_files_endpoint.py)."""
 
-    def _captured_command(self, priority_files):
+    def _captured_body(self, priority_files):
         captured = {}
 
         def fake_http(method, base, path, body=None, key=None, timeout=None, **kw):
-            if path == '/api/execute':
-                captured['command'] = (body or {}).get('command')
-                return {'output': 'x'}
+            if path == '/api/sandbox/files':
+                captured.update(body or {})
+                return {'allowed': True, 'context': 'x', 'mode': 'context'}
             return {'output': ''}
 
         with mock.patch.object(content._serve, '_http_json',
@@ -447,20 +459,16 @@ class UnifiedContextPriorityFiles(unittest.TestCase):
             content._gather_unified_context(
                 {}, 'http://b', 'k', 'ada', 'sb', 'topic',
                 priority_files=priority_files)
-        return captured.get('command') or ''
+        return captured
 
-    def test_oversize_priority_file_gets_head_and_tail_excerpts(self):
-        command = self._captured_command(['world/big.py'])
-        # The oversize branch must exist in the built command: a changed file
-        # bigger than the context budget is read head+tail instead of being
-        # skipped whole (the 103KB serve_parts fragment reviewers never saw).
-        self.assertIn('oversize', command)
-        self.assertIn('head -c 6000', command)
-        self.assertIn('tail -c 6000', command)
+    def test_priority_files_are_passed_through(self):
+        body = self._captured_body(['world/big.py'])
+        self.assertEqual(body.get('priorities'), ['world/big.py'])
+        self.assertNotIn('command', body)
 
-    def test_no_priority_files_keeps_the_plain_listing(self):
-        command = self._captured_command([])
-        self.assertNotIn('oversize', command)
+    def test_no_priority_files_sends_none(self):
+        body = self._captured_body([])
+        self.assertNotIn('priorities', body)
 
 
 class HeredocBalance(unittest.TestCase):

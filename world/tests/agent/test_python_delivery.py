@@ -41,6 +41,8 @@ def test_inspection_only_command_fails_before_python_pipeline(tmp_path):
             return {'reply': 'echo inspected'}
         if path == '/api/execute':
             return {'allowed': True, 'exitCode': 0, 'timedOut': False}
+        if path == '/api/sandbox/files':
+            return {'allowed': True, 'mode': 'context', 'context': ''}
         raise AssertionError('Unexpected request: ' + path)
     with patch.object(content._serve, 'SANDBOXES_DIR', str(tmp_path)), \
             patch.object(content._serve, 'get_or_create_agent_key', return_value='test'), \

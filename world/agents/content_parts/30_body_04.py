@@ -773,11 +773,15 @@ def _run_product_build_content(snapshot, agent_id, task, base_ctx=None):
     backlog_item = f'{task_title} -- {instructions}' if instructions else task_title
     context_summary = base_ctx or ''
     if not context_summary:
-        ls = _serve._http_json('POST', _serve.SELF_BASE_URL, '/api/execute',
-                        {'agentId': agent_id, 'sandboxId': sandbox_id, 'command': 'ls -la'},
+        ls = _serve._http_json('POST', _serve.SELF_BASE_URL, '/api/sandbox/files',
+                        {'agentId': agent_id, 'sandboxId': sandbox_id, 'list': True},
                         key)
-        if isinstance(ls, dict) and ls.get('allowed') and ls.get('stdout'):
-            context_summary = f'Current files in the {project_label} sandbox:\n{ls["stdout"]}'
+        entries = (ls or {}).get('entries') if isinstance(ls, dict) else None
+        if entries:
+            context_summary = (f'Current files in the {project_label} sandbox:\n'
+                               + '\n'.join(f"{e['name']} ({e.get('bytes', 0)} bytes)"
+                                           if e.get('kind') != 'dir' else f"{e['name']}/"
+                                           for e in entries))
     # Read-before-act: think tank knowledge for this task's room, scoped to the
     # agent's village.
     wiki_ctx = _wiki_context_for_task(snapshot, task, agent_id)

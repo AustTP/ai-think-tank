@@ -770,10 +770,6 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
                         clearances=_serve._searcher_client_clearances(agent_id))[:20]
                 search_cache[key] = {'at': time.time(),
                                      'matches': matches}
-            _serve.log_action(agent_id, 'search_library',
-                              {'query': query, 'matches': len(matches),
-                               'paths': [m.get('path') for m in matches[:10]]},
-                              authorized=True)
             if not matches:
                 # Zero-match navigation surface (2026-12-17, atel-derived):
                 # 58% of searches returned ZERO and the reply named nothing
@@ -796,6 +792,10 @@ def _make_library_tools_executor(agent_id, struck_tools=None):
                     for m in recent[:10]:
                         lines.append(f'- {m["path"]} ({m.get("size", "?")} bytes)')
                 return '\n'.join(lines)
+            _serve.log_action(agent_id, 'search_library',
+                              {'query': query, 'matches': len(matches),
+                               'paths': [m.get('path') for m in matches[:10]]},
+                              authorized=True)
             # Gap: the top-ranked match isn't
             # always the most substantial one -- a live run read the first
             # (most recent) result, which happened to be a prior attempt's

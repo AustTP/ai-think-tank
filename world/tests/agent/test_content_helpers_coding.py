@@ -181,13 +181,18 @@ class CodingContentBranches(unittest.TestCase):
         def side_effect(method, base, path, body=None, header=None, timeout=30):
             if path == '/api/chat':
                 return {'reply': 'cat > a.js << EOF\nx\nEOF'}
+            if path == '/api/sandbox/files':
+                body = body or {}
+                if body.get('paths') is not None:
+                    return {'allowed': True, 'files': [{'path': p, 'exists': False, 'bytes': None}
+                                                       for p in body['paths']]}
+                return {'allowed': True, 'mode': 'context',
+                        'context': '--- index.html ---\n<div></div>\n'}
             if path == '/api/execute':
                 purpose = (body or {}).get('purpose') or ''
                 command = (body or {}).get('command') or ''
                 if 'Coding task' in purpose:
                     return {'allowed': True, 'exitCode': 0, 'timedOut': False, 'stdout': ''}
-                if 'LINKED' in command:
-                    return {'stdout': 'UNLINKED:a.js\n'}
                 if 'Linking previously-unlinked' in purpose:
                     return {'allowed': False, 'reason': 'denied'}
                 return {'allowed': True, 'exitCode': 0, 'timedOut': False, 'stdout': ''}
@@ -215,18 +220,26 @@ class CodingContentBranches(unittest.TestCase):
         self.assertIn('non-zero', note['note'])
 
     def test_full_success_with_unlinked_and_phantom_cleanup(self):
+        linked = []  # the auto-link append only lands after its execute
+        replies = [
+            {'reply': 'cat > a.js << EOF\nx\nEOF'},
+            {'reply': 'cat >> index.html << EOF\n<script src="a.js"></script>\nEOF'},
+        ]
+
         def side_effect(method, base, path, body=None, header=None, timeout=30):
             if path == '/api/chat':
-                return {'reply': 'cat > a.js << EOF\nx\nEOF'}
+                return replies.pop(0) if replies else {'reply': 'ok'}
+            if path == '/api/sandbox/files':
+                body = body or {}
+                if body.get('paths') is not None:
+                    return {'allowed': True, 'files': [{'path': p, 'exists': False, 'bytes': None}
+                                                       for p in body['paths']]}
+                html = '<div></div>' + ('<script src="a.js"></script>' if linked else '')
+                return {'allowed': True, 'mode': 'context',
+                        'context': f'--- index.html ---\n{html}\n--- app.js ---\ndocument.querySelector(".g")\n'}
             if path == '/api/execute':
-                if 'LINKED' in str(body.get('command') or ''):
-                    return {'stdout': 'UNLINKED:a.js\n'}
-                if 'PHANTOM' in str(body.get('command') or '') or 'src="' in str(body.get('command') or ''):
-                    return {'stdout': 'PHANTOM:index.html:ghost.js\n'}
-                if 'dangling' in (body.get('purpose') or '').lower() or \
-                   'selectors' in (body.get('purpose') or '').lower():
-                    return {'allowed': True, 'exitCode': 0, 'timedOut': False,
-                            'stdout': '--- index.html ---\n<div></div>\n--- app.js ---\ndocument.querySelector(".g")\n'}
+                if 'cat >>' in str(body.get('command') or ''):
+                    linked.append(True)
                 return {'allowed': True, 'exitCode': 0, 'timedOut': False, 'stdout': ''}
             if path == '/api/pipeline':
                 return {'ok': True, 'failedStep': None, 'results': [], 'note': 'green'}

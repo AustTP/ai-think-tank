@@ -722,7 +722,8 @@ class WorkroomAndProductBuildContent(_ExecutorTestCase):
         seen = _store()
         _base_mocks()
         with mock.patch.object(serve, '_http_json', return_value={'allowed': True,
-                                                                  'stdout': 'index.html\napp.js'}), \
+                                                                  'entries': [{'name': 'index.html', 'kind': 'file', 'bytes': 12},
+                                                                              {'name': 'app.js', 'kind': 'file', 'bytes': 4}]}), \
              mock.patch.object(content, '_run_coding_content',
                                side_effect=lambda *a, **k: seen.setdefault('ctx', k.get('base_ctx'))):
             content._run_workroom_content(_snapshot(), 'cora',
@@ -837,7 +838,7 @@ class WorkroomAndProductBuildContent(_ExecutorTestCase):
         snapshot = _snapshot(products={'prod': {'name': 'P', 'sandboxId': 'prod-sb', 'spec': 's'}})
         with mock.patch.object(serve, 'SANDBOXES_DIR', tmp), \
              mock.patch.object(serve, '_http_json', return_value={'allowed': True,
-                                                                   'stdout': 'index.html'}), \
+                                                                   'entries': [{'name': 'index.html', 'kind': 'file', 'bytes': 12}]}), \
              mock.patch.object(content, '_run_coding_content',
                                side_effect=lambda *a, **k: seen.setdefault('ctx', k.get('base_ctx'))), \
              mock.patch.object(content, '_wiki_context_for_task',
@@ -858,7 +859,7 @@ class WorkroomAndProductBuildContent(_ExecutorTestCase):
         snapshot = _snapshot(products={'prod': {'name': 'P', 'sandboxId': 'prod-sb', 'spec': 's'}})
         with mock.patch.object(serve, 'SANDBOXES_DIR', tmp), \
              mock.patch.object(serve, '_http_json', return_value={'allowed': True,
-                                                                   'stdout': 'index.html'}), \
+                                                                   'entries': [{'name': 'index.html', 'kind': 'file', 'bytes': 12}]}), \
              mock.patch.object(content, '_run_coding_content',
                                side_effect=lambda *a, **k: seen.setdefault('ctx', k.get('base_ctx'))), \
              mock.patch.object(content, '_wiki_context_for_task', return_value=''), \
