@@ -519,3 +519,62 @@ the card was the pre-ELI-74 false-refusal class, since fixed. Nothing to
 re-open: the recommendation shipped as the scheduled digest item, and
 the recap directive was added 2026-12-17. Recorded, not re-minted
 (no follow-up cards until operator taste is recorded).
+
+### Browser reliability: freefall patterns (commit ffac49d1, 2026-12-17)
+
+From walidboulanouar/freefall (MIT), four patterns adopted for browser_act
+(one op = one browser run; per-agent session Chromium unchanged):
+
+1. Numbered element table + stale-target refusal. Every state read carries
+   an `elements` table (n, role, name, value, enabled, rect, structural
+   XPath; 80 entries max, names whitespace/format-char cleaned). Agents
+   address `element: N` on click/fill/submit (or per-field in fill_many/
+   login) instead of a CSS selector; the endpoint resolves N against the
+   table stored from that agent's last result (130 `_ELEMENT_TABLES`) and
+   the driver re-verifies the element's role+name RIGHT BEFORE acting.
+   Page changed under the agent => `ok=false, staleTarget=true` + a fresh
+   table in the same response. A result without a table clears the stored
+   one (stale refs fail closed). No DOM mutation (pure structural XPath),
+   so no new automation fingerprint.
+2. Per-op clocks. Driver: navMs/actMs/stateMs/shotMs/totalMs (goto/read/
+   fill/fill_many/click/submit/verify); endpoint adds classifyMs (Jev
+   gate) and execMs (browser run). Carried in every browser_act result
+   and in the action_log details for replay-style analysis.
+3. Bounded verify op. `op=verify` + `expect`: ONE typed decisions call
+   (JEV chain, never a tier pick, so the tier lock never touches it)
+   judges the returned page state against the expectation ->
+   verified true/false/unknown + verdictConfidence. Unavailable decisions
+   model degrades to verified=null (never blocks).
+4. Fixture-site E2E. `world/tests/integrations/test_browser_driver_fixture.py`
+   drives the REAL driver + real headless Chromium against a loopback
+   fixture page: table build, element click/fill, in-run stale refusal,
+   fresh-table retry. Skips where playwright is absent.
+
+Element addressing is one-shot-run-aware: each op reloads the page, so
+cross-run DOM changes do not persist; carry the `url` on element ops
+(the stale check is exactly the guard for pages that changed anyway).
+Tool description updated (browser_step/browser_act) so agents prefer
+`element: N` for clicks and fills.
+
+### Per-band tier lock + free tier off (commit ebc02002, 2026-12-17)
+
+The lock is now PER BAND: `MODEL_TIER_OVERRIDE_<BAND>` (bands: low, mid,
+high, coding, bounty, vision) with `MODEL_TIER_OVERRIDE_UNTIL_<BAND>`
+epoch bound per band (empty = indefinite). JEV tier-gate escalations
+BYPASS the lock (contextvar `_JEV_ESCALATION_FLAG`; an escalated call
+dials the band's real row, never the pin; fail-closed low keeps the
+pin). Reasoning discipline + high-tier budget accrual match the raw
+rows too (`_reasoning_band_slugs`).
+
+LIVE: LOW/MID/HIGH/CODING/VISION pinned to
+`z-ai/glm-5.3-flash@straitly`; BOUNTY keeps its explicit
+`@provider:bounty` pin; sublow still bypasses (never spends). All five
+`tier_override_active` edges logged post-restart; verified the ask lane
+answers through the pin.
+
+FREE TIER OFF: `model_providers.json` `free_pool.enabled=false` -- the
+pool no longer serves ANY route (generic, declared, or aligned); paid
+picks + tier fallback ladder are the only lanes. Revert: set enabled
+back to true (mode was `free-first`). Post-restart verification: zero
+freepool rows in action_log after restart ts 1797482xxx (the pre-restart
+churn rows at 1797480291 predate the flip).
