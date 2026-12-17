@@ -556,6 +556,33 @@ cross-run DOM changes do not persist; carry the `url` on element ops
 Tool description updated (browser_step/browser_act) so agents prefer
 `element: N` for clicks and fills.
 
+Two defects ffac49d1 shipped were caught by the first live check and
+fixed the same day:
+
+- Element tables are keyed per AGENT + SANDBOX (commits 4c476c30), not
+  agent alone: lanes can run browser ops for one agent concurrently
+  (a live check while a background task works its own sandbox), and an
+  agent-keyed slot would be swapped underneath one of them. The agent
+  executor passes a stable sandboxId, so each investigation sandbox has
+  its own table slot.
+- The store never stored (commit 8e6590c6). `_finish_browser_result`
+  passed `_read_browser_act_result`'s (parsed, err) TUPLE to the store;
+  the store's `.get` raised, the swallow hid it, and every live element
+  resolution failed with "no element table on file" while unit tests
+  (which call the store with dicts directly) stayed green. Lesson: test
+  the finish path, not only the pieces -- `FinishBrowserResult` tests
+  now do that.
+- verify's `criteria` must be a RECORD (id -> text) for the decisions
+  API (commit 03b00d5a): the bare `'yes | no'` string 400s on the typed
+  endpoint, and the chat fallback would have iterated the string's
+  characters as options. Same shape the browser classifier already
+  used.
+
+LIVE (2026-12-17, post-restart): goto dreyx.com -> 76 elements + full
+clocks; `click element:5` on the same sandbox resolved from the stored
+table (ok, actMs clock, no staleTarget); `op=verify` with `expect` ->
+verified=true @ 0.98, verifyMs 422.
+
 ### Per-band tier lock + free tier off (commit ebc02002, 2026-12-17)
 
 The lock is now PER BAND: `MODEL_TIER_OVERRIDE_<BAND>` (bands: low, mid,
