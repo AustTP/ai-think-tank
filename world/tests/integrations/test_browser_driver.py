@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import types
 import unittest
 import unittest.mock
@@ -48,11 +49,12 @@ class _FakeMouse:
 
 
 class _FakeLocator:
-    def __init__(self, selector, clicks, error=None, fills=None):
+    def __init__(self, selector, clicks, error=None, fills=None, identity=None):
         self.selector = selector
         self.clicks = clicks
         self._error = error
         self._fills = fills
+        self._identity = identity if identity is not None else {}
         self._value = ''
         self.first = self
         self.last = self
@@ -92,6 +94,11 @@ class _FakeLocator:
 
     def bounding_box(self):
         return {'x': 10, 'y': 20, 'width': 100, 'height': 30}
+
+    def evaluate(self, script):
+        # The element-identity check (_stale_element) evaluates on the
+        # locator; the configured identity decides match vs mismatch.
+        return dict(self._identity)
 
 
 class _FakeFrame:
@@ -153,6 +160,9 @@ class _FakePage:
         self.clicks = []
         self.locators = []
         self.screenshots = []
+        self.element_table = []
+        self.identity = {}
+        self.locator_identity = None
 
     @property
     def url(self):
@@ -185,6 +195,10 @@ class _FakePage:
             return self.challenge
         if 'link[rel~="alternate"]' in script:
             return self.data_routes
+        if '/* tt-elements */' in script:
+            return self.element_table
+        if '/* tt-identity */' in script:
+            return dict(self.identity)
         if script == 'navigator.userAgent':
             return self.user_agent
         if script == 'navigator.language':
@@ -216,7 +230,8 @@ class _FakePage:
 
     def locator(self, selector):
         self.locators.append(selector)
-        return _FakeLocator(selector, self.clicks, self._locator_error, self.fills)
+        return _FakeLocator(selector, self.clicks, self._locator_error, self.fills,
+                            identity=self.locator_identity)
 
     def get_by_role(self, role, name=None):
         raise RuntimeError('no role locator in the fake page')
@@ -734,6 +749,122 @@ class CloudflareSolver(unittest.TestCase):
         result, _ = self._run({'op': 'captcha_act', 'clicks': [{'x': 1, 'y': 2}] * 13})
         self.assertFalse(result['ok'])
         self.assertIn('up to 12', result['error'])
+
+
+class ElementTableUnit(unittest.TestCase):
+    def test_clean_text_drops_format_characters(self):
+        self.assertEqual(browser_driver._tt_clean_text('Se\u200bnd'), 'Send')
+        self.assertEqual(browser_driver._tt_clean_text('  a   b  '), 'a b')
+        self.assertIsNone(browser_driver._tt_clean_text(''))
+        self.assertIsNone(browser_driver._tt_clean_text(42))
+        self.assertEqual(browser_driver._tt_clean_text('x' * 100), 'x' * 60)
+
+    def test_element_table_from_fake(self):
+        page = _FakePage()
+        page.element_table = [
+            {'n': 1, 'role': 'button', 'name': 'Se\u200bnd', 'path': '/html/body[1]/button[1]',
+             'rect': [10, 20, 80, 30], 'value': '', 'disabled': True},
+            {'n': 0},                            # junk row: dropped
+            {'n': 2, 'path': ''},                # no path: dropped
+            {'n': 3, 'role': 'textbox', 'name': 'Email', 'value': 'a@b.c',
+             'path': '/html/body[1]/input[1]', 'rect': [0, 0, 10, 10]},
+        ]
+        out = browser_driver._element_table(page)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]['name'], 'Send')  # zero-width char dropped
+        self.assertEqual(out[0]['enabled'], False)
+        self.assertNotIn('value', out[0])
+        self.assertEqual(out[1]['value'], 'a@b.c')
+        self.assertNotIn('enabled', out[1])
+
+    def test_element_table_broken_evaluate_is_empty(self):
+        page = _FakePage()
+        page._eval_error = RuntimeError('boom')
+        self.assertEqual(browser_driver._element_table(page), [])
+
+
+class StaleElementUnit(unittest.TestCase):
+    def _action(self, role='button', name='Search'):
+        return {'op': 'click', 'selector': 'xpath=/html/body[1]/button[1]',
+                'elementExpect': {'role': role, 'name': name}}
+
+    def test_no_expect_is_not_stale(self):
+        self.assertIsNone(browser_driver._stale_element(
+            _FakePage(), {'op': 'click', 'selector': '#go'}))
+
+    def test_matching_identity_is_fresh(self):
+        page = _FakePage()
+        page.locator_identity = {'role': 'button', 'name': 'Search'}
+        self.assertIsNone(browser_driver._stale_element(page, self._action()))
+
+    def test_name_mismatch_is_stale(self):
+        page = _FakePage()
+        page.locator_identity = {'role': 'button', 'name': 'Go now'}
+        reason = browser_driver._stale_element(page, self._action())
+        self.assertIsNotNone(reason)
+        self.assertIn('stale target', reason)
+        self.assertIn('re-read the page', reason)
+
+    def test_role_mismatch_is_stale(self):
+        page = _FakePage()
+        page.locator_identity = {'role': 'link', 'name': 'Search'}
+        self.assertIn('changed role', browser_driver._stale_element(page, self._action()))
+
+    def test_gone_element_is_stale(self):
+        page = _FakePage()
+        page._locator_error = RuntimeError('no element')
+        reason = browser_driver._stale_element(page, self._action())
+        self.assertIn('gone from the page', reason)
+
+    def test_zero_width_names_still_match(self):
+        # The page's label carries a zero-width joiner; the table cleaned it.
+        page = _FakePage()
+        page.locator_identity = {'role': 'button', 'name': 'Se\u200bnd'}
+        self.assertIsNone(browser_driver._stale_element(
+            page, self._action(name='Send')))
+
+
+class ClockedResultUnit(unittest.TestCase):
+    def test_clocked_result_shape(self):
+        page = _FakePage()
+        page.element_table = [{'n': 1, 'role': 'button', 'name': 'Go',
+                               'path': '/html/body[1]/button[1]', 'rect': [1, 2, 3, 4]}]
+        ctx = _FakeContext([page])
+        clocks = {'navMs': 5.0, 'actMs': 6.0, 'stateMs': None, 'shotMs': None}
+        out = browser_driver._clocked_result(page, {'op': 'click', 'maxText': 100},
+                                             ctx, 'click', None, clocks, time.monotonic())
+        self.assertTrue(out['ok'])
+        self.assertIn('clocks', out)
+        self.assertEqual(out['clocks']['navMs'], 5.0)
+        self.assertIn('totalMs', out['clocks'])
+        self.assertIn('stateMs', out['clocks'])   # filled in by _clocked_result
+        self.assertEqual(out['elements'][0]['name'], 'Go')
+        self.assertIn('screenshot', out)
+
+    def test_stale_result_carries_state(self):
+        page = _FakePage()
+        page.element_table = [{'n': 1, 'role': 'button', 'name': 'Go',
+                               'path': '/html/body[1]/button[1]', 'rect': [1, 2, 3, 4]}]
+        ctx = _FakeContext([page])
+        out = browser_driver._stale_result(page, {'op': 'click', 'maxText': 100},
+                                           ctx, 'click', {}, time.monotonic(), 'stale target: X')
+        self.assertFalse(out['ok'])
+        self.assertTrue(out['staleTarget'])
+        self.assertIn('stale target', out['error'])
+        self.assertEqual(out['elements'][0]['name'], 'Go')
+
+    def test_element_click_refuses_when_freshness_fails(self):
+        page = _FakePage()
+        page.locator_identity = {'role': 'button', 'name': 'Go now'}
+        action = {'op': 'click', 'selector': 'xpath=/html/body[1]/button[1]',
+                  'elementExpect': {'role': 'button', 'name': 'Search'}}
+        ctx = _FakeContext([page])
+        clocks = {}
+        out = browser_driver._stale_result(page, action, ctx, 'click', clocks,
+                                           time.monotonic(),
+                                           browser_driver._stale_element(page, action) or '')
+        self.assertFalse(out['ok'])
+        self.assertTrue(out['staleTarget'])
 
 
 if __name__ == '__main__':

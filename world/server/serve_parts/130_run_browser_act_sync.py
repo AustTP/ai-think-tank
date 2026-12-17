@@ -73,6 +73,73 @@ def _mount_session_profile(action, agent_id, sandbox_dir):
     return None
 
 
+# --- Numbered element table bookkeeping (freefall pattern, 2026-12-17) -----
+# The driver attaches a numbered interactive-element table to every state
+# read; the endpoint turns op=click/fill/submit element:N into
+# selector+elementExpect by looking the entry up HERE, and the driver
+# re-verifies the element's role+name right before acting (staleTarget
+# refusal). Keyed per agent: browser ops are sequential per agent, so the
+# newest table from its most recent result is the one its #N refers to.
+_ELEMENT_TABLES = {}
+
+
+def _store_element_table(agent_id, result):
+    """Remember the newest element table a result carried. A result WITHOUT
+    a table (challenge page, error before any state read) clears the old
+    one: a stale #N must fail closed, never click through a wrong page."""
+    els = (result or {}).get('elements')
+    table = {}
+    if isinstance(els, list):
+        for el in els:
+            if not isinstance(el, dict):
+                continue
+            n = el.get('n')
+            path = el.get('path')
+            if isinstance(n, int) and n >= 1 and isinstance(path, str) and path:
+                table[n] = {'path': path,
+                            'role': str(el.get('role') or ''),
+                            'name': str(el.get('name') or '')}
+    if table:
+        _ELEMENT_TABLES[agent_id] = table
+    else:
+        _ELEMENT_TABLES.pop(agent_id, None)
+
+
+def _resolve_element_ref(agent_id, action):
+    """Turn action['element'] (N from the last stored table) into
+    action['selector'] (its structural XPath) + action['elementExpect']
+    (role+name for the driver's stale-target check). Returns an error
+    message, or None when resolved or not an element op."""
+    n = action.get('element')
+    if n is None:
+        return None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        return 'element must be a positive integer'
+    table = _ELEMENT_TABLES.get(agent_id)
+    if not table:
+        return ('no element table on file: run op=read or op=goto first '
+                '(every result carries an `elements` table)')
+    entry = table.get(n)
+    if not entry:
+        return (f'element {n} is not in the stored table ({len(table)} '
+                f'entries); re-read the page -- numbering changed')
+    action['selector'] = 'xpath=' + entry['path']
+    action['elementExpect'] = {'role': entry['role'], 'name': entry['name']}
+    action.pop('element', None)
+    return None
+
+
+def _finish_browser_result(agent_id, result, result_path, shot_path):
+    """Read the driver result and remember the element table it carried."""
+    parsed = _read_browser_act_result(result, result_path, shot_path)
+    if agent_id:
+        try:
+            _store_element_table(agent_id, parsed)
+        except Exception:
+            pass  # bookkeeping must never lose the op result
+    return parsed
+
+
 def _run_browser_act_sync(sandbox_dir, action, agent_id=None):
     """Run ONE already-classified browser_act op in the sandbox and return the
     parsed result dict from the driver's result file (falling back to parsing
@@ -156,7 +223,7 @@ def _run_browser_act_sync(sandbox_dir, action, agent_id=None):
         finally:
             if grant_host and not _is_allowlisted_host(grant_host):
                 _revoke_egress_host(grant_host)
-        return _read_browser_act_result(result, result_path, shot_path)
+        return _finish_browser_result(agent_id, result, result_path, shot_path)
     # Host-side, outside the mount. Deleted in finally -- it is never
     # world-readable from any other container and never survives the run.
     action_dir = tempfile.mkdtemp(prefix='browser_act_')
@@ -238,7 +305,7 @@ def _run_browser_act_sync(sandbox_dir, action, agent_id=None):
                 result = _run_docker_sandbox(docker_cmd, BROWSER_ACT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return None, 'browser action timed out in sandbox'
-        return _read_browser_act_result(result, result_path, shot_path)
+        return _finish_browser_result(agent_id, result, result_path, shot_path)
     finally:
         if grant_host and not _is_allowlisted_host(grant_host):
             _revoke_egress_host(grant_host)

@@ -863,7 +863,15 @@ _BROWSER_ACT_TOOL = {
             'ops: goto (load a url), read (describe the current page), fill (type into a field, give its '
             'css selector), click (click a button/link, give its css selector), submit (submit the '
             'current form, optionally at a css selector), login (fill several fields and submit once), '
-            'screenshot (capture the current page). '
+            'screenshot (capture the current page), verify (read-only: give expect and a decisions '
+            'model judges whether the page state matches -- far cheaper than a full planning turn). '
+            'Element addressing (preferred for clicks and fills): every result carries an `elements` '
+            'table -- numbered interactive elements, each with role, name, value, enabled and rect '
+            '(e.g. #12 button "Search"). Address one by number instead of a css selector: pass '
+            'element: N to op=click/fill/submit (or element inside a fill_many/login field entry) and '
+            'the driver re-verifies that element\'s role+name right before acting. If the page changed '
+            'under you the op returns ok=false with staleTarget=true and a FRESH table in the same '
+            'response: re-read it and retry with the new number. That beats guessing selectors. '
             'To log in or fill any form that needs a player-stored credential (username/password), use '
             'op=fill with credentialHandle + credentialField instead of typing the secret into value -- '
             'the server injects it from the encrypted vault directly into the browser; you never see or '
@@ -898,19 +906,22 @@ _BROWSER_ACT_TOOL = {
         'parameters': {
             'type': 'object',
             'properties': {
-                'op': {'type': 'string', 'enum': ['goto', 'read', 'fill', 'fill_many', 'login', 'click', 'submit', 'screenshot'],
+                'op': {'type': 'string', 'enum': ['goto', 'read', 'fill', 'fill_many', 'login', 'click', 'submit', 'screenshot', 'verify'],
                        'description': 'The one browser op to perform.'},
                 'url': {'type': 'string', 'description': 'Required for op=goto: the http(s) url to load.'},
-                'selector': {'type': 'string', 'description': 'Required for op=fill/click: a css selector for the target field/button. For op=submit, optional (defaults to the form\'s submit button).'},
+                'element': {'type': 'integer', 'description': 'Preferred over selector for click/fill/submit: the N of an entry in the `elements` table of your previous result. The driver re-verifies the element before acting and refuses a stale one (staleTarget=true comes back with a fresh table).'},
+                'expect': {'type': 'string', 'description': 'For op=verify: a short description of the expected page state; a decisions model judges the returned state against it (verified: true/false/unknown).' },
+                'selector': {'type': 'string', 'description': 'Required for op=fill/click when element is not given: a css selector for the target field/button. For op=submit, optional (defaults to the form\'s submit button).'},
                 'value': {'type': 'string', 'description': 'Required for op=fill (plain text): the text to type into the field. Do NOT use this for secrets -- use credentialHandle/credentialField instead.'},
                 'credentialHandle': {'type': 'string', 'description': 'For op=fill of a player-stored login: the capability handle (from list_capability_handles, kind=login). The server injects the secret; you never see it. Overrides value.'},
                 'credentialField': {'type': 'string', 'enum': ['username', 'password'], 'description': 'Which stored field to inject when credentialHandle is set.'},
                 'fields': {'type': 'array', 'items': {'type': 'object', 'properties': {
                     'selector': {'type': 'string'},
+                    'element': {'type': 'integer', 'description': 'Element-table number for this field (preferred over selector).'},
                     'credentialHandle': {'type': 'string'},
                     'credentialField': {'type': 'string', 'enum': ['username', 'password']},
                     'value': {'type': 'string'},
-                }, 'required': ['selector']}, 'description': 'For op=login/fill_many: one entry per field. Use credentialHandle + credentialField for stored logins, never a literal password.'},
+                }, 'required': ['selector']}, 'description': 'For op=login/fill_many: one entry per field. Use element (table number) or selector per field; credentialHandle + credentialField for stored logins, never a literal password.'},
                 'submitSelector': {'type': 'string', 'description': 'For op=login: css selector of the submit button.'},
                 'loginEntryUrl': {'type': 'string', 'description': 'For op=login: optional page to visit first and click its Log in link (e.g. https://www.facebook.com/), so the login request has a normal navigation path and referer.'},
                 'pageUrl': {'type': 'string', 'description': 'The url of the page you are filling on (used with credentialHandle to scope-check the handle against the host). Required if url is not already set.'},

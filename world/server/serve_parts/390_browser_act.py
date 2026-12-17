@@ -39,14 +39,16 @@ async def browser_act(request: Request):
         return JSONResponse({'error': f'op must be one of {", ".join(BROWSER_ACT_OPS)}'}, status_code=400)
     if op in ('goto',) and not url:
         return JSONResponse({'error': 'url is required for op=goto'}, status_code=400)
-    if op == 'fill' and not selector:
-        return JSONResponse({'error': 'selector is required for op=fill'}, status_code=400)
+    if op == 'verify' and not (body.get('expect') or '').strip():
+        return JSONResponse({'error': 'verify requires expect (a short description of the expected page state)'}, status_code=400)
+    if op == 'fill' and not (selector or body.get('element') is not None):
+        return JSONResponse({'error': 'selector or element is required for op=fill'}, status_code=400)
     if op == 'fill_many' and not (body.get('fields') or []):
         return JSONResponse({'error': 'fields is required for op=fill_many'}, status_code=400)
     if op == 'login' and not (body.get('fields') or []):
         return JSONResponse({'error': 'fields is required for op=login'}, status_code=400)
-    if op == 'click' and not selector:
-        return JSONResponse({'error': 'selector is required for op=click'}, status_code=400)
+    if op == 'click' and not (selector or body.get('element') is not None):
+        return JSONResponse({'error': 'selector or element is required for op=click'}, status_code=400)
     # Fill missing social-login handles from the live task handle BEFORE the
     # read-only guard runs. The executor sends taskId, so a model that already
     # requested access but omitted the opaque handle still logs in instead of
@@ -188,7 +190,9 @@ async def browser_act(request: Request):
     # persistent profile), classify against the `scope_url` the handle was
     # resolved against so the Jev bypass sees the real host, not an empty one.
     classify_url = url or (scope_url if (op in ('fill', 'fill_many', 'login', 'submit', 'click') and credential_handle) else '')
+    t_classify = time.monotonic()
     allowed, reason = await _classify_browser_action(op, classify_url, purpose, agent_id, work_context, work_context_trusted, handle_scoped_host=bool(handle_scope or fields_scope))
+    classify_ms = round((time.monotonic() - t_classify) * 1000, 1)
     if not allowed:
         # Same supervisor-override path as /api/execute: the director (non-Jev
         # model) gets one review before the block is final.
@@ -210,6 +214,28 @@ async def browser_act(request: Request):
         if not injected:
             return JSONResponse({'error': f'the stored credential has no {credential_field}'}, status_code=400)
         value = injected  # only reaches the sandbox action file; never logged or returned
+
+    # Element addressing (freefall pattern, 2026-12-17): an op may address
+    # `element: N` from the table its previous result carried, instead of a
+    # CSS selector. The server resolves N against the agent's stored table
+    # and injects the structural XPath + the expected role/name; the driver
+    # re-verifies the element right before acting and refuses a stale one
+    # (`staleTarget` + fresh state in one round trip). Resolved BEFORE the
+    # action doc is built; classification above is unchanged (it judges the
+    # op + url, never the addressing style).
+    if op in ('click', 'fill', 'submit'):
+        _element = body.get('element')
+        if _element is not None:
+            _element_action = {'element': _element}
+            _element_err = _resolve_element_ref(agent_id, _element_action)
+            if _element_err:
+                log_action(agent_id, 'browser_act', {'sandboxId': sandbox_id, 'op': op,
+                                                     'url': url, 'decision': 'error',
+                                                     'reason': _element_err},
+                           authorized=authorized)
+                return JSONResponse({'allowed': True, 'ok': False, 'error': _element_err})
+            selector = _element_action['selector']
+            element_expect = _element_action['elementExpect']
 
     sandbox_dir = _sandbox_dir_for(sandbox_id)
     # Need-based session grant (2026-11-19): a live capability handle of the
@@ -239,6 +265,10 @@ async def browser_act(request: Request):
              # Optional toggle/tab open before a login fill (see driver):
              # sites that hide the password form behind a click.
              'preClickSelector': (body.get('preClickSelector') or '').strip()}
+    if op == 'verify':
+        action['expect'] = (body.get('expect') or '').strip()
+    if op in ('click', 'fill', 'submit') and body.get('element') is not None:
+        action['elementExpect'] = element_expect
     if _sess_handle_in:
         action['sessionHandle'] = _sess_handle_in
         action['sessionService'] = _sess_service
@@ -278,6 +308,17 @@ async def browser_act(request: Request):
         fields_out = []
         for f in (body.get('fields') or []):
             field_out = {'selector': f.get('selector') or ''}
+            if f.get('element') is not None:
+                _f_action = {'element': f.get('element')}
+                _f_err = _resolve_element_ref(agent_id, _f_action)
+                if _f_err:
+                    log_action(agent_id, 'browser_act', {'sandboxId': sandbox_id, 'op': op,
+                                                         'url': url, 'decision': 'error',
+                                                         'reason': _f_err},
+                               authorized=authorized)
+                    return JSONResponse({'allowed': True, 'ok': False, 'error': _f_err})
+                field_out['selector'] = _f_action['selector']
+                field_out['elementExpect'] = _f_action['elementExpect']
             fh = (f.get('credentialHandle') or '').strip()
             ff = (f.get('credentialField') or '').strip().lower()
             if fh:
@@ -316,11 +357,18 @@ async def browser_act(request: Request):
                     or parsed_entry.username or parsed_entry.password):
                 return JSONResponse({'error': 'loginEntryUrl must be http(s) on the same site as url'}, status_code=400)
         action['loginEntryUrl'] = entry
+    t_exec = time.monotonic()
     parsed_result, run_error = await asyncio.to_thread(
         _browser_act_with_pacing, sandbox_dir, action, agent_id)
+    exec_ms = round((time.monotonic() - t_exec) * 1000, 1)
     if parsed_result is None:
         log_action(agent_id, 'browser_act', {'sandboxId': sandbox_id, 'op': op, 'url': url, 'purpose': purpose, 'decision': 'error', 'reason': run_error}, authorized=authorized)
         return JSONResponse({'allowed': True, 'ok': False, 'error': run_error})
+    # The freefall six-clocks idea, adapted: per-op phase timing so the
+    # operator can see where a browser_act budget goes (classify = the Jev
+    # gate, exec = browser boot + nav + act, the rest from the driver).
+    parsed_result['clocks'] = {'classifyMs': classify_ms, 'execMs': exec_ms,
+                               **(parsed_result.get('clocks') or {})}
     # The driver result carries page state (text/fields/links) plus an optional
     # embedded screenshot (_shotB64) for the vision-tier readback loop.
     shot = parsed_result.pop('_shotB64', None)
@@ -354,8 +402,54 @@ async def browser_act(request: Request):
             _handle_captcha_detected, agent_id, sandbox_id,
             parsed_result.get('url') or url, captcha_info, shot,
             purpose, (body.get('submitSelector') or '').strip())
-    log_action(agent_id, 'browser_act', {'sandboxId': sandbox_id, 'op': op, 'url': url, 'purpose': purpose, 'decision': 'allowed', 'ok': parsed_result.get('ok'), 'status': parsed_result.get('status'), 'retryCount': parsed_result.get('retryCount'), 'dataRoutes': len(parsed_result.get('dataRoutes') or []), 'credentialInjected': bool(credential_handle)}, authorized=authorized)
+    if op == 'verify':
+        # Bounded step check (freefall pattern): ONE typed decision-model
+        # call asks whether the page state matches the agent's expectation.
+        # Cheap (hundreds of tokens) compared to a full planning turn, and
+        # it never blocks: an unavailable decisions model reports
+        # verified=None and the agent judges from the state itself.
+        t_verify = time.monotonic()
+        _expect = (body.get('expect') or '').strip()
+        parsed_result['verified'], parsed_result['verdictConfidence'], _v_note = \
+            await asyncio.to_thread(_verify_page_state, _expect, parsed_result)
+        if _v_note:
+            parsed_result['verdictNote'] = _v_note
+        parsed_result['clocks']['verifyMs'] = round(
+            (time.monotonic() - t_verify) * 1000, 1)
+    log_action(agent_id, 'browser_act', {'sandboxId': sandbox_id, 'op': op, 'url': url, 'purpose': purpose, 'decision': 'allowed', 'ok': parsed_result.get('ok'), 'status': parsed_result.get('status'), 'retryCount': parsed_result.get('retryCount'), 'staleTarget': bool(parsed_result.get('staleTarget')), 'dataRoutes': len(parsed_result.get('dataRoutes') or []), 'credentialInjected': bool(credential_handle), 'clocks': parsed_result.get('clocks')}, authorized=authorized)
     return JSONResponse({'allowed': True, **parsed_result, 'screenshotBase64': shot})
+
+
+def _verify_page_state(expect, parsed_result):
+    """One bounded decision-model check: does the returned page state match
+    what the agent expected? Uses the decisions chain (JEV's own failover
+    chain, NOT a tier pick -- the per-band lock never touches it). Returns
+    (verified: bool | None, confidence | None, note | None)."""
+    try:
+        _model = _jev_model()
+        if not _model:
+            return None, None, 'no decisions model configured'
+        _state_text = ' | '.join(filter(None, [
+            f"url={str(parsed_result.get('url') or '')[:200]}",
+            f"title={str(parsed_result.get('title') or '')[:120]}",
+            str(parsed_result.get('text') or '')[:2000],
+        ]))
+        _questions = {'choice': {'type': 'choice',
+                                 'instructions': ('Did a browser action produce the expected result? '
+                                                  f'Expectation: {expect}. Page state: {_state_text}'),
+                                 'criteria': 'yes | no'},
+                      '_kind': 'browser_verify'}
+        _data = _call_openrouter_decision_sync(
+            _model, {'messages': [], 'signals': {}}, _questions)
+        _decision, _confidence, _cost = _jev_choice(_data)
+        _d = str(_decision or '').strip().lower()
+        if _d in ('yes', 'allow'):
+            return True, _confidence, None
+        if _d in ('no', 'deny', 'block'):
+            return False, _confidence, None
+        return None, _confidence, f'unrecognized verdict {_decision!r}'
+    except Exception as e:
+        return None, None, f'verify check failed: {str(e)[:200]}'
 
 
 # ---------------------------------------------------------------------------

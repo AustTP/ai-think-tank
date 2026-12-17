@@ -28,7 +28,9 @@ import os
 import random
 import re
 import sys
+import time
 import traceback
+import unicodedata
 import urllib.parse
 
 from browser_cf import (  # noqa: E402,F401
@@ -40,9 +42,11 @@ from browser_cf import (  # noqa: E402,F401
 
 
 OPS = ('goto', 'read', 'fill', 'fill_many', 'login', 'click', 'submit',
-       'screenshot', 'captcha_act', 'flow')
+       'screenshot', 'captcha_act', 'flow', 'verify')
 MAX_TEXT = int(os.environ.get('BROWSER_ACT_MAX_TEXT', '16000'))
 MAX_FIELDS = 40
+MAX_ELEMENTS = 80   # the numbered interactive-element table (see _element_table)
+ELEMENT_NAME_CAP = 60
 MAX_LINKS = 40
 _DRIVER_FORK = 'playwright'  # set by run(): patchright when its import wins
 
@@ -107,6 +111,205 @@ def _try_click(page, selector, timeout=2500):
 
 def _settle(page, ms):
     page.wait_for_timeout(ms)
+
+
+# --- Numbered element table (pattern from freefall's elements.py) ---------
+# Every state read carries a numbered table of the page's interactive
+# elements: {n, role, name, value, enabled, rect, path}. `path` is a
+# deterministic structural XPath, so the driver can RE-RESOLVE element #N
+# without mutating the page (no data attributes an anti-bot script could
+# see) and verify its role+name right before acting -- the freefall
+# "stale_target" refusal. The endpoint turns op=click/fill element:N into
+# selector+elementExpect by looking the entry up in the table it stored
+# from the agent's previous result (serve_parts 130 _ELEMENT_TABLES).
+
+# Shared JS: one description function for both the table build and the
+# pre-act identity check, so the two can never drift apart.
+_TT_DESC_JS = """
+(el) => {
+  const tag = el.tagName.toLowerCase();
+  const type = (el.getAttribute('type') || '').toLowerCase();
+  let role = (el.getAttribute('role') || '').toLowerCase();
+  if (!role) {
+    if (tag === 'a' && el.hasAttribute('href')) role = 'link';
+    else if (tag === 'button' || (tag === 'input' && (type === 'submit' || type === 'button'))) role = 'button';
+    else if (tag === 'input' && type === 'checkbox') role = 'checkbox';
+    else if (tag === 'input' && type === 'radio') role = 'radio';
+    else if (tag === 'select') role = 'combobox';
+    else if (tag === 'input' && type === 'range') role = 'slider';
+    else if (tag === 'textarea' || tag === 'input' || el.isContentEditable) role = 'textbox';
+    else if (tag === 'summary') role = 'summary';
+    else role = tag;
+  }
+  const name = (el.getAttribute('aria-label')
+    || (el.textContent || '').trim()
+    || el.getAttribute('placeholder')
+    || el.getAttribute('title')
+    || el.getAttribute('alt')
+    || '');
+  const value = (tag === 'input' && !['submit', 'button', 'checkbox', 'radio', 'file'].includes(type))
+    ? (el.value || '') : '';
+  return {role: role, name: name, value: value, disabled: !!el.disabled};
+}
+"""
+
+_TT_PATH_JS = """
+(el) => {
+  const parts = [];
+  let node = el;
+  while (node && node.nodeType === 1 && node !== document.documentElement) {
+    let idx = 1;
+    for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+      if (sib.tagName === node.tagName) idx++;
+    }
+    parts.unshift(node.tagName.toLowerCase() + '[' + idx + ']');
+    node = node.parentElement;
+  }
+  return '/html/' + parts.join('/');
+}
+"""
+
+_TT_ELEMENT_TABLE_JS = """
+/* tt-elements */
+() => {
+  const desc = %s;
+  const path = %s;
+  const sel = 'a[href],button,input:not([type=hidden]),textarea,select,'
+    + '[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],'
+    + '[role=switch],[role=menuitem],[role=combobox],[contenteditable=true],summary';
+  const out = [];
+  for (const el of document.querySelectorAll(sel)) {
+    if (out.length >= %d) break;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const s = getComputedStyle(el);
+    if (s.visibility === 'hidden' || s.display === 'none') continue;
+    const d = desc(el);
+    d.n = out.length + 1;
+    d.path = path(el);
+    d.rect = [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
+    out.push(d);
+  }
+  return out;
+}
+""" % (_TT_DESC_JS, _TT_PATH_JS, MAX_ELEMENTS)
+
+_TT_IDENTITY_JS = "/* tt-identity */\n(el) => (%s)(el)" % _TT_DESC_JS
+
+
+def _tt_clean_text(v):
+    """One line of printable text, capped (freefall's _clean_text discipline):
+    format characters (zero-width space, soft hyphen, direction marks) are
+    dropped rather than spaced, so 'Se\\u200bnd' reads as Send and names match
+    across table build and pre-act verification."""
+    if not isinstance(v, str):
+        return None
+    if not v.isprintable():
+        v = ''.join(c if c.isprintable() or unicodedata.category(c) != 'Cf' else ''
+                    for c in v)
+    return ' '.join(v.split())[:ELEMENT_NAME_CAP] or None
+
+
+def _element_table(page):
+    """The numbered interactive-element table for the current page. Empty on
+    any failure: a broken table must never break the state read."""
+    try:
+        raw = page.evaluate(_TT_ELEMENT_TABLE_JS) or []
+    except Exception:
+        return []
+    out = []
+    if not isinstance(raw, list):
+        return []
+    for el in raw:
+        if not isinstance(el, dict):
+            continue
+        n = el.get('n')
+        path = el.get('path')
+        if not isinstance(n, int) or n < 1 or not isinstance(path, str) or not path:
+            continue
+        entry = {
+            'n': n,
+            'role': str(el.get('role') or '')[:40],
+            'name': _tt_clean_text(el.get('name')) or '',
+            'path': path[:500],
+            'rect': el.get('rect') if isinstance(el.get('rect'), list) else None,
+        }
+        value = _tt_clean_text(el.get('value'))
+        if value:
+            entry['value'] = value
+        if el.get('disabled'):
+            entry['enabled'] = False
+        out.append(entry)
+    return out
+
+
+def _element_identity(page, locator):
+    """Role/name of the element a locator currently points at, using the same
+    description function the table build used. Empty dict on failure."""
+    try:
+        raw = locator.evaluate(_TT_IDENTITY_JS)
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {'role': str(raw.get('role') or ''), 'name': raw.get('name') or '',
+            'value': raw.get('value') or ''}
+
+
+def _stale_element(page, action):
+    """The freefall stale-target refusal for element-addressed ops: re-check
+    the element's role+name RIGHT BEFORE acting and refuse when the page has
+    changed under the agent. Returns the refusal reason, or None when fresh."""
+    expect = action.get('elementExpect')
+    selector = action.get('selector') or ''
+    if not isinstance(expect, dict) or not selector.startswith('xpath='):
+        return None
+    loc = page.locator(selector).first
+    try:
+        loc.wait_for(state='attached', timeout=4000)
+    except Exception:
+        return 'element is gone from the page (stale target: re-read the page for a fresh table)'
+    actual = _element_identity(page, loc)
+    exp_role = str(expect.get('role') or '').strip().lower()
+    exp_name = _tt_clean_text(expect.get('name')) or ''
+    act_role = str(actual.get('role') or '').strip().lower()
+    act_name = _tt_clean_text(actual.get('name')) or ''
+    if exp_role and act_role != exp_role:
+        return (f'stale target: element changed role (expected {exp_role!r}, '
+                f'found {act_role or "nothing"}); re-read the page for a fresh table')
+    if exp_name and act_name != exp_name:
+        return (f'stale target: element changed (expected name {exp_name!r}, '
+                f'found {act_name!r}); re-read the page for a fresh table')
+    return None
+
+
+def _clocked_result(page, action, ctx, op, nav_response, clocks, t_run,
+                    extra=None, ok=True):
+    """The shared result builder: page state + screenshot with the per-op
+    clocks attached (the freefall six-clocks idea, adapted to one op = one
+    browser run: navMs covers navigation + settle, actMs the op itself,
+    stateMs/shotMs the evidence collection)."""
+    _t = time.monotonic()
+    state = _state(page, action, response=nav_response)
+    clocks['stateMs'] = round((time.monotonic() - _t) * 1000, 1)
+    _t = time.monotonic()
+    shot = _maybe_shot(ctx, page, action)
+    clocks['shotMs'] = round((time.monotonic() - _t) * 1000, 1)
+    clocks['totalMs'] = round((time.monotonic() - t_run) * 1000, 1)
+    out = {'ok': ok, 'op': op, 'clocks': {k: v for k, v in clocks.items()
+                                         if v is not None}}
+    if extra:
+        out.update(extra)
+    out['screenshot'] = shot
+    out.update(state)
+    return out
+
+
+def _stale_result(page, action, ctx, op, clocks, t_run, reason):
+    """A refused element-addressed op: the agent gets the fresh state AND a
+    fresh element table in the same round trip, so retrying is one step."""
+    return _clocked_result(page, action, ctx, op, None, clocks, t_run,
+                           extra={'error': reason, 'staleTarget': True}, ok=False)
 
 
 def _captcha_state(page):
@@ -459,6 +662,7 @@ def _page_state(page, max_text, response=None):
             retry_after = None
     challenge = _challenge_state(page)
     return {'url': url, 'title': title[:200], 'text': text, 'fields': fields, 'links': links,
+            'elements': _element_table(page),
             'captchas': _captcha_state(page),
             'challenge': challenge,
             'blocked': bool(challenge),
@@ -645,6 +849,9 @@ def run(action):
                 # never on screen. goto is the only op that skips this -- it IS
                 # the navigation.
                 nav_response = None
+                clocks = {'navMs': None, 'actMs': None, 'stateMs': None,
+                          'shotMs': None, 'elementTableMs': None}
+                _t_run = time.monotonic()
                 if op == 'login' and action.get('loginEntryUrl'):
                     entry_url = action['loginEntryUrl']
                     entry_parsed = urllib.parse.urlparse(entry_url)
@@ -700,26 +907,50 @@ def run(action):
                             'error': social_error,
                             'socialReadOnly': True}
                 if op == 'goto':
+                    _t = time.monotonic()
                     nav_response = page.goto(action.get('url'), timeout=timeout_ms,
                                              wait_until='domcontentloaded')
                     _settle(page, 2500)
-                    state = _state(page, action, response=nav_response)
-                    return {'ok': True, 'op': op, 'screenshot': _maybe_shot(ctx, page, action), **state}
+                    clocks['navMs'] = round((time.monotonic() - _t) * 1000, 1)
+                    return _clocked_result(page, action, ctx, op, nav_response,
+                                           clocks, _t_run)
                 if op == 'read':
-                    state = _state(page, action, response=nav_response)
-                    return {'ok': True, 'op': op, 'screenshot': _maybe_shot(ctx, page, action), **state}
+                    return _clocked_result(page, action, ctx, op, nav_response,
+                                           clocks, _t_run)
+                if op == 'verify':
+                    # Read-only: the endpoint runs the bounded expectation
+                    # check against the returned state on the decisions
+                    # model; the driver only collects the evidence.
+                    return _clocked_result(page, action, ctx, op, nav_response,
+                                           clocks, _t_run)
                 if op == 'fill':
+                    stale = _stale_element(page, action)
+                    if stale:
+                        return _stale_result(page, action, ctx, op, clocks, _t_run, stale)
+                    _t = time.monotonic()
                     page.fill(action.get('selector'), action.get('value') or '', timeout=timeout_ms)
                     _settle(page, 500)
-                    state = _state(page, action)
-                    return {'ok': True, 'op': op, 'screenshot': _maybe_shot(ctx, page, action), **state}
+                    clocks['actMs'] = round((time.monotonic() - _t) * 1000, 1)
+                    return _clocked_result(page, action, ctx, op, nav_response,
+                                           clocks, _t_run)
                 if op == 'fill_many':
-                    for f in action.get('fields', []):
+                    fields = action.get('fields', [])
+                    stale = None
+                    for f in fields:
+                        stale = _stale_element(page, {**action, 'selector': f['selector'],
+                                                      'elementExpect': f.get('elementExpect')})
+                        if stale:
+                            break
+                    if stale:
+                        return _stale_result(page, action, ctx, op, clocks, _t_run, stale)
+                    _t = time.monotonic()
+                    for f in fields:
                         page.locator(f['selector']).first.wait_for(state='visible', timeout=timeout_ms)
                         page.fill(f['selector'], f.get('value') or '', timeout=timeout_ms)
                     _settle(page, 500)
-                    state = _state(page, action)
-                    return {'ok': True, 'op': op, 'screenshot': _maybe_shot(ctx, page, action), **state}
+                    clocks['actMs'] = round((time.monotonic() - _t) * 1000, 1)
+                    return _clocked_result(page, action, ctx, op, nav_response,
+                                           clocks, _t_run)
                 if op == 'login':
                     fields = action.get('fields', [])
                     filled_lengths = []
@@ -833,10 +1064,15 @@ def run(action):
                             'urlAfterSubmit': page.url,
                             'screenshot': _maybe_shot(ctx, page, action), **state}
                 if op == 'click':
+                    stale = _stale_element(page, action)
+                    if stale:
+                        return _stale_result(page, action, ctx, op, clocks, _t_run, stale)
+                    _t = time.monotonic()
                     page.click(action.get('selector'), timeout=timeout_ms)
                     _settle(page, 2500)
-                    state = _state(page, action)
-                    return {'ok': True, 'op': op, 'screenshot': _maybe_shot(ctx, page, action), **state}
+                    clocks['actMs'] = round((time.monotonic() - _t) * 1000, 1)
+                    return _clocked_result(page, action, ctx, op, nav_response,
+                                           clocks, _t_run)
                 if op == 'flow':
                     # Federated OAuth dances (2026-11-19): a bounded sequence
                     # of selector clicks inside ONE browser session, because
@@ -872,6 +1108,10 @@ def run(action):
                     return {'ok': True, 'op': op, 'visited': visited,
                             'screenshot': _maybe_shot(ctx, page, action), **state}
                 if op == 'submit':
+                    stale = _stale_element(page, action)
+                    if stale:
+                        return _stale_result(page, action, ctx, op, clocks, _t_run, stale)
+                    _t = time.monotonic()
                     selector = action.get('selector') or ''
                     try:
                         if selector:
@@ -881,8 +1121,9 @@ def run(action):
                     except Exception:
                         page.keyboard.press('Enter')
                     _settle(page, 3000)
-                    state = _state(page, action)
-                    return {'ok': True, 'op': op, 'screenshot': _maybe_shot(ctx, page, action), **state}
+                    clocks['actMs'] = round((time.monotonic() - _t) * 1000, 1)
+                    return _clocked_result(page, action, ctx, op, nav_response,
+                                           clocks, _t_run)
                 if op == 'captcha_act':
                     clicks = action.get('clicks') or []
                     for point in clicks:
