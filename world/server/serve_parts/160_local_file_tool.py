@@ -895,6 +895,13 @@ def _call_openrouter_decision_sync(model, state, questions, village_id=None):
         if armed:
             record_model_result(slug, True)
         _decision_cache_put(model, state, questions, data, cache_chain)
+        # CLM shadow (operator, 2026-12-18): mirror the decision through the
+        # local CLM-8B contrastive engine and tape the shadow verdict under
+        # the SAME trace_id, so per-kind agreement against Jev is one SQL
+        # join away. Fire-and-forget: never blocks, never alters the
+        # decision, and is a no-op unless CLM_SHADOW_ENABLED is set.
+        _clm_shadow_maybe(state, questions, kind, prompt, criteria,
+                          trace_id, tape_meta)
         return _finalize_decision(data, prompt, criteria, trace_id, slug, village_id=village_id, kind=kind, meta=tape_meta)
     # All candidates failed (or were already open). Tape the failure -- an ok=0
     # row marks the decision as having been attempted and lost, so a gap in the
