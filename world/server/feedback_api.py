@@ -81,6 +81,11 @@ async def feedback_page():
     return FileResponse(os.path.join(HERE, 'feedback.html'))
 
 
+@router.get('/news_desk')
+async def news_desk_page():
+    return FileResponse(os.path.join(HERE, 'news_desk.html'))
+
+
 @router.get('/api/work-items')
 async def work_items(request: Request):
     import serve

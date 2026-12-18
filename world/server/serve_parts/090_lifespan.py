@@ -191,6 +191,11 @@ async def _lifespan(app):
     ask_drain_task = asyncio.create_task(_pending_ask_drain_loop())
     avatar_task = asyncio.create_task(_avatar_task_loop())
     rss_task = asyncio.create_task(_rss_poll_loop())
+    # News desk (operator, 2026-12-18): judges ring-buffer items into a
+    # shareable desk. Dormant in village mode; a pass with no new items is a
+    # no-op that costs nothing.
+    news_desk_task = None if VILLAGE_MODE \
+        else asyncio.create_task(_news_desk_loop())
     ws_supervisor_task = asyncio.create_task(_ws_supervisor_loop())
     # Live audio listen (operator, 2026-11-14): env-gated owner loop. Capture
     # stays local under launchd supervision; transcription rides Groq's free
@@ -298,6 +303,8 @@ async def _lifespan(app):
     if avatar_task is not None:
         avatar_task.cancel()
     rss_task.cancel()
+    if news_desk_task is not None:
+        news_desk_task.cancel()
     ws_supervisor_task.cancel()
     if audio_listen_task is not None:
         audio_listen_task.cancel()
