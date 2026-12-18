@@ -39,7 +39,7 @@ class LocalModelRegistry(unittest.TestCase):
     def test_registry_ships_a_live_ocr_entry(self):
         cfg = serve._local_model_cfg('ocr')
         self.assertTrue(cfg)
-        self.assertEqual(cfg.get('engine'), 'tesseract')
+        self.assertEqual(cfg.get('engine'), 'ppocr')
         self.assertTrue(cfg.get('enabled'))
 
     def test_missing_binary_lane_off(self):
@@ -80,7 +80,10 @@ class LocalOcrEngine(unittest.TestCase):
              unittest.mock.patch.object(serve, 'log_action') as log:
             text = serve._local_ocr_text(b'png-bytes')
         self.assertEqual(text, 'page text')
-        self.assertTrue(calls and calls[0][0] == 'tesseract')
+        # The invoked binary comes from the registry ('ppocr' since the
+        # PP-OCRv6 swap), not a hard-coded engine name.
+        self.assertTrue(calls and calls[0][0] ==
+                        (serve._local_model_cfg('ocr') or {}).get('binary'))
         # $0 spend lands in the ledger; no row means the tier-value math
         # silently gains a free win.
         log.assert_called_once()
@@ -280,6 +283,11 @@ class VisionReviewLocalLane(unittest.TestCase):
             unittest.mock.Mock(), 'called', False))
 
 
+# The E2E OCR tests follow the REGISTRY's binary (ppocr here, tesseract
+# historically) so the suite keeps proving its lane live after engine swaps.
+_REGISTRY_OCR_BIN = (serve._local_model_cfg('ocr') or {}).get('binary') or 'ppocr'
+
+
 class LocalOcrPreprocess(unittest.TestCase):
     """_local_ocr_preprocess: crop top strip, grayscale, invert dark
     backgrounds, hard-threshold. Failure modes all return None."""
@@ -311,7 +319,8 @@ class LocalOcrPreprocess(unittest.TestCase):
         mean = sum(i * n for i, n in enumerate(hist)) / (hist and sum(hist))
         self.assertGreater(mean, serve._OCR_BINARIZE_AT)
 
-    @unittest.skipUnless(shutil.which('tesseract'), 'tesseract not installed')
+    @unittest.skipUnless(_REAL_WHICH(_REGISTRY_OCR_BIN),
+                         f'{_REGISTRY_OCR_BIN} not installed')
     def test_preprocess_orange_masthead_survives(self):
         # The real-miss shape: white text on an orange band. Gray value 136
         # straddles the 128 threshold, so a naive binarize erases it; the
@@ -328,6 +337,21 @@ class LocalOcrPreprocess(unittest.TestCase):
         text = serve._local_ocr_text(out, tag='header')
         self.assertTrue(text)
         self.assertTrue(serve._ocr_phrase_found('hacker news', text))
+
+    @unittest.skipUnless(_REAL_WHICH(_REGISTRY_OCR_BIN),
+                         f'{_REGISTRY_OCR_BIN} not installed')
+    def test_engine_reads_plain_body_text_whole_page(self):
+        # The PP-OCRv6 swap's point: a normal invoice body reads in the
+        # whole-page first pass -- no preprocessing, no glued-word misses.
+        from PIL import Image, ImageDraw
+        img = Image.new('RGB', (600, 200), (245, 245, 245))
+        ImageDraw.Draw(img).text((20, 60), 'Invoice body text total $33.75',
+                                 fill=(20, 20, 20))
+        buf = io.BytesIO()
+        img.save(buf, format='PNG')
+        text = serve._local_ocr_text(buf.getvalue())
+        self.assertTrue(text)
+        self.assertTrue(serve._ocr_phrase_found('total $33.75', text))
 
     def test_preprocess_binarizes_to_pure_black_and_white(self):
         from PIL import Image

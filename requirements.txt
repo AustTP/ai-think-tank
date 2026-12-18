@@ -51,3 +51,5 @@ pytest==9.0.3
 pytest-cov==7.1.0
 pytest-timeout==2.3.1
 moto[server]==5.2.5  # loopback AWS mock for the change-lane proof gate (sandbox-local)
+rapidocr==3.10.1      # PP-OCRv6 small ONNX models bundled in-wheel; local-models ocr lane (world/tools/ppocr_engine.py)
+onnxruntime==1.32.0   # engine backend for rapidocr; aarch64+x64 wheels
