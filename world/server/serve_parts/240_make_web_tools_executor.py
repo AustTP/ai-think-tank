@@ -322,6 +322,43 @@ def _make_web_tools_executor(agent_id, agent_key, default_location=None, default
             wrapped, _nonce, _tag, instruction = wrap_external_content(
                 raw, 'curated RSS/ATOM feed items polled by the think tank')
             return f'{instruction}\n\n{wrapped}'
+        if name == 'device_observe':
+            # The operator's screen, through the call-home bridge. Commit
+            # tier: only on a card whose approvedTools name this tool, so
+            # reaching this branch IS the operator's explicit grant. Text +
+            # frame digest only; the connector drops raw frames itself.
+            question = str((args or {}).get('question') or '')[:300]
+            result = _http_json('POST', SELF_BASE_URL,
+                                '/api/device/agent/observe?agentId='
+                                + urllib.parse.quote(agent_id or ''),
+                                {'question': question}, agent_key, timeout=45)
+            if not isinstance(result, dict) or result.get('error'):
+                return ('device_observe refused: '
+                        + str((result or {}).get('error')
+                              or 'no response from the bridge'))
+            inner = result.get('result') or {}
+            if not inner.get('ok'):
+                return ('device did not answer: '
+                        + str(inner.get('error') or 'unknown error'))
+            frame = inner.get('frame') or {}
+            lines = []
+            if inner.get('label'):
+                lines.append(f"screen: {inner['label']}")
+            if inner.get('mode'):
+                lines.append(f"freefall mode: {inner['mode']}")
+            if frame.get('sha256'):
+                lines.append(f"frame digest: {frame['sha256'][:16]}… "
+                             f"({frame.get('width')}x{frame.get('height')})")
+            if inner.get('text'):
+                lines.append('screen text: ' + str(inner['text'])[:3000])
+            if inner.get('tasks'):
+                lines.append('freefall tasks: '
+                             + json.dumps(inner['tasks'])[:500])
+            raw = '\n'.join(lines) or '(device answered with no content)'
+            wrapped, _nonce, _tag, instruction = wrap_external_content(
+                raw, 'the operator\'s screen via the device bridge (text and '
+                     'frame digest only)')
+            return f'{instruction}\n\n{wrapped}'
         if name == 'read_market_feed':
             # Live crypto quotes from the Kraken public ticker (no key). Latest
             # per pair only; history is a short in-process ring.

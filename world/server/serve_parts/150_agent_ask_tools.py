@@ -437,6 +437,26 @@ AGENT_ASK_TOOLS = [
     {
         'type': 'function',
         'function': {
+            'name': 'device_observe',
+            'description': 'Observe the operator\'s registered device screen through the '
+                           'call-home bridge -- text description and frame DIGEST only, never '
+                           'raw frames. PRIVILEGED: your task card must list device_observe in '
+                           'its approved tools; without that grant the call is refused. Use it '
+                           'when an assigned task explicitly needs to see what is on the '
+                           'operator\'s screen (e.g. "check the deploy log on my Mac").',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'question': {'type': 'string',
+                                 'description': 'What you are looking for on the screen (logged '
+                                                'with the request for the operator\'s audit).'},
+                },
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
             'name': 'read_live_feed',
             'description': 'Read live buffered records from ANY registered real-time feed service '
                            '(operators add feeds at runtime; the registry is seeded with "kraken" '

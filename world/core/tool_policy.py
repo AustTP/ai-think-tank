@@ -53,6 +53,12 @@ _PREPARE_TOOLS = frozenset({
 })
 _COMMIT_TOOLS = frozenset({
     'apify_run_actor', 'create_calendar_event', 'append_google_sheet_row',
+    # device_observe reads the OPERATOR'S SCREEN through the call-home
+    # bridge (427). Commit-tier is deliberate: it is only legal on a card
+    # whose approvedTools names it -- an explicit operator grant per
+    # assignment, never a standing capability. Results are text + frame
+    # digest only; frames never cross the bridge.
+    'device_observe',
     'generate_pixel_character', 'generate_agent_avatar', 'generate_image',
     'generate_video', 'assign_task', 'direct_backlog', 'delegate', 'schedules',
     'supervisor_grant_budget', 'propose_api_service', 'request_allowlist',
