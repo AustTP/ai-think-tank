@@ -200,7 +200,12 @@ def _news_prune():
     deleting them lets a later pin of the same URL work."""
     with _db() as conn:
         conn.row_factory = sqlite3.Row
-        conn.execute("DELETE FROM news_items WHERE item_class = 'junk'")
+        # A pinned row is never auto-pruned as junk: the model may disagree
+        # with the operator's explicit capture (live 2026-12-18: a test pin
+        # got judged junk and vanished). The badge still shows the judgment;
+        # only the operator's dismiss removes a pin.
+        conn.execute("DELETE FROM news_items WHERE item_class = 'junk' "
+                     "AND feed_id != 'pinned'")
         conn.execute("DELETE FROM news_items WHERE status = 'dismissed'")
         conn.execute('''DELETE FROM news_items
                         WHERE status = 'new'

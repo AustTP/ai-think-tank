@@ -272,11 +272,22 @@ class NewsDeskTests(unittest.TestCase):
                              item_class='signal', score=0.9)
         for item in (old_pinned, old_assigned):
             self._insert(item)
+        # A pin the judge called junk must STILL survive: the model may
+        # disagree with the operator's explicit capture.
+        self._insert(_item(id='pin-junk', first_seen=now - 3600,
+                           feed_id='pinned', item_class='junk', score=0.0))
+        self._insert(_item(id='feed-junk', first_seen=now - 3600,
+                           feed_id='arxiv_cs_cr', item_class='junk',
+                           score=0.0))
         serve._news_prune()
         left = {r['id'] for r in self._read('SELECT id FROM news_items')}
         self.assertIn('old-pin', left, 'pinned items persist')
         self.assertIn('old-assign', left,
                       'assigned items persist while work is in flight')
+        self.assertIn('pin-junk', left,
+                      'a pinned row is never auto-deleted as junk')
+        self.assertNotIn('feed-junk', left,
+                         'junk from feeds is deleted')
 
     def test_prune_cap_keeps_liked_beyond_limit(self):
         now = serve.time.time()
