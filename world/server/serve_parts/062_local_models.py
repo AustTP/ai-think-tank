@@ -44,6 +44,27 @@ def _local_model_cfg(kind):
     return cfg if isinstance(cfg, dict) else None
 
 
+def _local_model_binary(cfg):
+    """Resolve one lane's engine to an invocable path. A bare name is a
+    PATH lookup (tesseract era) falling back to a repo-relative file -- the
+    PP-OCRv6 swap ships its shim AT world/tools/ppocr so the registry fact
+    travels with the repo and works identically inside the deployed
+    container, where /usr/local/bin is the image's own, not the host's
+    (observed 2026-12-18: a host /usr/local/bin shim was invisible to the
+    service's shutil.which and the lane sat off). Unresolvable engines
+    return as-is so the invocation fails loudly into the cooldown."""
+    binary = cfg.get('binary') or cfg.get('engine')
+    if not binary:
+        return None
+    if shutil.which(binary):
+        return binary
+    if not os.path.isabs(binary):
+        candidate = os.path.join(ROOT, binary)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return binary
+
+
 def _local_model_ready(kind):
     """True when the local lane may run: enabled in the registry, binary on
     PATH, and not inside a failure cooldown. Cached briefly so hot call
@@ -58,11 +79,12 @@ def _local_model_ready(kind):
     cached = st['ready'].get(kind)
     if cached is not None and now - cached['at'] < _LOCAL_MODEL_HEALTH_TTL_S:
         return cached['ok']
-    binary = cfg.get('binary') or cfg.get('engine')
-    ok = bool(binary) and shutil.which(binary) is not None
+    resolved = _local_model_binary(cfg)
+    ok = bool(resolved) and shutil.which(resolved) is not None
     st['ready'][kind] = {'at': now, 'ok': ok}
     if not ok:
-        print(f'[local-models] {kind}: binary {binary!r} not on PATH; lane off', flush=True)
+        print(f'[local-models] {kind}: engine {cfg.get("binary")!r} not '
+              'resolvable; lane off', flush=True)
     return ok
 
 
@@ -79,7 +101,7 @@ def _local_ocr_text(image_bytes, tag='base'):
     cfg = _local_model_cfg('ocr')
     if not cfg or not image_bytes:
         return None
-    binary = cfg.get('binary') or cfg.get('engine')
+    binary = _local_model_binary(cfg)
     timeout_s = float(cfg.get('timeoutS') or 15)
     max_chars = int(cfg.get('maxTextChars') or 20000)
     tmp = None

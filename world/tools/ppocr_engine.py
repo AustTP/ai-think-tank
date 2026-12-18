@@ -13,15 +13,11 @@ reason on stderr, which trips the lane's cooldown and leaves the LLM vision
 band underneath answering. Models are bundled inside the rapidocr wheel --
 nothing here fetches from the network at runtime.
 
-Machine shim (registry binary 'ppocr'; follows the machine-artifact tier apt
-tesseract already established -- recreate after a VM rebuild):
-
-    sudo tee /usr/local/bin/ppocr >/dev/null <<'SH'
-    #!/bin/sh
-    exec /home/ubuntu/think-tank/.venv/bin/python \\
-         /home/ubuntu/think-tank/world/tools/ppocr_engine.py "$@"
-    SH
-    sudo chmod +x /usr/local/bin/ppocr
+The lane's binary is the in-repo shim world/tools/ppocr, which resolves this
+repo's own .venv; because the repo and .venv are bind mounts at the same
+path on the host and inside the deployed container, the same shim serves
+both. (`ppocr_engine.py --check` is the preconditions probe: exit 0 when
+the engine stack imports.)
 """
 import logging
 import os
@@ -34,6 +30,16 @@ def _emit(lines):
 
 
 def main(argv):
+    # Health probe for the E2E tests' skip conditions: exit 0 only when the
+    # engine stack is importable in THIS interpreter.
+    if argv and argv[0] == '--check':
+        try:
+            import rapidocr  # noqa: F401
+        except ImportError as exc:
+            print(f'ppocr: rapidocr not installed ({exc})', file=sys.stderr)
+            return 3
+        print('ready')
+        return 0
     images = [a for a in argv if a != 'stdout'] or []
     # Tesseract's outputbase argument is accepted for contract compatibility;
     # the local-models lane only ever asks for stdout.

@@ -43,10 +43,17 @@ class LocalModelRegistry(unittest.TestCase):
         self.assertTrue(cfg.get('enabled'))
 
     def test_missing_binary_lane_off(self):
-        cfg = serve._local_model_cfg('ocr')
-        with unittest.mock.patch.object(serve.shutil, 'which', return_value=None):
+        # A bare binary that PATH cannot see and the repo does not ship
+        # keeps the lane off.
+        with unittest.mock.patch.object(serve.shutil, 'which',
+                                        return_value=None), \
+             unittest.mock.patch.object(
+                 serve, '_local_model_cfg',
+                 return_value={'enabled': True,
+                               'binary': 'definitely-not-a-binary'}):
             self.assertFalse(serve._local_model_ready('ocr'))
         # enabled=False in the registry also keeps the lane off.
+        cfg = serve._local_model_cfg('ocr')
         with unittest.mock.patch.object(serve, '_local_model_cfg',
                                         return_value={**cfg, 'enabled': False}):
             self.assertFalse(serve._local_model_ready('ocr'))
@@ -57,12 +64,30 @@ class LocalModelRegistry(unittest.TestCase):
     def test_unknown_kind_lane_off(self):
         self.assertFalse(serve._local_model_ready('nosuchkind'))
 
+    def test_repo_relative_binary_lives_without_path_visibility(self):
+        # The ppocr shim ships inside the repo: a service whose PATH cannot
+        # see it (deployed-container reality -- /usr/local/bin there is the
+        # image's own, not the host's) still gets a live lane through the
+        # ROOT-relative fallback.
+        # PATH cannot see it, but which() on the RESOLVED repo path must
+        # still answer -- hence the selective side_effect, not a blanket
+        # None mock (ready() re-checks the resolved absolute path).
+        with unittest.mock.patch.object(
+                serve.shutil, 'which',
+                side_effect=lambda name: None
+                if name == 'tools/ppocr' else _REAL_WHICH(name)):
+            self.assertTrue(serve._local_model_ready('ocr'))
+            resolved = serve._local_model_binary(
+                serve._local_model_cfg('ocr'))
+        self.assertTrue(resolved and os.path.isabs(resolved))
+        self.assertTrue(resolved.endswith(os.path.join('tools', 'ppocr')))
+
 
 class LocalOcrEngine(unittest.TestCase):
     def setUp(self):
         _reset_state()
         self.addCleanup(_reset_state)
-        # Prove the lane is live: pretend tesseract is on PATH.
+        # Health-check spoof: any registry binary counts as present.
         self._which = unittest.mock.patch.object(
             serve.shutil, 'which', _fake_which)
         self._which.start()
@@ -283,9 +308,23 @@ class VisionReviewLocalLane(unittest.TestCase):
             unittest.mock.Mock(), 'called', False))
 
 
-# The E2E OCR tests follow the REGISTRY's binary (ppocr here, tesseract
-# historically) so the suite keeps proving its lane live after engine swaps.
-_REGISTRY_OCR_BIN = (serve._local_model_cfg('ocr') or {}).get('binary') or 'ppocr'
+# The E2E OCR tests gate on the REGISTRY's engine actually running, not on a
+# name being on PATH: the shim ships in the repo (it imports rapidocr), so a
+# `--check` probe distinguishes "installed" from "merely present" in CI.
+import subprocess  # noqa: E402
+
+
+def _engine_ready():
+    binary = serve._local_model_binary(
+        {'binary': (serve._local_model_cfg('ocr') or {}).get('binary')})
+    try:
+        return subprocess.run([binary, '--check'], capture_output=True,
+                              timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+_REGISTRY_OCR_READY = _engine_ready()
 
 
 class LocalOcrPreprocess(unittest.TestCase):
@@ -319,8 +358,7 @@ class LocalOcrPreprocess(unittest.TestCase):
         mean = sum(i * n for i, n in enumerate(hist)) / (hist and sum(hist))
         self.assertGreater(mean, serve._OCR_BINARIZE_AT)
 
-    @unittest.skipUnless(_REAL_WHICH(_REGISTRY_OCR_BIN),
-                         f'{_REGISTRY_OCR_BIN} not installed')
+    @unittest.skipUnless(_REGISTRY_OCR_READY, 'ocr engine not runnable')
     def test_preprocess_orange_masthead_survives(self):
         # The real-miss shape: white text on an orange band. Gray value 136
         # straddles the 128 threshold, so a naive binarize erases it; the
@@ -338,8 +376,7 @@ class LocalOcrPreprocess(unittest.TestCase):
         self.assertTrue(text)
         self.assertTrue(serve._ocr_phrase_found('hacker news', text))
 
-    @unittest.skipUnless(_REAL_WHICH(_REGISTRY_OCR_BIN),
-                         f'{_REGISTRY_OCR_BIN} not installed')
+    @unittest.skipUnless(_REGISTRY_OCR_READY, 'ocr engine not runnable')
     def test_engine_reads_plain_body_text_whole_page(self):
         # The PP-OCRv6 swap's point: a normal invoice body reads in the
         # whole-page first pass -- no preprocessing, no glued-word misses.

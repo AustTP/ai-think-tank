@@ -10,13 +10,13 @@
   "OCR engine history: tesseract (apt) until 2026-12-18, when the operator",
   "swapped it for PP-OCRv6 Small via RapidOCR + onnxruntime",
   "(requirements.txt: rapidocr, onnxruntime; models bundled in the wheel --",
-  "same no-network rule). The 'ppocr' binary is a machine shim,",
-  "/usr/local/bin/ppocr -> .venv python + world/tools/ppocr_engine.py;",
-  "recreate it after a VM rebuild with the command in that file's docstring."
+  "same no-network rule). The 'binary' is the in-repo shim world/tools/ppocr",
+  "(resolved relative to the repo by the loader): it works on the host and",
+  "inside the deployed container with no machine-level install."
  ],
  "ocr": {
   "engine": "ppocr",
-  "binary": "ppocr",
+  "binary": "tools/ppocr",
   "enabled": true,
   "timeoutS": 30,
   "maxTextChars": 20000,
