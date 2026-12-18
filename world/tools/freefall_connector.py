@@ -190,6 +190,8 @@ def run(args):
             except (urllib.error.URLError, urllib.error.HTTPError,
                     TimeoutError, OSError) as exc:
                 print(f'[connector] poll failed: {exc}', flush=True)
+                if args.once:
+                    break
                 time.sleep(min(args.interval * 4, 60))
                 continue
             if commands:

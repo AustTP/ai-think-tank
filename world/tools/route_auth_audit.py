@@ -60,6 +60,10 @@ GATE_CALLS = {
     '_pair_key_ok',
     'validate_jev_grant',
     'validate_sublow_grant',
+    # Call-home device bridge (427_device_bridge): poll/results self-guard
+    # with the device's own token; the helper compares it against the
+    # devices table and 403s on mismatch.
+    '_device_from_request',
 }
 
 # Inline credential markers: a handler that reads one of these headers or
@@ -69,6 +73,7 @@ CREDENTIAL_MARKERS = {
     'X-Agent-Key',
     'X-Webhook-Key',
     'X-Device-Key',
+    'X-Device-Token',
     'X-Parent-Token',
     'X-Habit-Link-Token',
     'X-SMS-Forward-Secret',

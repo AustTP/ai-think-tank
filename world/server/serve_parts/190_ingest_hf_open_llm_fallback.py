@@ -1507,6 +1507,7 @@ AUTH_PUBLIC_PATHS = (
     '/api/mail', '/api/reports', '/api/download',
     '/api/file-grants', '/api/app-grants',
     '/api/device/checkin',                              # X-Device-Key
+    '/api/device/',                                     # call-home devices (427_device_bridge): register/status/request want an operator session, poll/results want X-Device-Token, agent/observe wants an agent key -- every handler gates itself
     '/api/webhook/',                                    # X-Webhook-Key (external watchers, any channel)
     '/api/villages/',                                   # village heartbeat: X-Parent-Token, in-handler (194)
     '/api/villages-self/',                              # village move-in: X-Parent-Token, in-handler (196)

@@ -35,6 +35,10 @@ EXPECTED_PUBLIC = (
     '/api/mail', '/api/reports', '/api/download',
     '/api/file-grants', '/api/app-grants',
     '/api/device/checkin',
+    # Call-home device bridge (427_device_bridge.py). Devices authenticate
+    # with their own X-Device-Token header in-handler; register/status/request
+    # want an operator session and agent/observe wants an agent key.
+    '/api/device/',
     '/api/task-budget', '/api/budget', '/api/env/reload',
     '/api/ais', '/api/market', '/api/rss', '/api/ws',
     '/api/data-sources', '/api/credentials',
