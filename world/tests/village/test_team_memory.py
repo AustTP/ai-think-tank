@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -123,7 +124,12 @@ class TeamScopedReading(unittest.TestCase):
     def _state_with_page(self):
         state = _seed()
         _sprint(state)
-        sim.close_sprint(state, 'spr-1', now_ms=1_795_000_000_000)
+        # Close at the REAL clock: the retrospective's review window is
+        # close + 30 days and these tests assert against the real injection
+        # clock. The old hardcoded close time (1_795_000_000_000) time-bombed
+        # at exactly 30 days out (2026-12-18 11:06 UTC) -- every read test
+        # started failing at once when the wall clock crossed it.
+        sim.close_sprint(state, 'spr-1', now_ms=int(time.time() * 1000))
         return state
 
     def test_own_team_reads_the_retrospective(self):
