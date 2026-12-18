@@ -24,8 +24,8 @@ import hashlib
 NEWS_CLASS_WEIGHTS = {'signal': 1.0, 'facts': 0.7, 'hype': 0.25,
                       'junk': 0.0, 'unjudged': 0.5, 'pinned': 1.3}
 NEWS_PIN_BOOST = 2.0
-NEWS_JUDGE_BUDGET_PER_PASS = int(
-    os.environ.get('NEWS_JUDGE_BUDGET_PER_PASS', '8'))
+NEWS_JUDGE_BUDGET = int(
+    os.environ.get('NEWS_JUDGE_BUDGET', '8'))
 NEWS_DESK_INTERVAL_S = max(300, int(os.environ.get('NEWS_DESK_INTERVAL_S', '900')))
 NEWS_KEEP_LIMIT = 60
 NEWS_TASTE_STEP = 0.25
@@ -174,7 +174,7 @@ def _news_desk_pass():
     taste = _news_taste_read()
     judged = kept = 0
     for item in fresh:
-        if judged >= NEWS_JUDGE_BUDGET_PER_PASS:
+        if judged >= NEWS_JUDGE_BUDGET:
             break
         item_class, confidence, cost = _news_judge(item)
         judged += 1
