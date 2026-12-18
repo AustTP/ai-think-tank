@@ -195,7 +195,7 @@ class ServerOwnedPairingHandoff(unittest.TestCase):
                          'a credit pause must not freeze the queue -- free '
                          'capacity keeps the tank working')
 
-    def test_credit_pause_holds_queue_while_free_pool_rate_limited(self):
+    def test_credit_pause_holds_queue_while_effective_dial_dead(self):
         # 2026-11-07: when the paid account is dry AND every free-pool circuit
         # is breaker-open (the providers' per-minute windows exhausted), the
         # assignment loop must HOLD cards instead of assigning them to a
@@ -203,6 +203,9 @@ class ServerOwnedPairingHandoff(unittest.TestCase):
         # the walk-to-desk, spawn-thread, park, walk-off churn burned nothing
         # but worker availability every sim tick. The card stays queued and
         # dispatches the moment a circuit closes.
+        # 2026-12-18 refinement: "dead" is judged on the band's EFFECTIVE
+        # dial (its own provider leg latched or circuit open), not on the
+        # free pool's servability -- see the release test below.
         state = self._state()
         grid, doors = sim._load_outdoor_geometry()
         item = {'title': 'Held work', 'room': 'pressoffice',
@@ -212,16 +215,52 @@ class ServerOwnedPairingHandoff(unittest.TestCase):
         state['workQueue'] = [item]
         with unittest.mock.patch('serve.credits_pause_active_any', return_value=True), \
              unittest.mock.patch('serve._freepool_route_for_band',
-                                 return_value=None):
+                                 return_value=None), \
+             unittest.mock.patch('serve._model_tier_slug',
+                                 return_value='deepseek/deepseek-v4-flash'), \
+             unittest.mock.patch('serve.credits_pause_active',
+                                 side_effect=lambda p: p == 'openrouter'):
             sim._task_cycle(state, now=time.time(), grid=grid, doors=doors,
                             task_id_holder=[0])
         self.assertEqual(len(state['workQueue']), 1,
-                         'no free route ready -> hold the card, do not '
+                         'effective dial dead -> hold the card, do not '
                          'assign it to a doomed run')
-        self.assertNotIn('tasks', state) or self.assertEqual(
+        self.assertEqual(
             [t for t in (state.get('tasks') or {}).values()
              if t.get('title') == 'Held work'], [],
             'no task may be minted for a held card')
+
+    def test_credit_pause_releases_when_tier_lock_dials_healthy_provider(self):
+        # 2026-12-18 village freeze postmortem: a per-provider 402 leg
+        # (freepool-numes, bounty-scoped) latched while the pool's low-band
+        # endpoints were breaker-open, and the gate then held EVERY assignment
+        # for a day even though the operator's per-band tier lock dialed a
+        # healthy paid provider (fallback calls were served fine throughout).
+        # The gate must follow the effective dial: a foreign 402 leg never
+        # freezes the village.
+        state = self._state()
+        grid, doors = sim._load_outdoor_geometry()
+        item = {'title': 'Released work', 'room': 'pressoffice',
+                'instructions': 'Go.', 'pair': False, 'notBefore': None,
+                'priority': sim.WORK_PRIORITY['normal'], 'goal': None,
+                'research': None, 'taskType': 'code', 'skillReview': False}
+        state['workQueue'] = [item]
+        with unittest.mock.patch('serve.credits_pause_active_any', return_value=True), \
+             unittest.mock.patch('serve._freepool_route_for_band',
+                                 return_value=None), \
+             unittest.mock.patch('serve._model_tier_slug',
+                                 return_value='z-ai/glm-5.3-flash@straitly'), \
+             unittest.mock.patch('serve.credits_pause_active',
+                                 return_value=False), \
+             unittest.mock.patch('serve.tier_value_ratios', return_value={}):
+            sim._task_cycle(state, now=time.time(), grid=grid, doors=doors,
+                            task_id_holder=[0])
+        tasks = [t for t in state['tasks'].values()
+                 if t.get('title') == 'Released work']
+        self.assertEqual(len(tasks), 1,
+                         'pinned paid dial healthy -> the card assigns '
+                         'instead of holding behind a foreign 402 leg')
+        self.assertEqual(tasks[0]['status'], 'walking')
 
     def test_pair_card_recruits_a_navigator_server_side(self):
         # A `pair` card assigned server-side must recruit a navigator (walking
