@@ -193,13 +193,24 @@ def pick_machine(token, repo=DEFAULT_REPO, min_cpus=DEFAULT_MACHINE_MIN_CPUS):
     return best
 
 
+def _repo_id(token, repo):
+    data = _api('GET', f'/repos/{repo}', token)
+    repo_id = data.get('id')
+    if not repo_id:
+        raise CloudSandboxError(f'{repo}: no repository id resolved')
+    return int(repo_id)
+
+
 def create_codespace(token, repo=DEFAULT_REPO, machine=None, name=None,
                      idle_timeout_min=DEFAULT_IDLE_TIMEOUT_MIN,
                      retention_min=DEFAULT_RETENTION_MIN):
     name = name or (DEFAULT_CSBASE_PREFIX
                     + time.strftime('%Y%m%d-%H%M%S', time.gmtime()))
+    # The create API takes repository_id (integer), not the full-name string
+    # the URL paths use -- a `repository` key is rejected with HTTP 422
+    # "data matches no possible input" (observed live 2026-12-18).
     body = {
-        'repository': repo,
+        'repository_id': _repo_id(token, repo),
         'machine': machine or pick_machine(token, repo)['name'],
         'display_name': name[:60],
         'idle_timeout_minutes': max(5, int(idle_timeout_min)),
@@ -219,10 +230,14 @@ def wait_ready(token, cs_name, deadline_s=DEFAULT_READY_TIMEOUT_S):
         try:
             data = _api('GET', f'/user/codespaces/{cs_name}', token)
             last = data.get('state') or 'Unknown'
-            if last == 'Ready':
+            # GitHub's terminal-ready states: legacy docs say 'Ready',
+            # the live API says 'Available' (observed 2026-12-18, a 6+ min
+            # Provisioning with postCreateCommand at 4 cores). Both count.
+            if last in ('Ready', 'Available'):
                 return True
             if last in ('Queued', 'Provisioning', 'Initializing', 'Rebuilding',
-                        'Moved', 'Moving', 'Updated', 'Updating', 'Unknown'):
+                        'Moved', 'Moving', 'Updated', 'Updating', 'Creating',
+                        'Starting', 'Unknown'):
                 time.sleep(5)
                 continue
             raise CloudSandboxError(f'codespace {cs_name} state {last}')
@@ -238,6 +253,28 @@ def _sleep_or_lose(deadline):
     if time.time() + 5 > deadline:
         raise CloudSandboxError('timed out waiting for codespace')
     time.sleep(5)
+
+
+def wait_ssh_ready(token, cs_name, deadline_s=240):
+    """After state=Available the devcontainer postCreateCommand may still
+    be running (pip/apt installs), and gh's cp/ssh need an sshd inside the
+    container (devcontainers/base:ubuntu ships none; the cloud-pc
+    devcontainer installs one in postCreate). Poll a trivial ssh echo
+    until it works or the deadline passes -- a cleaner failure than dying
+    mid-cp after minutes of paid provisioning."""
+    deadline = time.time() + deadline_s
+    last_err = ''
+    while time.time() < deadline:
+        try:
+            out = exec_in_codespace(token, cs_name, 'echo ssh-ok', timeout_s=30)
+            if 'ssh-ok' in out:
+                return True
+            last_err = out[:200]
+        except (CloudSandboxError, subprocess.SubprocessError) as exc:
+            last_err = str(exc)[:200]
+        time.sleep(10)
+    raise CloudSandboxError(f'codespace {cs_name} ssh never became ready '
+                            f'({last_err})')
 
 
 def stop_codespace(token, cs_name):
@@ -325,8 +362,11 @@ def push_workspace(token, cs_name, local_dir, remote_dir='~/work'):
                     tar.add(os.path.join(base_dir, f),
                             arcname=os.path.relpath(
                                 os.path.join(base_dir, f), local_dir))
-        _gh('codespace', 'cp', '-c', cs_name, tar_path, f'{remote_dir}/work.tgz',
-            timeout=300)
+        # gh codespace cp demands an explicit remote: prefix on the
+        # remote-side argument (observed 2026-12-18: bare '~/work/x' is
+        # rejected as "must have a 'remote:' prefix").
+        _gh('codespace', 'cp', '-c', cs_name, tar_path,
+            f'remote:{remote_dir}/work.tgz', timeout=300)
         exec_in_codespace(token, cs_name,
                           f'mkdir -p {remote_dir} && tar xzf {remote_dir}/work.tgz '
                           f'-C {remote_dir} && rm {remote_dir}/work.tgz',
@@ -349,7 +389,7 @@ def collect_dir(token, cs_name, remote_dir, local_dir):
         exec_in_codespace(token, cs_name,
                           f'tar czf /tmp/out.tgz -C {remote_dir} .',
                           timeout_s=120)
-        _gh('codespace', 'cp', '-c', cs_name, '/tmp/out.tgz', tar_path,
+        _gh('codespace', 'cp', '-c', cs_name, 'remote:/tmp/out.tgz', tar_path,
             timeout=300)
         with tarfile.open(tar_path, 'r:gz') as tar:
             tar.extractall(local_dir, filter='data')
@@ -398,6 +438,7 @@ def run_batch(command, workspace=None, result_dir=None, repo=DEFAULT_REPO,
         cs_name = created['name']
         result['codespace'] = cs_name
         wait_ready(token, cs_name, deadline_s=ready_timeout_s)
+        wait_ssh_ready(token, cs_name)
         if workspace:
             push_workspace(token, cs_name, workspace)
         out = exec_in_codespace(token, cs_name, command,

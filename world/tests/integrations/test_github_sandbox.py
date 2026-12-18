@@ -153,15 +153,20 @@ class Lifecycle(MeterBase):
         seen = {}
 
         def fake_api(method, path, token, body=None, timeout=30):
-            seen['body'] = body
+            seen.setdefault('bodies', []).append((method, path, body))
+            if method == 'GET' and path == '/repos/AustTP/cloud-pc':
+                return {'id': 1499827082}
             return {'name': 'tank-sbx-1', 'state': 'Queued'}
 
-        with unittest.mock.patch.object(gs, '_api', fake_api):
-            out = gs.create_codespace('t', machine='standardLinux32gb',
-                                      idle_timeout_min=1)
+        with unittest.mock.patch.object(gs, '_api', fake_api), \
+                unittest.mock.patch.object(gs, 'pick_machine',
+                        return_value={'name': 'standardLinux32gb'}):
+            out = gs.create_codespace('t', idle_timeout_min=1)
         self.assertEqual(out['name'], 'tank-sbx-1')
-        self.assertEqual(seen['body']['idle_timeout_minutes'], 5)
-        self.assertEqual(seen['body']['machine'], 'standardLinux32gb')
+        create_body = seen['bodies'][-1][2]
+        # The create API wants repository_id (integer), not a name string.
+        self.assertEqual(create_body['repository_id'], 1499827082)
+        self.assertEqual(create_body['idle_timeout_minutes'], 5)
 
     def test_create_codespace_nameless_raises(self):
         with self._api_response({}):
@@ -169,12 +174,15 @@ class Lifecycle(MeterBase):
                 gs.create_codespace('t', machine='m')
 
     def test_wait_ready_and_failure_states(self):
-        states = iter(['Queued', 'Provisioning', 'Ready'])
+        states = iter(['Queued', 'Provisioning', 'Available'])
         with self._api_response({}) as fake_api_patch, \
                 unittest.mock.patch.object(gs, 'time', gs.time):
             fake_api_patch.side_effect = \
                 lambda *a, **k: {'state': next(states)}
             self.assertTrue(gs.wait_ready('t', 'cs', deadline_s=30))
+        # 'Available' is the live API's ready state; 'Ready' the legacy one.
+        with self._api_response({'state': 'Ready'}):
+            self.assertTrue(gs.wait_ready('t', 'cs', deadline_s=10))
         with self._api_response({'state': 'Shutdown'}):
             with self.assertRaises(gs.CloudSandboxError) as ctx:
                 gs.wait_ready('t', 'cs', deadline_s=30)
@@ -196,6 +204,29 @@ class Lifecycle(MeterBase):
             with self.assertRaises(gs.CloudSandboxError) as ctx:
                 gs.wait_ready('t', 'cs', deadline_s=-1)
         self.assertIn('not Ready', str(ctx.exception))
+
+    def test_wait_ssh_ready_first_try_and_retry(self):
+        with unittest.mock.patch.object(gs, 'exec_in_codespace',
+                                        return_value='ssh-ok\n'):
+            self.assertTrue(gs.wait_ssh_ready('t', 'cs', deadline_s=10))
+        results = iter([None, 'ssh-ok'])
+
+        def flaky(*a, **k):
+            out = next(results)
+            if out is None:
+                raise gs.CloudSandboxError('connection refused')
+            return out
+
+        with unittest.mock.patch.object(gs, 'exec_in_codespace',
+                                        flaky):
+            self.assertTrue(gs.wait_ssh_ready('t', 'cs', deadline_s=60))
+
+    def test_wait_ssh_ready_deadline_raises(self):
+        with unittest.mock.patch.object(gs, 'exec_in_codespace',
+                side_effect=gs.CloudSandboxError('no sshd')):
+            with self.assertRaises(gs.CloudSandboxError) as ctx:
+                gs.wait_ssh_ready('t', 'cs', deadline_s=-1)
+        self.assertIn('never became ready', str(ctx.exception))
 
     def test_delete_404_is_success(self):
         with unittest.mock.patch.object(gs, '_api', side_effect=(
@@ -319,6 +350,8 @@ class RunBatch(MeterBase):
         stages = []
 
         def fake_api(method, path, token, body=None, timeout=30):
+            if method == 'GET' and path == '/repos/AustTP/cloud-pc':
+                return {'id': 1499827082}
             stages.append(method + path)
             if method == 'POST':
                 return {'name': 'tank-sbx-x'}
@@ -331,6 +364,7 @@ class RunBatch(MeterBase):
                                         return_value=self._machine()), \
              unittest.mock.patch.object(gs, 'exec_in_codespace',
                      return_value='echoed') as ex, \
+             unittest.mock.patch.object(gs, 'wait_ssh_ready'), \
              unittest.mock.patch.object(gs, 'push_workspace') as pw, \
              unittest.mock.patch.object(gs, 'collect_dir') as cd:
             out = gs.run_batch('echo hi', workspace='/tmp/ws-src',
@@ -359,6 +393,8 @@ class RunBatch(MeterBase):
 
     def test_failure_still_stops_and_deletes(self):
         def fake_api(method, path, token, body=None, timeout=30):
+            if method == 'GET' and path == '/repos/AustTP/cloud-pc':
+                return {'id': 1499827082}
             if method == 'POST':
                 return {'name': 'tank-sbx-y'}
             if method == 'GET':
@@ -368,6 +404,7 @@ class RunBatch(MeterBase):
         with unittest.mock.patch.object(gs, '_api', fake_api), \
              unittest.mock.patch.object(gs, 'pick_machine',
                                         return_value=self._machine()), \
+             unittest.mock.patch.object(gs, 'wait_ssh_ready'), \
              unittest.mock.patch.object(gs, 'exec_in_codespace',
                      side_effect=gs.CloudSandboxError('ssh died')):
             out = gs.run_batch('echo hi', token='t', meter=self._meter(),
@@ -380,6 +417,8 @@ class RunBatch(MeterBase):
 
     def test_delete_failure_leaves_orphan_marker(self):
         def fake_api(method, path, token, body=None, timeout=30):
+            if method == 'GET' and path == '/repos/AustTP/cloud-pc':
+                return {'id': 1499827082}
             if method == 'POST':
                 return {'name': 'tank-sbx-z'}
             if method == 'GET':
@@ -389,6 +428,7 @@ class RunBatch(MeterBase):
         with unittest.mock.patch.object(gs, '_api', fake_api), \
              unittest.mock.patch.object(gs, 'pick_machine',
                                         return_value=self._machine()), \
+             unittest.mock.patch.object(gs, 'wait_ssh_ready'), \
              unittest.mock.patch.object(gs, 'delete_codespace',
                      side_effect=gs.CloudSandboxError('HTTP 422: busy')), \
              unittest.mock.patch.object(gs, 'stop_codespace'):
@@ -407,6 +447,8 @@ class RunBatch(MeterBase):
         self.addCleanup(lambda: os.chmod(meter.path, 0o644))
 
         def fake_api(method, path, token, body=None, timeout=30):
+            if method == 'GET' and path == '/repos/AustTP/cloud-pc':
+                return {'id': 1499827082}
             if method == 'POST':
                 return {'name': 'tank-sbx-q'}
             if method == 'GET':
@@ -418,6 +460,7 @@ class RunBatch(MeterBase):
                                         return_value=self._machine()), \
              unittest.mock.patch.object(gs, 'exec_in_codespace',
                                         return_value='ok'), \
+             unittest.mock.patch.object(gs, 'wait_ssh_ready'), \
              unittest.mock.patch.object(gs, 'stop_codespace',
                      side_effect=gs.CloudSandboxError('503')), \
              unittest.mock.patch.object(gs, 'delete_codespace',
