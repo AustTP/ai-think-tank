@@ -173,27 +173,35 @@ class ClmShadowTestGuard(unittest.TestCase):
     def test_guard_pops_only_what_the_lane_introduced(self):
         # Under pytest itself 'unittest' is legitimately in sys.modules, so
         # pin the pop policy straight on the guard function: had=False pops,
-        # had=True preserves (a real harness owns that entry).
-        pollution = types.ModuleType('unittest')
-        sys.modules['unittest'] = pollution
+        # had=True preserves (a real harness owns that entry). Whatever the
+        # process had before the test is put back exactly as found --
+        # yanking the real module mid-run breaks later `import unittest`.
+        saved = sys.modules.get('unittest')
         try:
+            sys.modules['unittest'] = types.ModuleType('fake-unittest')
             serve._clm_shadow_restore_test_guard(had_unittest=False,
                                                  had_pytest=True)
             self.assertNotIn('unittest', sys.modules)
-            # pop when the lane introduced BOTH
-            sys.modules['unittest'] = pollution
+            sys.modules['unittest'] = types.ModuleType('fake-unittest')
             serve._clm_shadow_restore_test_guard(had_unittest=False,
                                                  had_pytest=False)
             self.assertNotIn('unittest', sys.modules)
         finally:
-            sys.modules.pop('unittest', None)
+            if saved is not None:
+                sys.modules['unittest'] = saved
+            else:
+                sys.modules.pop('unittest', None)
 
     def test_guard_keeps_preexisting_imports(self):
-        sentinel = types.ModuleType('unittest')
-        sys.modules['unittest'] = sentinel
+        saved = sys.modules.get('unittest')
         try:
+            sentinel = types.ModuleType('unittest')
+            sys.modules['unittest'] = sentinel
             serve._clm_shadow_restore_test_guard(had_unittest=True,
                                                  had_pytest=True)
             self.assertIs(sys.modules.get('unittest'), sentinel)
         finally:
-            sys.modules.pop('unittest', None)
+            if saved is not None:
+                sys.modules['unittest'] = saved
+            else:
+                sys.modules.pop('unittest', None)
