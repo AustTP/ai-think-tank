@@ -211,8 +211,25 @@ def _jev_safety_gate(agent_id, action, noun, target, purpose, decision, confiden
                 return True
         deny_lesson = _jev_lesson_lookup(action, target, 'deny')
         if deny_lesson:
-            log_action(agent_id, action, {'target': target, 'purpose': purpose, 'decision': 'blocked', 'confidence': confidence, 'cost': cost, 'reason': 'jev: previously refused for this case-class (institutional recall)'}, authorized=authorized, trace_id=trace_id)
-            return False
+            # A stored family deny overrules a fresh UNSURE gate, fail
+            # closed. It must not out-vote a CONFIDENT fresh allow for this
+            # exact case: that is the teacher-vs-later-evidence conflict the
+            # store documents (392: surfaced for operator review, never
+            # silently replayed). Before this, one director refusal of an
+            # earlier scraping command sealed the whole `cat` write family
+            # for its 24h TTL and every honest sandbox write
+            # (`cat > script.sh`) died to recall without the classifier's
+            # verdict ever reaching the conflict path (live window
+            # 2026-12-16..17, ruth's ci-triage write among the hits).
+            if decision in ('allow', 'approve') \
+                    and confidence >= _effective_safety_confidence():
+                _jev_lesson_mark_conflict(
+                    action, target, 'deny', f'allow@{confidence:.2f}')
+                # Fall through to the normal allow path; the lesson itself
+                # (lastConflict/lastConflictSeen) is the review surface.
+            else:
+                log_action(agent_id, action, {'target': target, 'purpose': purpose, 'decision': 'blocked', 'confidence': confidence, 'cost': cost, 'reason': 'jev: previously refused for this case-class (institutional recall)'}, authorized=authorized, trace_id=trace_id)
+                return False
     if decision != 'allow' and decision != 'approve':
         log_action(agent_id, action, {'target': target, 'purpose': purpose, 'decision': 'blocked', 'confidence': confidence, 'cost': cost, 'reason': 'jev: ' + (decision or 'classifier unavailable, failed closed')}, authorized=authorized, trace_id=trace_id)
         return False

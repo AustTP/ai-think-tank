@@ -155,6 +155,48 @@ class GateWiring(LessonStoreBase):
         self.assertFalse(allowed)
 
 
+class DenyRecallConflict(LessonStoreBase):
+    """A confident fresh allow must not be out-voted by yesterday's family
+    deny (392's own conflict semantics). Live hazard 2026-12-16..17: one
+    director refusal sealed the `cat` write family for a full TTL day and
+    every honest sandbox write died to recall with no classifier verdict
+    reaching the conflict path."""
+
+    def _gate(self, decision, confidence, director_result=True):
+        with unittest.mock.patch.object(serve, '_effective_safety_confidence',
+                                        return_value=0.8), \
+                unittest.mock.patch.object(serve, '_director_second_opinion',
+                                           return_value=director_result) as director, \
+                unittest.mock.patch.object(serve, 'log_action'):
+            allowed = serve._jev_safety_gate(
+                'agent-x', 'execute_classify', 'command',
+                'cat > scripts/ci_triage.sh', 'write ci helper',
+                decision, confidence, 0.01, True)
+        return allowed, director
+
+    def test_confident_allow_lifts_family_deny_and_marks_conflict(self):
+        serve._jev_lesson_record('execute_classify', 'cat > other.sh', 'deny',
+                                 'director:rev1', confidence=0.9)
+        allowed, director = self._gate('allow', 0.95)
+        self.assertTrue(allowed)
+        director.assert_not_called()
+        lesson = serve._jev_lessons_read().get('cmd:execute_classify:cat')
+        self.assertGreaterEqual(lesson.get('conflicts') or 0, 1)
+        self.assertEqual(lesson.get('lastConflictSeen'), 'allow@0.95')
+        # The conflicted lesson can never deny again until operator review.
+        self.assertIsNone(
+            serve._jev_lesson_lookup('execute_classify', 'cat > next.sh', 'deny'))
+
+    def test_low_confidence_allow_stays_sealed_fail_closed(self):
+        serve._jev_lesson_record('execute_classify', 'cat > other.sh', 'deny',
+                                 'director:rev1', confidence=0.9)
+        allowed, director = self._gate('allow', 0.4, director_result=True)
+        self.assertFalse(allowed)
+        director.assert_not_called()
+        lesson = serve._jev_lessons_read().get('cmd:execute_classify:cat')
+        self.assertEqual(lesson.get('conflicts') or 0, 0)
+
+
 class DirectorTeaches(unittest.TestCase):
     def _run_chain(self, quorum_result):
         state = {'agentRoster': [
