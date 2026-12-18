@@ -14,13 +14,35 @@ def _credits_pause_blocks_assignment():
     OpenRouterCreditsPaused without ever calling a model, parks the card, and
     walks the worker off. Holding the assignment costs one cheap in-memory
     route check per pass and fires the moment a circuit closes -- the effective
-    retry cadence becomes the providers' own minute windows, not the sim tick.
+    retry cadence is the providers' own minute windows, not the sim tick.
     Player cards are exempt upstream (they need no model work to deliver)."""
     try:
         import serve
         if not serve.credits_pause_active_any():
             return False
-        return serve._freepool_route_for_band('low') is None
+        if serve._freepool_route_for_band('low') is not None:
+            return False
+        # 2026-12-18, village freeze postmortem: a per-provider 402 leg
+        # (freepool-numes, bounty-scoped) latched 2026-12-16 21:20 while the
+        # pool's low-band endpoints went breaker-open; from 04:18 the gate then
+        # held EVERY assignment even after the operator's per-band tier lock
+        # (ebc02002) made the PAID dial healthy for every band. The tank
+        # dispatched nothing for a day while its pinned provider served
+        # fallback calls fine -- exactly the silent freeze the RSS guard's
+        # fail-open rule calls strictly worse. The band's EFFECTIVE dial
+        # decides whether new cards can only fail, not the free pool: hold
+        # only when that dial's own provider leg is latched or its circuit
+        # is open. An @provider pin is the operator's explicit dial and is
+        # never treated as latched here.
+        slug = serve._model_tier_slug('low')
+        if slug and str(slug).startswith('@provider:'):
+            return False
+        provider = str(slug).split('@')[-1] if slug and '@' in str(slug) \
+            else 'openrouter'
+        if not serve.credits_pause_active(provider) \
+                and not serve.is_model_circuit_broken(slug or 'low'):
+            return False
+        return True
     except Exception:
         return False
 
