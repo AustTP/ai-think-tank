@@ -133,7 +133,15 @@ def _clm_shadow_worker(state, questions, kind, prompt, criteria, trace_id,
                                         if answers else None)
         if not isinstance(ans, dict):
             raise ValueError('no answer for shadow question')
-        from clm.schema import label_of, confidence as clm_confidence
+        try:
+            from clm.schema import label_of, confidence as clm_confidence
+        except Exception:  # CI / hosts without the package still tape a verdict
+            def label_of(ans):
+                return ans.get('choice')
+
+            def clm_confidence(vals):
+                vals = [v for v in (vals or []) if isinstance(v, (int, float))]
+                return max(vals) if vals else 0.0
         label = label_of(ans)
         conf = ans.get('confidence')
         if conf is None:

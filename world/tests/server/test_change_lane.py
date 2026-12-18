@@ -19,13 +19,15 @@ _J = {'taskId': 'task-12345', 'title': 'Fix a thing', 'agent': 'ruth',
 
 def _git(code=False):
     """Side effects in gate order: fetch / rev-list / rev-parse HEAD /
-    gate diff --name-only / [code tier: in-sandbox pytest] / push /
-    full diff --name-only (legacy shape some asserts still read)."""
+    status --porcelain (candidate-commit check; CLEAN so the auto-commit
+    add/commit pair does not fire) / gate diff --name-only /
+    [code tier: in-sandbox pytest] / push / full diff --name-only (legacy
+    shape some asserts still read)."""
     names = 'README.md\nworld/tests/test_x.py'
     if code:
         names = 'world/server/serve.py'
     steps = [
-        (0, '0'), (0, '1'), (0, 'abc123'),
+        (0, '0'), (0, '1'), (0, 'abc123'), (0, ''),
         (0, names),
     ]
     if code:
