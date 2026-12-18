@@ -80,6 +80,36 @@ class Stage:
                 raise ValueError('Repair checkpoints must not contain symbolic links.')
         shutil.copytree(source, self.directory,
                         ignore=shutil.ignore_patterns('__pycache__', '.pytest_cache', '.mypy_cache'))
+        # A git worktree's .git is a pointer FILE whose "gitdir:" names an
+        # absolute path outside the workspace (360_curl.py ensure_story_worktree).
+        # The execute container mounts only the stage dir at /workspace, so
+        # that path dangles there and every git command failed RC=128 (live
+        # 2026-12-18, task-41190) while on the host the same copy silently
+        # ALIASED the live worktree. Drop the pointer: in-container git stays
+        # honestly absent in worktree-derived stages (history is host-owned
+        # via _snapshot_sandbox/_commit_story_workspace), and publish()
+        # restores the exact pointer below so the worktree registration
+        # survives the directory swap. A real .git DIRECTORY (staged from a
+        # standalone repo, e.g. workroom-shared) is kept as-is.
+        git_pointer = self.directory / '.git'
+        try:
+            if git_pointer.is_file() and not git_pointer.is_symlink():
+                git_pointer.unlink()
+        except OSError:
+            pass
+
+    def _restore_git_pointer(self):
+        # publish() swapped whole directories; without this, the story sandbox
+        # would silently stop being a worktree (merges, host-side snapshots,
+        # and change-lane diffs all shift to a detached standalone repo).
+        marker = self.backup / '.git'
+        try:
+            if marker.is_symlink() or not marker.is_file():
+                return
+            (self.original / '.git').write_text(
+                marker.read_text(encoding='utf-8'), encoding='utf-8')
+        except OSError:
+            pass
 
     def checkpoint(self):
         path = self.root / (self.id + '.repair.json')
@@ -98,6 +128,7 @@ class Stage:
         except BaseException:
             os.replace(self.backup, self.original)
             raise
+        self._restore_git_pointer()
         # Preserve the previous workspace for recovery rather than deleting it.
         return str(self.backup)
 

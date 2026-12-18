@@ -320,3 +320,29 @@ def test_change_lane_secret_keys_link_does_not_block_staging(tmp_path, monkeypat
     except ValueError:
         raised = True
     assert raised
+
+
+def test_staged_workspace_git_pointer_hidden_and_restored(tmp_path):
+    # A story worktree's .git is a pointer FILE naming an absolute admin dir.
+    # The execute container mounts only the stage, so a copied pointer dangles
+    # in-container (git died RC=128 on task-41190, 2026-12-18) while silently
+    # aliasing the live worktree on the host. The stage must not carry it, and
+    # publish() must put the exact pointer back over its directory swap.
+    ws = tmp_path / 'story-g'; ws.mkdir(); (ws / 'm.py').write_text('x = 1')
+    pointer = 'gitdir: /elsewhere/repo/.git/worktrees/story-g\n'
+    (ws / '.git').write_text(pointer)
+    stage = staged_work.Stage(str(tmp_path), 'story-g')
+    assert not (stage.directory / '.git').exists()
+    (stage.directory / 'm.py').write_text('x = 2')
+    stage.checkpoint()
+    stage.publish()
+    assert (ws / 'm.py').read_text() == 'x = 2'
+    assert (ws / '.git').read_text() == pointer
+    # A standalone repo (real .git directory, e.g. staging from
+    # workroom-shared) keeps its in-container working git, unchanged.
+    ws2 = tmp_path / 'story-h'; ws2.mkdir(); (ws2 / 'n.py').write_text('y')
+    (ws2 / '.git').mkdir(); (ws2 / '.git' / 'HEAD').write_text('ref: refs/heads/main')
+    stage2 = staged_work.Stage(str(tmp_path), 'story-h')
+    assert (stage2.directory / '.git' / 'HEAD').read_text() == 'ref: refs/heads/main'
+    stage2.publish()
+    assert (ws2 / '.git' / 'HEAD').read_text() == 'ref: refs/heads/main'
