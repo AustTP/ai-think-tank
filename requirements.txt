@@ -1,0 +1,55 @@
+# AI Think Tank runtime + quality-gate dependencies (2026-10-05).
+# Install:  python3 -m pip install -r requirements.txt
+#
+# Runtime (world/serve.py). Pinned to the versions verified on this host
+# (supply-chain hardening: a floating floor lets a transitive release drift
+# an unpinned dependency into the runtime unannounced). Bump deliberately:
+# pin the new version, run the full suite, commit.
+fastapi==0.115.11
+httpx==0.28.1
+python-multipart==0.0.32  # fastapi form parsing (the /login form endpoint); another dependency the red-CI weeks hid  # starlette.testclient imports it; CI's suite step died on this for weeks (hidden behind the earlier gate failures)
+uvicorn==0.34.0
+websockets==15.0.1
+# PostgreSQL adapter for db_backend.py's postgres mode (Aiven/managed DSNs).
+# Not imported unless THINK_TANK_DB_URL points at postgres; sqlite tests skip it.
+psycopg2-binary==2.9.13
+pydantic==2.13.4
+# Credential vault encryption (world/serve.py _fernet) and host-side browser
+# rendering for browse_page(render=true). Pinned to the versions verified on
+# this host.
+cryptography==50.0.0
+playwright==1.60.0
+# TLS-fingerprint impersonation for the /api/curl + api-call lanes
+# (_curl_request_sync): speaks a real browser TLS stack so evaluated hosts
+# see browser-grade ClientHellos. When absent the lane falls back to the
+# urllib path unchanged.
+curl_cffi==0.17.0
+# Document ingestion (/api/library/ingest) -- optional, degrade with a clear
+# per-file error when absent (serve.py guards each import).
+openpyxl==3.0.10
+pypdf==6.21.4
+python-docx==1.2.0
+python-pptx==1.0.2
+# XML hardening for untrusted RSS/Atom feeds (world/serve.py). Pinned like
+# the other runtime dependencies; serve.py falls back to the stdlib parser if
+# the package is missing.
+defusedxml==0.7.1
+# Durable event streams (Redis Streams) and S3-compatible object storage.
+# Both imports are lazy in world/durable_streams.py and world/object_store.py,
+# so a deployment without these backends still boots and returns a clear
+# per-tool error. Pinned to the versions verified on this host.
+boto3==1.43.89
+redis==8.1.0
+
+# Quality gates. Pinned to the exact versions baked into the Work Room
+# sandbox (world/sandbox/Dockerfile) and expected by the CI workflow
+# (.github/workflows/ci.yml), so local and CI agree.
+flake8==7.1.1  # 6.0.0 + Python 3.12 misparses PEP-701 f-strings (E713 false positives inside string text)
+mypy==1.8.0
+bandit==1.9.4
+pytest==9.0.3
+pytest-cov==7.1.0
+pytest-timeout==2.3.1
+moto[server]==5.2.5  # loopback AWS mock for the change-lane proof gate (sandbox-local)
+rapidocr==3.10.1      # PP-OCRv6 small ONNX models bundled in-wheel; local-models ocr lane (world/tools/ppocr_engine.py)
+onnxruntime==1.32.0   # engine backend for rapidocr; aarch64+x64 wheels

@@ -1,0 +1,325 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  gate:
+    # Pinned: ubuntu-latest migrated to 26.04 and the pinned Playwright has no
+    # chromium build for it (run 41459625386). Revisit when Playwright ships
+    # ubuntu 26.04 chromium.
+    runs-on: ubuntu-24.04
+    # The hosted-runner deaths and now a hang both argue for a hard cap:
+    # default is 360 minutes, which would burn the whole Actions budget on
+    # one hung test. 30 minutes is ~10x the healthy runtime.
+    timeout-minutes: 30
+    # The visit-return surgery test (tests/server/test_cross_village.py)
+    # exercises the real psycopg2 stop -> write -> restart SQL against a
+    # throwaway village database; a real postgres makes that a live
+    # verification instead of a skip.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: requirements.txt
+
+      - name: Install Python deps
+        run: uv pip install --system -r requirements.txt
+
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Environment template guard
+        working-directory: world
+        run: python -m pytest tests/core/test_env_template.py -q
+
+      - name: Growth guard
+        run: python scripts/check_file_growth.py
+
+      - name: Module boundaries
+        run: python scripts/check_module_boundaries.py
+
+      - name: Root layout
+        run: python scripts/check_root_layout.py
+
+      - name: Business process map
+        run: python scripts/check_business_processes.py
+
+      - name: Eval cases
+        run: python evals/run_evals.py --dry-run
+
+      - name: Model configuration
+        run: python scripts/check_models.py
+
+      - name: flake8
+        working-directory: world
+        run: python -m flake8 .
+
+      - name: mypy
+        working-directory: world
+        run: python -m mypy serve.py sim.py content.py selfedit.py
+
+      - name: bandit
+        working-directory: world
+        run: python -m bandit --ini setup.cfg -q serve.py sim.py content.py selfedit.py
+
+      # Release gate (2026-11-18, from the coherence review): every HTTP
+      # route must reach an explicit authorization decision -- the
+      # deny-by-default middleware, an in-handler gate, or the reviewed
+      # allowlist in tools/route_auth_audit.py. A new endpoint that ships
+      # without one fails the build here. The dynamic half of the gate
+      # (exactly-once external writes, dependency gating, restart
+      # durability, review/contradiction knowledge gates) lives in
+      # tests/server/test_release_invariants.py, part of the tests/server
+      # sweep below.
+      - name: Route auth reachability (release gate)
+        working-directory: world
+        run: python tools/route_auth_audit.py
+
+      - name: Git identity for sandbox tests
+        run: |
+          git config --global user.email "ci@aithinktank.local"
+          git config --global user.name "CI"
+
+      # The credential vault's master key auto-generates on first use on a
+      # live server; tests that exercise the vault path on a fresh runner
+      # hit the read side first and die with FileNotFoundError x67. A
+      # throwaway key is correct here: CI holds no vault data.
+      - name: Throwaway credential-vault key for tests
+        run: |
+          mkdir -p .secret_keys
+          python -c "from cryptography.fernet import Fernet; open('.secret_keys/edek.key', 'w').write(Fernet.generate_key().decode())"
+          chmod 600 .secret_keys/edek.key
+
+      - name: Cache Playwright chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      # No required step in this workflow launches a real browser: every
+      # sync_playwright consumer in the required suites is a mock or an
+      # import-availability check, and tests/web (the one real-browser
+      # suite) needs a live tank + password and runs off-CI only. The
+      # download comes from the Playwright CDN; only the --with-deps apt
+      # step touches the Ubuntu mirrors, whose DNS failed for over an hour
+      # on 2026-11-11 (three 30-minute jobs burned on it). Both parts are
+      # therefore best-effort: warn loudly, never fail the gate on them.
+      # The cache keeps the CDN download a no-op once warm.
+      - name: Playwright chromium (best-effort)
+        run: |
+          python -m playwright install chromium || echo "::warning::chromium download failed; tests/web is off-CI so the gate proceeds"
+          for attempt in 1 2 3; do
+            if python -m playwright install-deps chromium 2>&1 | tail -5; then
+              break
+            fi
+            echo "::warning::chromium system deps attempt $attempt failed (Ubuntu mirror DNS?); retrying in 45s"
+            sleep 45
+          done
+
+      # The suite runs as per-directory steps (and integrations as parts) so
+      # any future runner-level event is bounded to one step and the rest of
+      # the suite still reports. All steps are required-green.
+      - name: Test suite -- tests/agent
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest tests/agent -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+      - name: Test suite -- tests/core
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest tests/core -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+      # The integrations directory once lost six hosted runners to
+      # os.killpg(0) fired by the MCP client's atexit close_all (fixed in
+      # mcp_client.py; root cause, not a test problem). Keep the directory
+      # split into parts so any future runner-level event still leaves the
+      # survivors' results and a small search window.
+      - name: Test suite -- tests/integrations (part 1)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files=$(ls tests/integrations/test_*.py | head -n 7 | tail -n +1 | tr '\n' ' ')
+          echo "P1: $files $(date +%s.%N)" | tee ../part1.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part1.exit
+          exit $code
+
+      - name: Test suite -- tests/integrations (part 2)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files=$(ls tests/integrations/test_*.py | head -n 14 | tail -n +8 | tr '\n' ' ')
+          echo "P2: $files $(date +%s.%N)" | tee ../part2.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part2.exit
+          exit $code
+
+      - name: Test suite -- tests/integrations (part 3)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files=$(ls tests/integrations/test_*.py | head -n 21 | tail -n +15 | tr '\n' ' ')
+          echo "P3: $files $(date +%s.%N)" | tee ../part3.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part3.exit
+          exit $code
+
+      - name: Test suite -- tests/integrations (part 4)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files=$(ls tests/integrations/test_*.py | head -n 28 | tail -n +22 | tr '\n' ' ')
+          echo "P4: $files $(date +%s.%N)" | tee ../part4.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part4.exit
+          exit $code
+
+      - name: Test suite -- tests/integrations (part 5a)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files="tests/integrations/test_mcp_client_edge_cases.py tests/integrations/test_mcp_client_registry.py"
+          echo "P5a: $files $(date +%s.%N)" | tee ../part5a.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part5a.exit
+          exit $code
+      - name: Test suite -- tests/integrations (part 5b)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files="tests/integrations/test_mcp_client_stdio.py tests/integrations/test_mcp_tools.py"
+          echo "P5b: $files $(date +%s.%N)" | tee ../part5b.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part5b.exit
+          exit $code
+      - name: Test suite -- tests/integrations (part 5c)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files="tests/integrations/test_notify_escalations.py tests/integrations/test_notify_prefs.py tests/integrations/test_phone.py"
+          echo "P5c: $files $(date +%s.%N)" | tee ../part5c.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part5c.exit
+          exit $code
+
+      - name: Test suite -- tests/integrations (part 6)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files=$(ls tests/integrations/test_*.py | head -n 42 | tail -n +36 | tr '\n' ' ')
+          echo "P6: $files $(date +%s.%N)" | tee ../part6.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part6.exit
+          exit $code
+
+      - name: Test suite -- tests/integrations (part 7)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files=$(ls tests/integrations/test_*.py | head -n 49 | tail -n +43 | tr '\n' ' ')
+          echo "P7: $files $(date +%s.%N)" | tee ../part7.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part7.exit
+          exit $code
+
+      - name: Test suite -- tests/integrations (part 8)
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          files=$(ls tests/integrations/test_*.py | tail -n +50 | tr '\n' ' ')
+          echo "P8: $files $(date +%s.%N)" | tee ../part8.start
+          set +e
+          python -m pytest $files -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          code=$?
+          echo "pytest exit: $code at $(date +%s.%N)" | tee ../part8.exit
+          exit $code
+      - name: Forensics -- runner death evidence
+        working-directory: world
+        if: always()
+        run: |
+          echo "--- part markers ---"
+          for f in ../part*.start ../part*.exit; do [ -f "$f" ] && cat "$f"; done
+          echo "--- dmesg tail (oom/segfault evidence) ---"
+          sudo dmesg 2>/dev/null | tail -25 || true
+          echo "--- memory ---"; free -m | head -2
+      - name: Test suite -- tests/server
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest tests/server -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+      - name: Test suite -- tests/tools
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest tests/tools -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+      - name: Test suite -- tests/village + JS harnesses
+        working-directory: world
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest tests/village -v --tb=line -p no:cacheprovider --timeout=120 --timeout-method=thread
+          node tests/js_coverage.mjs
+
+      - name: Coverage gate (world Python + JavaScript, 90% floor)
+        run: |
+          bash world/tests/run_cov_all_py.sh
+          node world/tests/js_coverage.mjs

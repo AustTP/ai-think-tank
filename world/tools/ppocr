@@ -1,0 +1,9 @@
+#!/bin/sh
+# PP-OCRv6 Small shim for the local-models OCR lane (registry binary
+# 'tools/ppocr'). Resolves THIS repo's venv so the same shim works on the
+# host and inside the deployed container: the repo and .venv are bind
+# mounts at the same path, and the engine (rapidocr + models bundled
+# in-wheel) installs come from requirements.txt. See ppocr_engine.py.
+set -e
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$dir/../../.venv/bin/python" "$dir/ppocr_engine.py" "$@"

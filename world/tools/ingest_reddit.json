@@ -1,0 +1,8 @@
+{
+  "subs": ["Muse", "GrokBot"],
+  "mode": "backfill",
+  "start": "2026-09-01",
+  "end": "2026-12-15",
+  "pullpush_until": "2026-10-13",
+  "_comment": "pullpush_until is the measured PullPush index lag (2026-10-13 on 2026-12-15); re-measure before reusing for a later backfill. Daily ingest runs use mode=daily with only subs set."
+}

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>News Desk</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0f1115; color: #e8e6e3; }
+  header { position: sticky; top: 0; z-index: 10; padding: 12px 16px; padding-top: max(12px, env(safe-area-inset-top)); border-bottom: 1px solid #2a2d34; background: #0f1115ee; backdrop-filter: blur(8px); }
+  .hrow { display: flex; gap: 12px; align-items: center; }
+  h1 { font-size: 17px; margin: 0; }
+  #taste { font-size: 11px; color: #9aa0a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  main { max-width: 720px; margin: 0 auto; padding: 12px 16px calc(80px + env(safe-area-inset-bottom)); }
+  .card { border: 1px solid #2a2d34; border-radius: 10px; padding: 12px 14px; margin: 12px 0; background: #171a20; }
+  .card.assigned { opacity: .6; }
+  .card.pinned { border-color: #4d3a14; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .badge { font-size: 11px; padding: 2px 9px; border-radius: 10px; flex-shrink: 0; }
+  .signal { background: #143d24; color: #6ee7a0; }
+  .facts { background: #14304d; color: #7cb8ff; }
+  .hype { background: #4d3a14; color: #ffd479; }
+  .pinned { background: #4d3a14; color: #ffd479; }
+  .unjudged { background: #33373d; color: #b9bdc4; }
+  .meta { font-size: 12px; color: #9aa0a6; }
+  .title { font-size: 15px; line-height: 1.35; margin: 7px 0 2px; }
+  .excerpt { font-size: 13px; color: #c5c9cf; margin: 4px 0; line-height: 1.4; }
+  button { background: #262b33; color: #e8e6e3; border: 1px solid #3a3f47; border-radius: 8px; padding: 10px 16px; cursor: pointer; font-size: 15px; min-height: 44px; }
+  button:hover { background: #31363f; }
+  button:disabled { opacity: .45; }
+  button.work { border-color: #2e5d3f; color: #6ee7a0; }
+  button.small { padding: 6px 12px; min-height: 36px; font-size: 13px; }
+  a { color: #7cb8ff; text-decoration: none; }
+  .empty { color: #9aa0a6; padding: 24px 0; }
+  input { width: 100%; box-sizing: border-box; margin: 4px 0; background: #0f1115; color: #e8e6e3; border: 1px solid #3a3f47; border-radius: 8px; padding: 11px 10px; font-size: 15px; }
+  #pinbox { border: 1px solid #3a3f47; border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; background: #14171c; }
+  #pinbox .label { font-size: 12px; color: #9aa0a6; margin-bottom: 4px; }
+  #tokbox { font-size: 12px; color: #9aa0a6; background: #14171c; border: 1px dashed #3a3f47; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; line-height: 1.5; }
+  code { background: #1d2129; padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+  @media (min-width: 640px) { body { font-size: 15px; } main { padding-bottom: 60px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <h1>News Desk</h1>
+    <span id="taste"></span>
+  </div>
+  <div class="hrow" style="margin-top:8px">
+    <button class="small" onclick="togglePin()">Pin something</button>
+    <button class="small" onclick="showToken()">Pin token</button>
+    <span style="flex:1"></span>
+    <button class="small" onclick="load()">Refresh</button>
+  </div>
+</header>
+<main id="feed"><div class="empty">Loading...</div></main>
+<script>
+const CLS = {signal:'Signal', facts:'Facts', hype:'Hype', pinned:'Pinned', unjudged:'Unjudged'};
+function esc(s){ const d = document.createElement('div'); d.textContent = s==null?'':String(s); return d.innerHTML; }
+function tasteLine(t){
+  const ks = Object.keys(t||{}).filter(k => t[k] !== 0).sort((a,b)=>t[b]-t[a]).slice(0,6);
+  if (!ks.length) return 'no taste signal yet';
+  return ks.map(k => k.replace(/^(topic|source):/, '') + (t[k] > 0 ? ' +' : ' ') + t[k].toFixed(2)).join(' | ');
+}
+function card(it){
+  const cls = CLS[it.item_class] ? it.item_class : 'unjudged';
+  const isPinned = it.feed_id === 'pinned';
+  return `<div class="card ${it.status === 'assigned' ? 'assigned' : ''} ${isPinned ? 'pinned' : ''}">
+    <div class="row">
+      <span class="badge ${cls}">${CLS[cls] || cls}</span>
+      <span class="meta">${cls === 'unjudged' || isPinned ? '' : 'conf ' + (it.confidence || 0).toFixed(2) + ' · '}${it.ageMin}m ago · ${esc(it.feed_id)} · score ${(it.score || 0).toFixed(2)}</span>
+    </div>
+    ${(it.topics || []).length ? `<div class="meta" style="margin-top:4px">${it.topics.map(esc).join(' · ')}</div>` : ''}
+    <div class="title"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a></div>
+    ${it.excerpt ? `<div class="excerpt">${esc(it.excerpt.slice(0, 240))}</div>` : ''}
+    <div class="row" style="margin-top:10px">
+      <button onclick="vote('${esc(it.id)}','like')" ${it.status !== 'new' ? 'disabled' : ''}>Like</button>
+      <button onclick="vote('${esc(it.id)}','dismiss')" ${it.status !== 'new' ? 'disabled' : ''}>Dismiss</button>
+      <button class="work" onclick="work('${esc(it.id)}')" ${it.status === 'assigned' ? 'disabled' : ''}>${it.status === 'assigned' ? 'Assigned' : 'Work on this'}</button>
+      <span class="meta" id="msg-${esc(it.id)}"></span>
+    </div>
+    <div id="notewrap-${esc(it.id)}" style="display:none">
+      <input id="note-${esc(it.id)}" placeholder="optional note for the working agent">
+    </div>
+  </div>`;
+}
+async function load(){
+  const res = await fetch('/api/news', {credentials:'same-origin', cache:'no-store'});
+  if (res.status === 403) { document.getElementById('feed').innerHTML = '<div class="empty">Operator session required. Open the tank operator UI first.</div>'; return; }
+  const data = await res.json();
+  document.getElementById('taste').textContent = 'taste: ' + tasteLine(data.taste);
+  const items = data.items || [];
+  document.getElementById('feed').innerHTML = items.length
+    ? items.map(card).join('')
+    : '<div class="empty">Desk is empty. New feed items get judged every few minutes.</div>';
+}
+async function vote(id, v){
+  const res = await fetch('/api/news/vote', {method:'POST', credentials:'same-origin',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({itemId:id, vote:v})});
+  const data = await res.json();
+  if (data.ok) { document.getElementById('msg-' + id).textContent = v === 'like' ? 'liked: taste only' : 'dismissed'; setTimeout(load, 500); }
+}
+async function work(id){
+  const wrap = document.getElementById('notewrap-' + id);
+  if (wrap.style.display === 'none') { wrap.style.display = 'block'; document.getElementById('note-' + id).focus(); return; }
+  const note = document.getElementById('note-' + id).value;
+  const res = await fetch('/api/news/assign', {method:'POST', credentials:'same-origin',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({itemId:id, note})});
+  const data = await res.json();
+  if (data.ok) { document.getElementById('msg-' + id).textContent = 'card minted'; setTimeout(load, 500); }
+  else document.getElementById('msg-' + id).textContent = data.error || 'failed';
+}
+function togglePin(){
+  const box = document.getElementById('pinbox');
+  if (box) { box.remove(); return; }
+  const el = document.createElement('div');
+  el.id = 'pinbox';
+  el.innerHTML = `<div class="label">Paste any link (X post, blog, repo). It lands at the top of the desk and feeds your taste.</div>
+    <input id="pin-url" placeholder="https://..." autocomplete="off">
+    <input id="pin-note" placeholder="optional note (what to check against the tank)" autocomplete="off">
+    <div class="row"><button class="work" onclick="pin()">Pin</button>
+    <span class="meta" id="pin-msg"></span></div>`;
+  document.getElementById('feed').before(el);
+  document.getElementById('pin-url').focus();
+}
+async function pin(){
+  const url = document.getElementById('pin-url').value.trim();
+  const note = document.getElementById('pin-note').value.trim();
+  if (!url) { document.getElementById('pin-msg').textContent = 'a URL is required'; return; }
+  const res = await fetch('/api/news/pin', {method:'POST', credentials:'same-origin',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({url, note})});
+  const data = await res.json();
+  document.getElementById('pin-msg').textContent = data.ok ? 'pinned' : (data.error || 'failed');
+  if (data.ok) { document.getElementById('pin-url').value = ''; document.getElementById('pin-note').value = ''; load(); }
+}
+async function showToken(){
+  let box = document.getElementById('tokbox');
+  if (box) { box.remove(); return; }
+  const res = await fetch('/api/news/pin-token', {credentials:'same-origin'});
+  const data = await res.json();
+  if (!data.token) { return; }
+  const el = document.createElement('div');
+  el.id = 'tokbox';
+  el.innerHTML = `For an iOS share-sheet Shortcut: create a Shortcut that receives <b>URLs and text</b> from the share sheet, extracts the URL, then POSTs JSON <code>{"url": "&lt;shortcut input&gt;"}</code> to <code>https://100.88.51.79:8936/api/news/pin</code> with header <code>X-Operator-Token: ${data.token}</code>. Requires the Tailscale app on the phone. Keep this token private: it authorizes pinning only.`;
+  document.getElementById('feed').before(el);
+}
+load();
+setInterval(load, 120000);
+</script>
+</body>
+</html>

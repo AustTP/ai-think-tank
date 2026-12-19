@@ -1,0 +1,471 @@
+"""Scheduled items engine (2026-11-07): owner-role recurring cards.
+
+Counterpart to serve_parts/425_scheduled_items.py, which stores
+state['scheduledItems'] ({title, ownerRole, cadence, deliverable, ...}).
+Each sim pass this engine checks every enabled item: when its cadence is
+due, it resolves the owner role to live agent(s), asks serve to land any
+bound digest (the regional VP's Telegram alert scan reads a daily digest
+file, so the card needs only read_library_file), and mints ONE directed
+card per owner through queue_work -- so dedup, refinement, the assignment
+lane, and the completion gate all apply unchanged. While the previous
+instance is still open, queue_work's twin check skips the mint; when it
+closes, the next due pass mints the next instance.
+
+Operator direction (2026-11-07): the seeded standing item is each
+regional VP's DAILY Telegram alert scan -- read the last 24h of alerts,
+triage which were real issues the tank should have handled itself, and
+file one issue per genuine problem for the owning director.
+"""
+import time
+
+SCHEDULED_CADENCE_MS = {
+    '30min': 30 * 60 * 1000,
+    'hourly': 3600 * 1000,
+    'daily': 24 * 3600 * 1000,
+    'weekly': 7 * 24 * 3600 * 1000,
+    'monthly': 30 * 24 * 3600 * 1000,
+    'quarterly': 91 * 24 * 3600 * 1000,
+}
+
+# Failure breaker (OpenBot/Rakazo steal 2026-12-01): ten consecutive failed
+# outcomes switch a scheduled item off rather than burn model spend forever.
+# A "failed outcome" is a minted card that later refused completion, was
+# abandoned after its attempt cap, or hit its budget ceiling -- the events
+# the completion/refusal paths already log under the item's
+# feature=scheduled:<id> marker. The streak counts those; skips (a quiet
+# digest window, a role with no live holder) are not failures and reset
+# nothing. A completed card resets the streak (the breaker's own contract,
+# which shipped unimplemented -- until the feature marker survived the
+# queue round trip in Dec 2026, refusals never even reached the sweep).
+_SCHEDULED_FAILURE_LIMIT = 10
+_SCHEDULED_FEATURE_PREFIX = 'scheduled:'
+_SCHEDULED_TRACKED_ACTIONS = frozenset({
+    'task_completion_refused', 'work_item_abandoned',
+    'task_budget_exhausted', 'task_budget_stopped'})
+# The success side of "consecutive": a feature-tagged completed card clears
+# the item's streak, so a scan that fails 1-in-5 runs keeps working while an
+# outage cluster (refusals with no completions between them) reaches the
+# limit and switches the item off (ELI-5/6, 2026-12-16).
+_SCHEDULED_COMPLETION_ACTION = 'task_completed'
+
+# Operator-directed seed: created once on the first pass that sees NO
+# scheduledItems key at all (the key's ABSENCE is the first-boot marker).
+# After that the operator's list is authoritative -- deleting the seed in
+# the UI keeps it deleted, because a present (even empty) list never
+# re-seeds.
+_SCHEDULED_SEED_ITEM = {
+    'id': 'sch-rvp-telegram-digest',
+    'title': ('[AUDIT] Daily Telegram alert review: triage the last 24h of '
+              'alerts and file real issues'),
+    'ownerRole': 'regional-vp',
+    'cadence': 'daily',
+    'deliverable': 'report',
+    'taskType': 'report',
+    'instructions': (
+        'Read the Telegram alert digest in the Library (the source file '
+        'is named in your task instructions; one file per scan, scans '
+        'accumulate), then triage every alert class: '
+        'which were REAL issues the tank should have handled itself (recurring '
+        'failure classes, alerts that fired for conditions already resolved, '
+        'alerts that should have routed to a director instead of the operator)? '
+        'The digest also carries a "Internal tank signals" section -- '
+        'governance events (pattern suppressions, repeat-failure freezes, cap '
+        'closures, walk-churn storms, hollow grades, failed content threads, '
+        'sweeps that could not run) that never paged the operator. Triage '
+        'those the same way: file ONE issue per genuine problem for the owning '
+        'director, with the action name and task id in the issue. '
+        'Do not re-litigate one-off failures the tank '
+        'already recovered from, and do not re-litigate alert classes already '
+        'covered by an OPEN issue from a previous scan.\n\n'
+        'Client isolation (2026-12-16): never read, search, quote, or '
+        'summarize anything under library/clients/ -- client-engagement '
+        'material never reaches the digest or the Telegram channel (your '
+        'tools also refuse it; this rule covers indirect mentions).\n\n'
+        'VALUE-ADD RECAP (operator directive, 2026-12-16): every digest '
+        'carries a recap of what the daily ingest actually contributed. Read '
+        "yesterday's ingest files -- "
+        'library/ingested/sources/arxiv/<yesterday>/ and '
+        "library/ingested/sources/reddit/<yesterday>/ (skip if absent). For "
+        "each paper and post, ONE line: its value-add for the tank -- what "
+        "it teaches, what it could change, or plainly 'no value add'. Close "
+        'the section with one overall verdict line. Keep it honest: an '
+        'empty or low-value day says so; no padding.\n\n'
+        'Scan frequency: you own this decision. When alert volume stays '
+        'quiet for a day, slow the scan (hourly/daily) with an api_call '
+        'PATCH /api/schedules/item/sch-rvp-telegram-digest using your '
+        'agent key (directors are operator-gated); if the gate refuses, '
+        'retry with a clearer purpose, else file the request as an issue '
+        'for the chief of staff. During an integration program or an '
+        'alert fire, keep the scan fast.'),
+    'enabled': True,
+    'lastRunAtMs': 0,
+}
+
+# Operator direction (2026-11-20): the RVP is the village's LangSmith -- an
+# HOURLY proactive hunt, not just the daily alert triage. Constitution rule 9
+# names the regional VP the owner of the village surface (GET /api/ops/failures
+# for machinery/systemic failures). This seed makes that scan a standing item:
+# every hour the RVP reads the failure surface and routes each actionable
+# pattern to the OWNING DIRECTOR as directed work (constitution: an issue the
+# RVP noticed and did not route is the RVP's miss). Digest findings and scan
+# findings must not duplicate: the scan instructions say to skip anything an
+# open issue already covers.
+_SCHEDULED_VILLAGE_SCAN_ITEM = {
+    'id': 'sch-rvp-village-scan',
+    'title': ('[AUDIT] Hourly village scan: read the failure surface and '
+              'route real problems to the owning director'),
+    'ownerRole': 'regional-vp',
+    'cadence': 'hourly',
+    'priority': 'high',
+    'deliverable': 'report',
+    'taskType': 'report',
+    'instructions': (
+        'Proactive village scan (constitution rule 9). Read the failure '
+        'surface with your NATIVE tools -- api_call cannot reach internal '
+        'endpoints (loopback is blocked by security policy; do not attempt '
+        'it, and browsing localhost is rejected too):\n\n'
+        '1. search_library "telegram-alert-digest" then read_library_file '
+        'the most recent digest (the last 24h of telegram alerts, '
+        'dimensioned every 30 minutes).\n'
+        '2. project_board: open/stalled/failed/refused cards across the '
+        'village -- note repeat families and anything stuck for hours.\n'
+        '3. read_pulse: quiet agents, sync dots, spend pressure.\n\n'
+        'For each GENUINE village-level problem -- a recurring alert '
+        'family, a stall pattern, a machinery failure -- write the '
+        'evidence into your saved report: action names, task ids, counts, '
+        'and which OWNING DIRECTOR should handle it. Do NOT route '
+        'card-level coaching (that is the director\'s own daily scan). '
+        'Skip anything an open issue or a live [PATTERN] card already '
+        'covers. If the surface is clean, finish the scan with a one-line '
+        'clean report -- a clean hour is a real result, not a failure.\n\n'
+        'The scan had three failure modes (2026-12-01). Hard rules, all '
+        'of them:\n\n'
+        '1. FRESHNESS. A signal family whose latest occurrence is more '
+        'than 2 hours old is RESOLVED, not recurring. The digest marks '
+        'every family header with its latest-occurrence age; the failure '
+        'surface is windowed. Report only families with fresh (last 2h) '
+        'evidence. A stale family must never be described as NEW or '
+        '"confirmed recurring".\n\n'
+        '2. AUDIT FINDINGS ARE REPORTS, NEVER BUGS. Route every finding '
+        'as a report deliverable (spike/report card, or a filed issue '
+        'with type story/spike and explicit deliverable report). NEVER '
+        'file issueType bug for a scan finding: a bug card demands '
+        'published-code evidence on completion, which an audit finding '
+        'cannot produce, so it refuses, spawns a Fix card, refuses again, '
+        'and the pattern suppressor eats 24h of churn. If the finding is '
+        'genuinely a code defect, name the FILE and the failing behavior '
+        'in the report and let the owning director decide -- do not file '
+        'the bug yourself.\n\n'
+        '3. SELF-REFERENCE. The tank\'s own governance actions '
+        '(card_pattern_suppressed, repair_loop_stopped, '
+        'review_fix_suppressed, scheduled_item_skipped, '
+        'scheduled_item_disabled, aged_card_retired) are the machinery '
+        'WORKING, not problems. Never report them as findings, and never '
+        'report that they fired. The only exception: the same governance '
+        'family fires more than 20 times in one window -- that is a real '
+        'mechanical fault, and it is reported as a REPORT to the chief '
+        'of staff, never filed as a bug.\n\n'
+        '4. CLIENT ISOLATION. Never read, search, quote, or summarize '
+        'anything under library/clients/ -- client-engagement material '
+        'never reaches the scan or the Telegram channel (your tools also '
+        'refuse it; this rule covers indirect mentions).'),
+    'enabled': True,
+    'lastRunAtMs': 0,
+}
+
+
+def _resolve_scheduled_owners(state, item):
+    """Resolve an item's ownerRole to live agent ids. Returns a list; an
+    empty list means the role has no live holder right now (log it, skip
+    the period rather than broadcasting to whoever happens to be idle)."""
+    role = item.get('ownerRole')
+    roster = [r for r in (state.get('agentRoster') or []) if isinstance(r, dict)]
+    if role == 'chief-of-staff':
+        return [r.get('id') for r in roster if r.get('isAdmin') and r.get('id')]
+    if role == 'regional-vp':
+        vid = item.get('villageId')
+        if vid:
+            chief = governance.chief_of_village(state, vid)
+            return [chief] if chief else []
+        return [r.get('id') for r in roster
+                if r.get('villageChief') and r.get('id')]
+    if role == 'senior-director':
+        team_id = item.get('teamId')
+        if team_id:
+            team = next((t for t in (state.get('teams') or [])
+                         if isinstance(t, dict) and t.get('id') == team_id), None)
+            return [team.get('directorId')] if team and team.get('directorId') else []
+        return [t.get('directorId') for t in (state.get('teams') or [])
+                if isinstance(t, dict) and t.get('directorId')]
+    if role == 'recursive-director':
+        # The emergent middle-management layer: direct reports of team
+        # directors who themselves lead people. Empty when no subdirector
+        # layer exists yet -- a standing item waits rather than degrading.
+        out = []
+        for dir_id in governance.team_director_ids(state):
+            out.extend(governance.subdirectors_of(state, dir_id))
+        return out
+    if role == 'worker':
+        aid = item.get('agentId')
+        if aid and governance._entry(state, aid):
+            return [aid]
+        return []
+    return []
+
+
+def _scheduled_feature_of(item):
+    """The feature marker this item's minted cards carry, so completion /
+    abandonment / budget events can be attributed back to the item."""
+    return _SCHEDULED_FEATURE_PREFIX + str(item.get('id') or '')
+
+
+def _scheduled_failure_streak_bump(state, item, now_ms):
+    """One failed outcome just landed for this item's feature: bump its
+    consecutive streak and switch the item OFF at the limit. Returns the new
+    streak length. The mute is DURABLE (state), logged, and reversible by the
+    operator (PATCH /api/schedules/item/<id> {"enabled": true}) or by any
+    agent path that edits the item -- re-enabling clears the streak."""
+    streak = int(item.get('_failStreak') or 0) + 1
+    item['_failStreak'] = streak
+    item['_failStreakAtMs'] = int(now_ms)
+    if streak >= _SCHEDULED_FAILURE_LIMIT and item.get('enabled') is not False:
+        item['enabled'] = False
+        _log_governance(state, None, 'scheduled_item_disabled',
+                        {'id': item.get('id'),
+                         'reason': f'{streak} consecutive failed outcomes',
+                         'lastReason': item.get('_failStreakLast') or None})
+    else:
+        _log_governance(state, None, 'scheduled_item_failure_streak',
+                        {'id': item.get('id'), 'streak': streak,
+                         'reason': item.get('_failStreakLast') or None})
+    return streak
+
+
+def _scheduled_failures_sweep(state, now_ms=None):
+    """Read the durable action_log for tracked failure actions carrying this
+    item's feature marker, and convert NEW ones into streak bumps. A
+    feature-tagged task_completed row for the item RESETS its streak (the
+    success side of "consecutive"). Runs at most once per minute (the
+    marker row's ts is the dedup cursor): the sim tick thread stays cheap,
+    the completion paths do the per-event logging already, and a failure
+    that arrives while the sweep is between periods is picked up by the
+    next one. Fail-open: an unreadable log leaves the streaks untouched."""
+    now_ms = int(now_ms or time.time() * 1000)
+    items = state.get('scheduledItems')
+    if not isinstance(items, list):
+        return 0
+    by_feature = {f'scheduled:{i.get("id")}': i for i in items
+                  if isinstance(i, dict) and i.get('id')}
+    if not by_feature:
+        return 0
+    bumps = 0
+    resets = 0
+    _tracked = sorted(_SCHEDULED_TRACKED_ACTIONS) + [_SCHEDULED_COMPLETION_ACTION]
+    try:
+        import serve as _serve
+        with _serve._db() as conn:
+            rows = conn.execute(
+                'SELECT action, details FROM action_log WHERE ts > ? '
+                'AND action IN (%s) '
+                'ORDER BY ts LIMIT 200'
+                % ','.join('?' * len(_tracked)),
+                (now_ms / 1000.0 - 3700, *_tracked)).fetchall()
+    except Exception:
+        return 0
+    state['_failuresSweptAtMs'] = now_ms
+    for (row_action, raw) in rows:
+        try:
+            data = json.loads(raw) if raw else {}
+        except Exception:
+            continue
+        feature = data.get('feature') if isinstance(data, dict) else None
+        item = by_feature.get(feature) if feature else None
+        if not item:
+            continue
+        key = str(data.get('taskId') or data.get('id') or '')
+        if str(row_action or '') == _SCHEDULED_COMPLETION_ACTION:
+            # Success side: the first sighting of a completed card for this
+            # item clears its streak. Deduped by task id like the failures
+            # so one completion resets once, not once per sweep pass.
+            seen = item.get('_okSeen') or {}
+            if key and key in seen:
+                continue
+            if key:
+                seen[key] = 1
+                item['_okSeen'] = dict(list(seen.items())[-200:])
+            if item.pop('_failStreak', None) is not None:
+                resets += 1
+                _log_governance(state, None, 'scheduled_item_failure_reset',
+                                {'id': item.get('id'),
+                                 'reason': 'a minted card completed'})
+            continue
+        seen = item.get('_failSeen') or {}
+        if key and key in seen:
+            continue
+        if key:
+            seen[key] = 1
+            item['_failSeen'] = dict(list(seen.items())[-200:])
+        item['_failStreakLast'] = str(data.get('reason')
+                                      or data.get('detail')
+                                      or data.get('gap') or '')[:200]
+        _scheduled_failure_streak_bump(state, item, now_ms)
+        bumps += 1
+    return bumps
+
+
+def _scheduled_items_pass(state, now_ms=None):
+    """Mint due scheduled-item cards. Runs inside the sim task-cycle pass
+    (one shared read-modify-write of state). Returns the number of cards
+    minted."""
+    now_ms = int(now_ms or time.time() * 1000)
+    if 'scheduledItems' not in state:
+        state['scheduledItems'] = [dict(_SCHEDULED_SEED_ITEM)]
+    items = state.get('scheduledItems') or []
+    if not isinstance(items, list):
+        return 0
+    # Seed the hourly village scan once (operator direction 2026-11-20). The
+    # v1 digest seed only ever fires on a first boot where the key was absent,
+    # so a running tank would never see new seeds -- ensure-by-id instead,
+    # guarded by a marker so an operator who deletes the scan keeps it
+    # deleted (a present marker never re-seeds).
+    if not state.get('_villageScanSeeded'):
+        if not any(isinstance(i, dict) and i.get('id') == _SCHEDULED_VILLAGE_SCAN_ITEM['id']
+                   for i in items):
+            items.append(dict(_SCHEDULED_VILLAGE_SCAN_ITEM))
+        state['_villageScanSeeded'] = True
+    minted = 0
+    for item in items:
+        if not isinstance(item, dict) or item.get('enabled') is False:
+            continue
+        # One-shot item (owner direction 2026-11-11): fires once at
+        # notBeforeMs. ownerRole 'player' routes to the operator's inbox and
+        # the email/telegram outbox instead of minting an agent card -- that
+        # is what a "scheduled operator backlog item" is: the operator sees
+        # it at the scheduled time, no agent work is implied.
+        if item.get('cadence') == 'once':
+            if now_ms < (item.get('notBeforeMs') or 0):
+                continue
+            if item.get('ownerRole') == 'player':
+                messages = state.setdefault('playerInbox', [])
+                messages.append({
+                    'id': f"ask-{item.get('id')}", 'taskId': None,
+                    'question': item.get('title') or 'Scheduled item',
+                    'context': item.get('instructions') or '',
+                    'status': 'awaiting_input',
+                    'createdAt': now_ms})
+                try:
+                    _queue_player_email(
+                        state, 'scheduled_operator_backlog',
+                        f"[AI Think Tank] Scheduled: {item.get('title')}",
+                        (item.get('instructions')
+                         or item.get('title') or ''), channels=None)
+                except Exception:
+                    pass
+                item['enabled'] = False
+                item['lastRunAtMs'] = now_ms
+                _log_governance(state, None, 'scheduled_item_fired',
+                                {'id': item.get('id'), 'ownerRole': 'player',
+                                 'cadence': 'once'})
+            else:
+                owners = _resolve_scheduled_owners(state, item)
+                if not owners:
+                    continue
+                for aid in owners:
+                    minted += queue_work(state, [{
+                        'title': item.get('title') or 'Scheduled item',
+                        'room': None,
+                        'instructions': (item.get('instructions')
+                                         or f"Scheduled work: {item.get('title')}"),
+                        'taskType': item.get('taskType') or 'report',
+                        'deliverable': item.get('deliverable') or 'report',
+                        'assignedTo': aid, 'directedTo': True,
+                        'priority': item.get('priority') or 'low',
+                        'feature': f"scheduled:{item.get('id')}"}])
+                item['enabled'] = False
+                item['lastRunAtMs'] = now_ms
+                _log_governance(state, None, 'scheduled_item_fired',
+                                {'id': item.get('id'), 'owners': owners,
+                                 'cadence': 'once'})
+            continue
+        cadence_ms = SCHEDULED_CADENCE_MS.get(item.get('cadence'))
+        if not cadence_ms:
+            continue
+        last = item.get('lastRunAtMs') or 0
+        if now_ms - last < cadence_ms:
+            continue
+        owners = _resolve_scheduled_owners(state, item)
+        if not owners:
+            # No live holder for the role: log once per period and hold the
+            # period's lastRunAtMs stamp so a chief-less org does not spam
+            # the log every 6s pass.
+            item['lastRunAtMs'] = now_ms
+            item['lastRunSkipped'] = 'no-live-owner'
+            _log_governance(state, None, 'scheduled_item_skipped',
+                            {'id': item.get('id'),
+                             'reason': 'no live holder for ownerRole '
+                                       + str(item.get('ownerRole'))})
+            continue
+        item['lastRunAtMs'] = now_ms
+        item.pop('lastRunSkipped', None)
+        digest_path = None
+        if item.get('digest') == 'telegram' or item.get('id') == 'sch-rvp-telegram-digest':
+            try:
+                import serve
+                # `last` is the PRE-period stamp (read before we stamped
+                # lastRunAtMs above): the writer reads only alerts fired
+                # since the previous scan, so passing the just-now stamp
+                # would collapse the window to zero.
+                digest_path = serve.write_telegram_alert_digest(
+                    since_ts=last / 1000.0 or None)
+            except Exception:
+                digest_path = None
+            if not digest_path:
+                # Quiet window or a write failure: nothing to triage, so
+                # no card. The period still counts as scanned because
+                # lastRunAtMs is stamped above.
+                item['lastRunSkipped'] = 'digest-quiet'
+                _log_governance(state, None, 'scheduled_item_skipped',
+                                {'id': item.get('id'),
+                                 'reason': 'telegram digest window was '
+                                           'quiet (no alerts, no internal '
+                                           'signals, no integrity '
+                                           'anomalies)'})
+                continue
+        instructions = item.get('instructions') or f"Pick whoever is best suited for: {item['title']}"
+        if digest_path:
+            instructions += (f"\n\nToday's digest file: library/{digest_path} "
+                             '(read it first with read_library_file; note the '
+                             'stored path drops the library/ prefix).')
+        source_paths = [digest_path] if digest_path else None
+        for aid in owners:
+            minted += queue_work(state, [{
+                'title': item['title'],
+                'room': None,
+                'instructions': instructions,
+                'taskType': item.get('taskType') or 'report',
+                'deliverable': item.get('deliverable') or 'report',
+                'assignedTo': aid,
+                'directedTo': True,
+                'teamId': item.get('teamId'),
+                'sourcePaths': source_paths,
+                # Commit-tool grants ride the minted card: the item-level
+                # approvedTools (e.g. the scan's api_call authority) must
+                # survive queue_work's whitelist to reach task_tool_policy,
+                # or the card burns tool_policy_denied refusals (2026-11-24).
+                'approvedTools': list(item.get('approvedTools') or []),
+                'priority': item.get('priority') or 'low',
+                'feature': item.get('feature')
+                    or f"scheduled:{item.get('id')}",
+            }])
+        _log_governance(state, None, 'scheduled_item_minted',
+                        {'id': item.get('id'), 'owners': owners,
+                         'cadence': item.get('cadence'),
+                         'digestPath': digest_path})
+    # Failure breaker sweep (OpenBot steal 2026-12-01): fold this pass's
+    # newly-landed refusal/abandonment/budget events into each item's
+    # consecutive-failure streak. Ten in a row switches the item off.
+    try:
+        _scheduled_failures_sweep(state, now_ms=now_ms)
+    except Exception:
+        pass
+    return minted

@@ -1,0 +1,721 @@
+# Operator Runbook
+
+Status: review draft
+Date: 2026-12-15
+Freshness: per section. Each section carries a "Last checked" date; re-verify a
+claim against the cited code before relying on it, and update the date when you
+do. New facts learned the hard way get appended in the same session that paid
+for them.
+Owner: operator (the player's operator agent)
+Scope: configuration facts of the think tank as implemented in this repository:
+identities, API surfaces, data model, dispatch flow, ingest layout, and CI gate
+rules. Process design lives in BUSINESS-PROCESSES.md; immutable rules in
+CONSTITUTION.md; deployment history in VPS-MIGRATION.md. No secrets in this
+file, ever (no cookie values, no keys, no host addresses).
+
+Framing borrowed from NVIDIA/auto-ontology (Apache-2.0): an ontology answers
+six questions about a system -- what does it mean (concept), where is it
+(mapping), what is connected (relationship), how is it calculated (metric),
+where does it come from (lineage), should I trust it (certification). This
+runbook is the hand-authored version of that layer for the tank's operational
+surface. The certification element is the Last checked discipline above.
+
+Usage contract: read the relevant section BEFORE acting inside the tank,
+verify any claim whose Last checked predates the current commit, and append
+what you learn the hard way in the same session you learned it.
+
+## Contents
+
+- 1. Identities and auth
+- 2. Card (issue) lifecycle and API
+- 3. Teams, roster, dispatch flow
+- 4. Database cheat-sheet (tank-pg)
+- 5. Ingest layout (world/tools)
+- 6. CI gate semantics
+- 7. Runtime fleet (systemd + containers)
+- 8. Host crontab
+- 9. Env file, grants, live-state knobs
+- 10. The world/*.json config fleet (config-not-code)
+- 11. Coverage notes (what this runbook does not answer)
+- 12. Change log
+
+## 1. Identities and auth
+
+Last checked: 2026-12-15.
+
+- Player sessions: cookie name `ai_think_tank_session` (world/core/auth.py:30).
+  Sessions persist in a `sessions` table with `expires_at`; a server restart
+  does not invalidate them. The current session id is kept operator-side
+  outside this repo. `POST /login` mints one
+  (world/server/serve_parts/430_jev_model_get.py:279).
+- Agent auth: `X-Agent-Key` header against the `agent_keys` table.
+- Agent-tier issue filing (ELI-40, world/server/serve_parts/220_create_issue.py):
+  when `_operator_gate` fails, a valid agent key files the issue AS its owner --
+  reporterId is forced to the agent, teamId is restricted to teams the agent
+  belongs to, and the action is audited (`log_action` +
+  `_append_passport_decision`) under the agent id. The player surface is
+  unchanged.
+- Operator-gated endpoints return `{'error': 'Unauthorized'}` with 401; a
+  400 from an authed caller means the body failed a handler check, not auth.
+
+## 2. Card (issue) lifecycle and API
+
+Last checked: 2026-12-15.
+
+- Store: `mc_issues` (id, title, status, created_ms, updated_ms, blob TEXT
+  holding JSON). Keys are sequential `ELI-<n>` minted by the endpoint.
+- Create: `POST /api/intent/issues`. Required fields are `teamId`, `type`
+  (story|spike|bug|task|meeting), `summary`, `feature`
+  (world/server/serve_parts/210_breakdown_into_shared_backlog.py:941).
+  `deliverable` is additionally required for `type: task`
+  (220_create_issue.py:73).
+- Structured detail (userStory, acceptanceCriteria, never) rides INSIDE the
+  `description` dict, not as top-level fields:
+  `"description": {"userStory": ..., "acceptanceCriteria": [...], "never": [...]}`
+  (220_create_issue.py:16). Top-level `acceptanceCriteria`/`never` are silently
+  dropped -- observed 2026-12-15 (ELI-45 came back null, ELI-46 with the dict
+  came back populated).
+- Read: `GET /api/intent/issues` (optional `?teamId=`), newest first;
+  `GET /api/intent/issues/{key}`.
+- Transition: `POST /api/intent/issues/{key}/status` with
+  `{"status": "open|in_progress|done|closed"}` (220_create_issue.py:119-137).
+- Also: `POST /api/intent/issues/{key}/claim-met` (220:162) and
+  `POST /api/intent/issues/{key}/block-dependency` (220:191).
+- There is NO edit endpoint (checked 2026-12-15 by endpoint survey). A card
+  filed with the wrong shape is closed and refiled; note the supersession in
+  the new card's summary.
+- Convention: NEVER mint `ELI-29.x`-style sub-keys for follow-ups; they are
+  title text. The agent-tier path mints sequential keys for real follow-up
+  cards (ELI-40's purpose).
+
+## 3. Teams, roster, dispatch flow
+
+Last checked: 2026-12-15.
+
+- Teams live in sim state (JSON), not in a dedicated table. `mc_agents.team_id`
+  is empty across all 151 rows -- do not query it for membership.
+- Roster rows: `mc_agents` (id, name, role, status, blob); `status` is
+  currently empty in practice; liveness is tracked elsewhere (`fired_agent`,
+  `live_agent` tables).
+- The eli program roster: Eli (Supervisor), Elin (Review Analyst), Felix
+  (Review Analyst). Teams seen by issue volume: dev, nora, ben, june, ada,
+  cora, harold, maya, eli, iris, cairo, quinn.
+- Dispatch flow: a filed card lands in the owning team's backlog; the team's
+  scrum master grooms it into sprints
+  (world/server/serve_parts/210_breakdown_into_shared_backlog.py:935-941);
+  workers pick work through the sim's work-request lanes
+  (world/village/sim_parts/100__pending_work_requests.py,
+  040_queue_sprint.py). Model-call budget gates actual execution: cards can
+  sit in backlog while the provider balance is critical.
+- Operator-cancel outcomes mint "[OPERATOR OUTCOME] ... -- write the rule"
+  cards (world/village/sim_parts/160__stale_work_step.py:406-510): same
+  title-root family cancelled 2+ times in 7 days -> ONE card for the owning
+  team; its done-note (<=400 chars) harvests into `teamLessons[(team,
+  taskType)]` at the 30-min sweep and rides future same-family instructions
+  (_team_lesson_note_for, 140__supervisor_brief.py:1729); 3-day family
+  cooldown arms at mint. LESSON: write these cards' rules as TESTABLE
+  behavior with the evidence attached (commit, test file, mechanism, author
+  field, disposition of the cited cards) -- reviewers correctly rejected 8
+  prose-only drafts of the DEV-259 rule because the mechanism evidence
+  (commit 55f7ff8c, tests/world/tests/village/test_dev259_operator_orders.py,
+  the `filedBy=='player'` field minted server-side in _resolve_refinement)
+  was not reachable from the sandbox; the auto-close guard then fired
+  correctly. When the fix is code, the rule's "location" is the code path +
+  its tests -- say so in the done-note.
+
+## 4. Database cheat-sheet (tank-pg)
+
+Last checked: 2026-12-15.
+
+Access: `docker exec tank-pg psql -U avnadmin -d avnadmin`.
+
+- `usage_receipts.created_at` is an epoch DOUBLE: compare against
+  `extract(epoch from now() - interval '2 days')`, not a timestamp literal.
+  `cost_usd` is TEXT: cast `::numeric` before summing.
+- `mc_issues` has NO teamId column; it is inside `blob`:
+  `blob::json->>'teamId'`.
+- Model pricing lives in `model_provider_catalog` (provider, model_id,
+  prompt_price, completion_price, price_per_m, last_seen) and `model_catalog`.
+  There is no `price_catalog` table.
+- `health_alerts` (category, severity, message, ts) dedupes on exact message
+  text.
+- Table inventory worth knowing: catalog_price_daily, model_tiers,
+  model_tier_fallbacks, model_latency_samples, model_benchmark_scores,
+  service_price_observations, mc_agents, mc_issues, agent_keys,
+  agent_failure_memory, agent_ltm, fired_agent, live_agent, roster_agent,
+  sessions.
+
+## 5. Ingest layout (world/tools)
+
+Last checked: 2026-12-15.
+
+- Rule: tools are generic; caller-specific facts live in JSON configs
+  (world/tools/ingest_*.json). Commit 60d73489.
+- `ingest_reddit.py` + `ingest_reddit.json` (backfill) / `ingest_reddit.daily.json`
+  (last-24h). Reddit 403s datacenter IPs on all direct endpoints; sources are
+  the PullPush and Arctic-Shift mirrors, split at PullPush's measured index
+  lag (`pullpush_until` in the config; re-measure before reuse).
+- `ingest_arxiv.py` + `ingest_arxiv.json` / `ingest_arxiv.daily.json`. arXiv
+  API facts encoded in the tool: single-category queries + 14-day windows,
+  ascending sort, shallow offsets (deep start values 500 in storms), resume by
+  id dedup, append-mode.
+- Data lands under `library/ingested/sources/<source>/...`; daily runs write
+  date-named dirs (e.g. `2026-12-15/`). Host crontab: reddit 06:00 UTC,
+  arXiv 06:10 UTC, logs in /tmp/opencode (operator-side, not in repo).
+- Review-program data contracts: reddit rows carry id, created_utc, title,
+  selftext, score, num_comments, author, permalink, over_18, link_flair_text;
+  arXiv rows carry id, title, summary (abstract), authors, primary_category,
+  categories, published, updated, pdf.
+
+## 6. CI gate semantics
+
+Last checked: 2026-12-15 (guard list), 2026-12-15 (coverage detail).
+
+Full guard inventory (.github/workflows/ci.yml, in order): gitleaks secret
+scan (:57); environment template guard (:62, tests/core/test_env_template.py
+-- every env var used by code must appear in .env.template); growth guard
+(:66, scripts/check_file_growth.py); module boundaries (:69,
+scripts/check_module_boundaries.py); business process map (:72,
+scripts/check_business_processes.py); eval cases dry-run (:75,
+evals/run_evals.py); model configuration (:78, scripts/check_models.py);
+flake8 over world/ (:81); mypy on serve.py sim.py content.py selfedit.py
+(:85); bandit same four files (:89); route auth reachability release gate
+(:102 -- every HTTP route must reach an explicit authorization decision:
+deny-by-default middleware, in-handler gate, or the reviewed allowlist in
+world/tools/route_auth_audit.py); then the test shards and the coverage
+gate (:319).
+
+- The gate job (.github/workflows/ci.yml:319-322) runs
+  `bash world/tests/run_cov_all_py.sh` then `node world/tests/js_coverage.mjs`.
+- Python side: union coverage over `world,scripts,health` + the sandbox
+  checkout helper, omitting tests, scripts/soak_tank.py, and the operator CLI
+  tools listed in the omit line (ingest tools, browser-automation CLIs).
+  Floor: `--fail-under=90`.
+- The floor compares the INTEGER-ROUNDED percentage: exact 89.5%+ reports as
+  90 and passes. Do not let exact coverage drift near 89.5; the margin was
+  bought with test_generate_schematic_village.py + the omit list (commit
+  698af63f) after the 2026-12-15 red (run 49564903604).
+- The script shards pytest per test directory because a single-process
+  coverage run collides on sqlite write contention (script header, three
+  incidents). Keep that structure when adding test dirs.
+- Guard internals: growth guard = line budgets for the two monolith files in
+  scripts/file_budgets.json; raising a budget is a same-commit edit with the
+  reason in the commit message. Module boundaries = a RATCHET on the
+  package-import graph (core/server/village/agents/integrations/tools): the
+  exact legacy cross-package edges are allowlisted in the script; a new
+  cross-package internal import fails CI. Model configuration check =
+  validates world/model_bands.json against the tiers actually selected in
+  think_tank.db. Business process map = every BP section needs a
+  `**Last checked:**` date and Appendix C code paths must resolve in the
+  repo.
+- Test failures inside the gate's shards can masquerade: pytest failure lists
+  in the log may be warnings-summary attributions, not failures. Check for
+  actual `FAILED` lines before chasing ghosts.
+- JS side is node world/tests/js_coverage.mjs, currently 98%.
+- Finding the endpoint that owns a route: world/serve.py exec's every file in
+  `world/server/serve_parts/` in sorted-filename order (serve.py:26-32); the
+  numeric filename prefixes are load order. grep for the route string across
+  serve_parts to find the owner.
+- Incident tooling: `kill -USR1 <tank pid>` dumps all python thread stacks to
+  stderr (registered via faulthandler, serve.py:22-23) -- standing tool for
+  diagnosing RSS spins and wedges.
+
+## 7. Runtime fleet (systemd + containers)
+
+Last checked: 2026-12-15.
+
+Unit sources of truth: `library/projects/systemd/` (installed copies under
+/etc/systemd/system/).
+
+- `think-tank.service`: the tank itself -- container image
+  `ai-think-tank-server:latest` running `python3 serve.py 8936
+  --host=$TANK_HOST`; drop-in override sets `TimeoutStopSec=8min`
+  (a sim tick needs the grace). Operator restart:
+  `sudo systemctl restart think-tank.service`.
+- `think-tank-daily-restart.timer`: restarts the tank daily 09:15 UTC.
+- `think-tank-restart.timer`: weekly restart Sun 04:15 America/New_York.
+- `think-tank-db-backup.timer`: Sun 03:00 America/New_York,
+  `scripts/pg_backup_weekly.sh` -- pg_dump custom format into
+  `think-tank-db-backups/`; the VM runs pg_dump 18 via Docker
+  (`PG_DUMP_BIN="$HOME/bin/pg_dump18"`).
+- `think-tank-watchdog.timer` (2-minute cadence): 
+  `/usr/local/bin/think-tank-watchdog.sh` -- external HTTP probe of the tank
+  URL, restarts the service on wedge, escalates to Telegram (reads
+  TELEGRAM_* from the .env), crash-loop guard: after 3 restarts within an
+  hour it alerts instead of restarting.
+- `think-tank-sim-watchdog.timer`: `scripts/sim_liveness.py --restart` --
+  reads the atomic sim heartbeat written each tick phase and restarts from
+  OUTSIDE the process; the in-process watchdog cannot recycle a writer wedged
+  on the DB link.
+- Container fleet (docker ps): ai-think-tank-server, ai-think-tank-egress-proxy,
+  ai-think-tank-work-sandbox, tank-pg (postgres:18 on 127.0.0.1:5433),
+  tank-searxng (127.0.0.1:8888), bgutil-provider (yt-dlp POT provider,
+  127.0.0.1:4416), idea-auth.
+
+## 8. Host crontab
+
+Last checked: 2026-12-15.
+
+- `20 5,11,17,23 * * *`: /home/ubuntu/bin/oci_cost_monitor.py (venv
+  /home/ubuntu/.venvs/ocimon) -- OCI spend reads + rogue-instance sweep;
+  alerts to health_alerts + Telegram; state in
+  /home/ubuntu/.cache/oci_cost_monitor.json; prints "ok: ..." on quiet days.
+- `10 6 * * *`: /home/ubuntu/bin/disk_hygiene.sh.
+- `0 6 * * *` / `10 6 * * *`: the think-tank daily ingest crons (section 5).
+- Logs: operator-side files (oci_cost_monitor.log, disk_hygiene.log,
+  /tmp/opencode/*_daily.log); cron entries live only in `crontab -l`, not in
+  the repo.
+
+## 9. Env file, grants, live-state knobs
+
+Last checked: 2026-12-15.
+
+- `world/.env` (gitignored) is the runtime secret surface: TANK_HOST,
+  TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_CHAT_IDS (comma-separated numeric
+  allowlist), provider keys. `.env.template` is the checked-in shape and is
+  enforced by the CI "Environment template guard" step: new env vars must be
+  added to the template. A stale `.env.bak-pwrotate` exists operator-side.
+- `world/grants.json` is the operator-edited JSON switchboard for agent
+  access (file grants + app grants); edits apply WITHOUT a server restart.
+  The same grants can be changed live via player-only `POST /api/file-grants`
+  / app-grants endpoints (world/server/serve_parts/220_create_issue.py:369-...);
+  `GET /api/file-grants` lists the merged view. Knowledge sources of type
+  'local' must sit inside a granted folder (169_knowledge_sources.py:79-84);
+  the repo root is NOT granted, only paths like library/ -- use a github
+  origin for repo docs.
+- Live sim-state knobs live in the `settings` table (key/value): jev_model,
+  tier_provider, triage_cascade_enabled, credits_pause_state,
+  allowlist_grants, url_trust_cache, panel_review_policy, and friends. Read,
+  do not hand-edit; the sim owns writes.
+
+## 10. The world/*.json config fleet (config-not-code)
+
+Last checked: 2026-12-15. This is the operator's main tuning surface; each
+file's header documents its own rules. Grouped by behavior:
+
+- Live gates (edit + `POST /api/policy/reload` or save; no restart):
+  tool_descriptions.json (overrides tool DESCRIPTIONS only; schemas/handlers
+  stay in code), escalation_kinds.json (per-kind auto-resolve trust floors;
+  a corrupt edit falls back to shipped defaults, never weaker), 
+  browse_policy.json (always-block categories + standing read-only hosts),
+  redaction.json (regex shapes scrubbed from logs/wiki/reports -- a MISSING
+  shape means a leaked key lands verbatim, so add shapes before new key
+  formats), plain_writing.json (banned phrases injected into every prose
+  call), actions.json (action-name taxonomies; an action in code but not
+  here is silently dropped from accounting; the passport hash-chain list
+  deliberately stays in serve.py).
+- Model routing: model_providers.json (per-band endpoint overrides,
+  base_url/model/api_key_env/price_per_m, free_pool layering, pool_key rate
+  pools, gemini "auto" model rotation) and model_bands.json (price bands,
+  benchmark fallback chains, quality floors). api_services.json registers
+  external services for the generic api_call tool (base_url, credential
+  source, allowed paths, spend rule); service_costs.json prices metered
+  endpoints -- add a price BEFORE first call or nothing accrues.
+- OpenRouter spend floor (operator directive 2026-12-15): when the OpenRouter
+  balance is at/below the $5 pivot floor (OPENROUTER_PIVOT_FLOOR_USD,
+  world/server/serve_parts/130_run_browser_act_sync.py:818), ONLY the sublow
+  band and the JEV lane may accrue on the account. Enforced by shipped
+  machinery, no dialing needed: the 60s balance watch re-picks every other
+  band's tier onto a funded provider (tier_provider pin or registry order,
+  190_ingest_hf_open_llm_fallback.py:504-540), the call-time pivot redirects
+  any straggler paid OpenRouter dial to straitly (130:~1560), free routes
+  accrue $0 and stay, and JEV dials OpenRouter's decisions endpoint directly
+  with its own chain and lane cap (160_local_file_tool.py:739), never
+  pivoting. The 402 burst at a crossing is the migration moment (in-flight
+  picks), not a policy violation.
+- Paper-vs-real budget rule (operator directive 2026-12-15, "I currently only
+  have funds in Straitly"): the ledger rollups are ESTIMATES
+  (tokens x catalog price_per_m); only Straitly and OpenRouter expose live
+  credit endpoints, every other dialing marketplace is fail-open with
+  estimate-only spend (_provider_balance_exhausted,
+  130_run_browser_act_sync.py:870-883). On 2026-12-15 the shared pool gate
+  tripped at $100.04 of paper December spend (martllm $43.79 + straitly
+  $38.57 + nous $16.74 + cheaperinference $0.50 + deeprelay $0.43) while
+  straitly's own API reported $0.00 used of $6.96 -- the paper ledger
+  blocked paid calls the real budget could afford. Fix shipped in .env:
+  MODEL_ROUTER_POOL_USD=0 (gate off; cap 0 = disabled,
+  world/integrations/bank_parts/00_header.py:755-761) and
+  SPEND_CAP_USD=0 (global paper cap off; it sat at $97.71/$100 and would
+  have re-created the outage within ~$2). The binding budget is now each
+  provider's LIVE prepaid balance, checked at dial time
+  (_straitly_has_budget, 130_run_browser_act_sync.py:886-892: stops when
+  straitly credits hit 0), plus per-provider disaster brakes. Funded set =
+  straitly only: NOUS/MARTLLM/DEEPRELAY/EXPLABS_SPEND_CAP_USD=0.01 (trips
+  instantly, tier picker skips), CHEAPERINFERENCE already tripped at
+  $0.50/$0.50, STRAITLY stays 100 as brake. Fairness across lanes is the
+  shipped machinery: groomer-stamped per-task budgetUsd
+  (world/integrations/bank_parts/00_header.py:381-392) + free-first pool.
+  Straitly quirks: /api/v1/credits AND /v1/chat/completions BOTH work
+  (verified 2026-12-15); the credits response's total_usage stays 0.00
+  forever -- watch total_credits DRAIN, not usage. Caps and the pool gate
+  are bound at import (100_teams_missing_scrum_master.py:419-451): .env
+  edits need a server restart; SPEND_CAP_USD alone is live-reloadable via
+  POST /api/env/reload (world/core/env_reload.py:36).
+- Boot-seeded registries (runtime edits live in the DB table, file is the
+  seed): rss_feeds.json, ws_feeds.json, watchlist.json (research topics;
+  agent-added topics are appended BACK into the file).
+- Village geometry/maps: collision_grid*.json, door_triggers*.json,
+  scenes.json; meeting_presets.json.
+- Structure/policy: grants.json (section 9), agent_rules.json, 
+  credential_access.json (need-based short-lived credential handles,
+  readOnlyHosts browser policy), endpoint_policy.json (endpoints silent
+  while dormant, ADDED to the kernel safe set), operator_policy.json (team
+  size/agent-count caps), doctrine_templates.json (standing-work templates a
+  team adopts then owns), rooms.json + seed_profiles.json (overrides merged
+  over kernel definitions), deployment.json, local_models.json,
+  research_desk.json (multi-pass search structure), runbooks.json,
+  webhook_channels.json (inbound channel -> ask mapping).
+
+## 11. Coverage notes (what this runbook does not answer)
+
+Mirrors auto-ontology's `check_answerable`: know the boundary of the map.
+
+- Runtime addresses/hosts, session ids, keys: operator-local notes only.
+- Process design, roles beyond dispatch mechanics: BUSINESS-PROCESSES.md.
+- Architecture, JEV policy model, tier system, budget controls, security
+  design, data model: DESIGN.md. Run-it instructions, repo layout, operator
+  knobs: README.md. This runbook holds the sharp edges those two omit.
+- Anything not yet exercised by the operator: endpoint behaviors beyond the
+  surveyed set in section 2 were not read line-by-line; anchors let you.
+
+## 12. Change log
+
+- 2026-12-15: created. Sections 1-7 checked against the code on this date.
+  Source incidents: ELI-45 field-shape loss, 401 from wrong cookie name,
+  60d73489 coverage-gate red, mc_agents.team_id empty, price_catalog miss.
+- 2026-12-15 (audit pass): added sections 7-9 after surveying the host --
+  systemd unit family (daily/weekly restarts, weekly pg_dump backup, two
+  watchdogs), container fleet, full crontab (oci monitor 4x daily,
+  disk_hygiene 06:10), .env/.env.template guard, world/grants.json
+  switchboard + live grant endpoints, settings-table knobs, and the
+  knowledge-source local-origin rule (repo root ungranted; ks-2 lesson).
+- 2026-12-15 (second audit, repo side): full CI guard inventory added to
+  section 6; serve_parts exec-order convention + route-ownership grep tip;
+  kill -USR1 stack-dump tooling; /login endpoint; cross-references to
+  README.md and DESIGN.md in coverage notes. Honest note: the first pass
+  surveyed the host thoroughly but the repo only partially.
+- 2026-12-15 (full-file pass, player granted the whole repo): guard-script
+  internals verified and written into section 6 (growth budgets in
+  scripts/file_budgets.json, module-boundary ratchet, model_bands-vs-db
+  check, BP date/path check); new section 10 indexes the entire world/*.json
+  config fleet from each file's own header (live gates + reload path,
+  model routing, boot-seeded registries, geometry, structure/policy);
+  sandbox_egress_grants.json verified empty; idea-auth container identified
+  as a spare work-sandbox (sleep infinity), name is a leftover label.
+- 2026-12-16 (funding-outage + provider-scope pass): five commits landed.
+  31a7f77c -- a credits-paused run is NOT a failure: it requeues with a
+  fixed 30-min backoff (12-park valve) and never enters repair/pattern
+  inputs; transport recovery exempts it. 03585aef -- the credits pause is
+  PROVIDER-scoped (settings.credits_pause_state.byProvider): OpenRouter
+  dryness never degrades funded Straitly calls; straitly pauses via its
+  live /v1/credits endpoint before any 402. f1285432 -- a spike whose
+  contract names a library/ path is sanctioned to write it
+  (task_tool_policy._names_library_deliverable). 507205ab --
+  write_library_file strips a single leading 'library/' prefix for NEW
+  files too (the isfile-gated strip made triple-nested library/library/
+  trees). 7e34e3a1 -- the scheduled-item failure breaker now sees its own
+  item's failures: 'feature' (scheduled:<id>) survives every mint leg
+  (queue_work, work_contract work_card projection, _assign_due_item,
+  re-issues, orphan reclaim, repair mints) and a feature-tagged
+  task_completed resets the streak. Live loop this fixed: the daily digest
+  scan ran 110 times in five days (77 completions, 33 refusals) with the
+  breaker's streak at zero. Operator notes: close issues ONLY through the
+  API (POST /api/intent/issues/{key}/status) -- direct SQL on mc_issues is
+  overwritten by the next projection pass; the login cookie name is
+  ai_think_tank_session, not session_id.
+
+## Client-engagement clearances (rental model) — 2026-12-16
+
+Agents can be rented to external clients. Model (commits d2e15ced, da2724f5):
+
+- Levels: internal (everything outside `clients/`, unchanged), `client:<name>`
+  (confidential: `library/clients/<name>/`), restricted (`clients/<name>/restricted/`,
+  named allowlist). Player/admin cross all boundaries.
+- Clearances are roster fields (`clientClearances`, `clientRestricted`) granted
+  ONLY via operator-gated `POST /api/clients/clearance`
+  {"agentId", "client", "level": client|restricted|none}.
+- Enforcement: read guard + `library_read_denied` log (in-process tool + GET
+  endpoint 404s), search match filter, write guard on the FINAL
+  post-village-namespacing path (POST /api/library/file 403), contamination
+  gate (`_research_client_citation_leak`: a client deliverable citing another
+  client's namespace is refused).
+- `_task_client_scope(task)` derives a task's engagement from its own
+  `clients/<n>/` references; two different clients = ambiguous = None.
+- Classification inheritance: hybrid memory lands at
+  `hybrid/<agent>/clients/<scope>/<task>.md`; scoped minutes land at
+  `clients/<scope>/minutes/<task>.json`; scoped memory is never rag-embedded.
+- Meetings: scoped meetings are staffed only by cleared attendees (uncleared
+  facilitator loses the pin; no cleared staff = no convening, governance
+  `meeting_scope_unstaffed`).
+- Digest rule on both scan items: never read/quote `library/clients/`.
+
+Known limitations (guidance, not enforcement): card-level visibility
+(project_board/pulse show task titles/notes unscoped — keep client card
+TITLES neutral, e.g. "[ENGAGEMENT] delivery check"); shared-room chat
+discipline (the agenda's NEVER line); action_log rows keep real client paths
+in the operator's DB record — agent-facing log redaction is a later slice.
+File field-level sharing: classify at DOCUMENT level; mixed-classification
+content = public summary + client-confidential appendix.
+
+Slice 3 (commit cbe1ad23) -- card-level confidentiality, mechanically
+enforced: project_board hides scoped tasks + counts from uncleared viewers;
+team_status neutralizes scoped titles ("[engagement work -- title not
+visible at your clearance]") and hides scoped queue items; a scoped task's
+note never enters the shared findings buffer; the /api/chat hybrid bridge
+serves relocated engagement memory only to cleared callers; scoped meetings
+route to their own clients-<scope> room. Remaining known gap (discipline,
+not enforcement): an agent manually typing client material into a
+conversation -- conversation text is not stored tank-wide, so the exposure
+surface is the note/card surfaces, which are now guarded. Before the first
+real engagement, run the 10-minute denial drill: fake client file,
+non-cleared agent tries read/search/write/cite/board/pulse, confirm the
+denial logs.
+
+## 2026-12-17
+
+- Denial drill executed against the LIVE server (all PASS): uncleared
+  read -> 404 (no existence leak), uncleared write -> 403 + no file,
+  grant via POST /api/clients/clearance -> read 200 + write 200, revoke
+  -> 404 again. Lesson learned: grant/revoke MUST go through the
+  operator endpoint, never a raw state write from a second process --
+  the server's own tick overwrites external state edits. Drill file
+  removed; audit rows remain in action_log as the drill's trail.
+- Digest value-add recap (operator directive) live: the
+  sch-rvp-telegram-digest item now carries the VALUE-ADD RECAP block
+  (one value-add line per ingested paper/post, honest no-value lines
+  welcome) + the client-isolation rule; seed updated to match
+  (bd6a60c8). Budgets at drill time: Straitly $34.26, OpenRouter ~$4.71
+  (latch active), last-hour spend $0.17.
+
+### Operator tier lock (commit fd0f0c33)
+
+`MODEL_TIER_OVERRIDE` pins EVERY paid model band (low, mid, high, coding,
+bounty, vision, aliased bands) to ONE model slug so a quality experiment
+shows in the work itself, not in the routing. Value forms:
+`model-id` (tier tables / default transport) or `model-id@provider`
+(dials that provider directly; `_PROVIDER_DIALING` entry required).
+`MODEL_TIER_OVERRIDE_UNTIL` bounds it in time (epoch seconds; empty =
+indefinite). Availability guard is the existing model circuit breaker:
+3 consecutive failures open the pinned model's circuit and the normal
+tier ladder resumes until cooldown clears or restart. Untouched by
+design: sublow (never spends), `@provider:<band>` operator pins (they
+outrank the lock), and every `@freepool:` route.
+
+LIVE 2026-12-17: `MODEL_TIER_OVERRIDE=z-ai/glm-5.3-flash@straitly`
+(quality-drop experiment, no time limit). Verified: `tier_override_active`
+edge logged exactly once; freepool lanes still rotate groq relays
+(untouched); direct dial through the pin answered via Straitly's
+transport (provider counter lastAt incremented, cost 2.28e-05). Revert:
+empty `MODEL_TIER_OVERRIDE` in .env, restart.
+
+### task-40134 disposition (verified 2026-12-17)
+
+Card terminal in both task_live (cancelled) and task_archive (failed);
+the delivered report is real and grounded
+(`library/archive/1797197038760-report-task-40134.md`, verdict ADOPT +
+conditions, 2026-12-13). Its alert classes were already tracked
+(DEV-260/265/267/268); the false "no fetch evidence" refusal that killed
+the card was the pre-ELI-74 false-refusal class, since fixed. Nothing to
+re-open: the recommendation shipped as the scheduled digest item, and
+the recap directive was added 2026-12-17. Recorded, not re-minted
+(no follow-up cards until operator taste is recorded).
+
+### Browser reliability: freefall patterns (commit ffac49d1, 2026-12-17)
+
+From walidboulanouar/freefall (MIT), four patterns adopted for browser_act
+(one op = one browser run; per-agent session Chromium unchanged):
+
+1. Numbered element table + stale-target refusal. Every state read carries
+   an `elements` table (n, role, name, value, enabled, rect, structural
+   XPath; 80 entries max, names whitespace/format-char cleaned). Agents
+   address `element: N` on click/fill/submit (or per-field in fill_many/
+   login) instead of a CSS selector; the endpoint resolves N against the
+   table stored from that agent's last result (130 `_ELEMENT_TABLES`) and
+   the driver re-verifies the element's role+name RIGHT BEFORE acting.
+   Page changed under the agent => `ok=false, staleTarget=true` + a fresh
+   table in the same response. A result without a table clears the stored
+   one (stale refs fail closed). No DOM mutation (pure structural XPath),
+   so no new automation fingerprint.
+2. Per-op clocks. Driver: navMs/actMs/stateMs/shotMs/totalMs (goto/read/
+   fill/fill_many/click/submit/verify); endpoint adds classifyMs (Jev
+   gate) and execMs (browser run). Carried in every browser_act result
+   and in the action_log details for replay-style analysis.
+3. Bounded verify op. `op=verify` + `expect`: ONE typed decisions call
+   (JEV chain, never a tier pick, so the tier lock never touches it)
+   judges the returned page state against the expectation ->
+   verified true/false/unknown + verdictConfidence. Unavailable decisions
+   model degrades to verified=null (never blocks).
+4. Fixture-site E2E. `world/tests/integrations/test_browser_driver_fixture.py`
+   drives the REAL driver + real headless Chromium against a loopback
+   fixture page: table build, element click/fill, in-run stale refusal,
+   fresh-table retry. Skips where playwright is absent.
+
+Element addressing is one-shot-run-aware: each act is a fresh browser.
+An element op that names no `url` inherits the page the stored table was
+read on (2026-12-17 fix below); an explicit `url` still wins (e.g. after
+a click changed pages). The stale check is exactly the guard for pages
+that changed anyway.
+Tool description updated (browser_step/browser_act) so agents prefer
+`element: N` for clicks and fills.
+
+Two defects ffac49d1 shipped were caught by the first live check and
+fixed the same day:
+
+- Element tables are keyed per AGENT + SANDBOX (commits 4c476c30), not
+  agent alone: lanes can run browser ops for one agent concurrently
+  (a live check while a background task works its own sandbox), and an
+  agent-keyed slot would be swapped underneath one of them. The agent
+  executor passes a stable sandboxId, so each investigation sandbox has
+  its own table slot.
+- The store never stored (commit 8e6590c6). `_finish_browser_result`
+  passed `_read_browser_act_result`'s (parsed, err) TUPLE to the store;
+  the store's `.get` raised, the swallow hid it, and every live element
+  resolution failed with "no element table on file" while unit tests
+  (which call the store with dicts directly) stayed green. Lesson: test
+  the finish path, not only the pieces -- `FinishBrowserResult` tests
+  now do that.
+- verify's `criteria` must be a RECORD (id -> text) for the decisions
+  API (commit 03b00d5a): the bare `'yes | no'` string 400s on the typed
+  endpoint, and the chat fallback would have iterated the string's
+  characters as options. Same shape the browser classifier already
+  used.
+
+LIVE (2026-12-17, post-restart): goto dreyx.com -> 76 elements + full
+clocks; `click element:5` on the same sandbox resolved from the stored
+table (ok, actMs clock, no staleTarget); `op=verify` with `expect` ->
+verified=true @ 0.98, verifyMs 422.
+
+A SECOND live check the same day caught a third defect: an element-
+addressed click that named NO `url` launched the fresh one-shot browser
+at about:blank, so the stale-target check (correctly) refused every
+time. First misread as another store failure; the store was fine. Fix
+(commit this section): the stored slot now also carries the page URL
+the table was read on (`_stored_element_url`), and the endpoint injects
+it into a click/fill/submit that names no url, BEFORE the read-only
+social guard and classification, so the fresh browser lands on the page
+the table describes (and a stored social-host page still gets the
+write-guard). Verified live: goto example.com -> `click element:1`
+with no url re-navigates from the stored page and clicks (its link
+target, iana.org, is unreachable from this VM's tunnel -- unrelated).
+
+### Per-band tier lock + free tier off (commit ebc02002, 2026-12-17)
+
+The lock is now PER BAND: `MODEL_TIER_OVERRIDE_<BAND>` (bands: low, mid,
+high, coding, bounty, vision) with `MODEL_TIER_OVERRIDE_UNTIL_<BAND>`
+epoch bound per band (empty = indefinite). JEV tier-gate escalations
+BYPASS the lock (contextvar `_JEV_ESCALATION_FLAG`; an escalated call
+dials the band's real row, never the pin; fail-closed low keeps the
+pin). Reasoning discipline + high-tier budget accrual match the raw
+rows too (`_reasoning_band_slugs`).
+
+LIVE: LOW/MID/HIGH/CODING/VISION pinned to
+`z-ai/glm-5.3-flash@straitly`; BOUNTY keeps its explicit
+`@provider:bounty` pin; sublow still bypasses (never spends). All five
+`tier_override_active` edges logged post-restart; verified the ask lane
+answers through the pin.
+
+FREE TIER OFF: `model_providers.json` `free_pool.enabled=false` -- the
+pool no longer serves ANY route (generic, declared, or aligned); paid
+picks + tier fallback ladder are the only lanes. Revert: set enabled
+back to true (mode was `free-first`). Post-restart verification: zero
+freepool rows in action_log after restart ts 1797482xxx (the pre-restart
+churn rows at 1797480291 predate the flip).
+
+### Deterministic work surfaces (commit c3303473) — 2026-12-17
+
+Eleven days of action_log (49,418 rows) were mined atel-style: find the
+commands that repeat verbatim across agents and turn them into
+deterministic server code. What changed, with the evidence that forced it:
+
+- `POST /api/sandbox/files` (new, read-only): `context` mode walks the
+  workspace budget-first (whole-file skips, oversize head+tail excerpts,
+  optional `priorities` read first, optional `patterns`), `paths` mode is
+  a per-path existence check, `list` mode is a top-level inventory. Every
+  response carries `now`/`nowIso`. Replaces the 508x context-dump shell
+  loop (14 agents), 130x phantom-asset probe (17 agents), 365x `ls -la`
+  context summaries, and 44+ `[ -f ] && echo PYEXISTS` scope probes --
+  each of those paid a container boot + Jev classify + agent round trip
+  for a pure host-side read; now zero of any.
+- Quality pipeline = ONE container: all steps run via a mounted driver
+  that stops at the first failing step (identical per-step result shapes
+  and action_log rows, steps carry `batched: true`), and the whole
+  server-built step set is classified ONCE instead of once per step.
+  ~370 verifies previously paid 6 boots + 6 Jev calls each. Docker-down
+  falls back to the old per-step path (Colab fallback preserved).
+- `read_library_file` accepts `paths` (up to 12 in one call, 50k char
+  total budget) and prepends a re-read note when the same agent re-reads
+  a file within 5 minutes (2447/5055 reads were such re-reads; the note
+  never withholds content). `search_library` zero-match replies list the
+  newest in-scope paths (58% of 2213 searches returned zero with nothing
+  to act on; search->search was 995 adjacent pairs); `/api/library/
+  search` returns the same list as `suggest`.
+- `activity_log` tool (workers + supervisor lane): rank-scoped READ-ONLY
+  own-history queries -- timeline (action filter, literal details search,
+  beforeId paging) and summary (counts by action over windowHours).
+  Previously the only log query surface was chief-of-staff-only.
+- `/api/execute` responses carry `now`/`nowIso` (45+ calls were nothing
+  but `date -u` freshness checks).
+
+Suites at commit: server 4682 passed, agents+village 2557 passed,
+driver fakes 68 passed. LIVE verified post-restart: context/existence
+modes return real workspace reads with `nowIso`; a 3-step pipeline ran
+in one container and stopped at the injected failure; activity_log
+timeline/summary read real rows. Known pre-existing failure unrelated to
+this commit: test_serve_plan_approvals PlanApprovalApi
+test_budget_and_route_errors fails on clean HEAD too.
+
+### Reputation pricing, library watercooler, pod-shop scoreboard (commits 210eb5d0, fbdce9c1) — 2026-12-17
+
+From the a16z Big Ideas 2027 assessment (tank strongest in agent-labor-
+market and firm-economics theses; three were buildable on existing
+machinery):
+
+- Track-record pricing: `rank_assignees` (core/policies.py) carries a
+  trailing-reliability term -- mean of REAL deliverable grades only
+  (fabricated fallbacks / gradeSuspect / auxiliary rubric excluded, same
+  rules as sim's `_agent_trailing_grade`). Activates at >=2 real grades,
+  proportional 4.0-weight delta around the 5.0 floor, soft preference
+  never a lock, new agents unpunished. Shadow mode logs the reasons
+  strings; flip `OPTIMIZATION_POLICY_MODE=apply` when the shadow log
+  looks sane.
+- Watercooler: `GET /api/library/serendipity?agentId=X&limit=2` returns
+  high-trail in-scope files the agent never read (own-read exclusion
+  from action_log; village + client-clearance filtered; files over
+  `SERENDIPITY_MAX_BYTES` = 200k skipped after the live feed surfaced a
+  53MB ingest corpus). `_gather_unified_context` appends a capped
+  "Chance encounters (not requested -- FYI only)" block, EXTERNAL_DATA
+  wrapped, degrading to '' on any failure.
+- Pod-shop scoreboard: the telegram digest gains a 24h per-agent
+  spend-vs-output section (tasks closed, chat spend, cost/closed card,
+  blocked count, CONCENTRATION flag at 50%+ of window spend). Pure
+  action_log SQL; expected on the next scheduled digest write.
+
+### Scheduled Ubuntu 24.04 -> 26.04 release upgrade (the PQC audit's [os] fix)
+
+The 2026-12-17 post-quantum audit (library/findings/post-quantum-audit-2026-12-17.md) put six RED
+rows on ONE fix: an OS release that carries OpenSSL 3.5+. Scheduled for 02:00 in the night of
+Sun Dec 20 -> Mon Dec 21 2026, as root at-job 1 (`sudo atq` to see, `sudo atrm 1` to cancel).
+
+What runs, in order (files in /home/ubuntu/upgrade-26.04/):
+
+- run-upgrade.sh: abort-sentinel check (touch /home/ubuntu/upgrade-26.04/ABORT to cancel), tank
+  health gate, fresh backups (pg_dump 274MB, repo git bundle, dpkg selections, pip freeze, .env),
+  telegram START notice, `systemctl stop think-tank.service`, noninteractive
+  `do-release-upgrade -f DistUpgradeViewNonInteractive`, POST-UPGRADE-PENDING marker, reboot.
+- tank-post-upgrade.service (enabled oneshot): on first boot, rebuilds the venv on a uv-managed
+  CPython 3.12 (toolchain pre-cached and pinned-requirements install PROVEN on this host on
+  2026-12-17; the distro python version is irrelevant), starts the tank, gates on /api/health for
+  2 min, telegrams SUCCESS or PARTIAL with log paths. The old venv is kept at
+  .venv-broken-2404-<date> rather than deleted.
+
+Post-upgrade follow-ups (telegram reminder included): re-add the tailscale and nodesource apt
+sources (do-release-upgrade disables third-party repos); both binaries keep running meanwhile.
+Expected PQC result: system OpenSSL 3.5+ clears the openssl, python, curl, pip and postgres-libpq
+RED rows; openssh on 26.04 carries mlkem768x25519; nodejs stays green. Re-run the audit's
+machine sweep after the window and diff the scorecard.
+
+Rollback story: no in-place rollback for a release upgrade (standard Ubuntu); the protection is
+the backup set plus the fact that the tank's own stack (docker containers, uv-managed python,
+repo) is OS-independent and re-hosting it on the new release is the path of least resistance.
+The operator's own laptop: the full-window hands-on fallback is running post-upgrade.sh's venv
+steps from a console if the tank health gate fails.

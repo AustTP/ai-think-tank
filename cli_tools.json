@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "comment": "Operator registry for the CLI transport. Stored at the repo root outside the statically served world/ tree. Each entry is an argv array, never a shell string. Extra model-supplied args are refused unless allow_args is true. read_only entries may run through read_cli; everything else needs run_cli and commit approval. env is non-secret literal config; env_from copies a parent environment variable.",
+  "tools": {
+    "git_status": {
+      "name": "Git status",
+      "description": "Show the repository working tree status.",
+      "enabled": false,
+      "command": ["git", "status", "--short"],
+      "cwd": ".",
+      "timeout_s": 15,
+      "max_output_bytes": 200000,
+      "read_only": true,
+      "allow_args": false
+    },
+    "git_diff_stat": {
+      "name": "Git diff stat",
+      "description": "Show a summary of unstaged changes.",
+      "enabled": false,
+      "command": ["git", "diff", "--stat"],
+      "cwd": ".",
+      "timeout_s": 15,
+      "max_output_bytes": 200000,
+      "read_only": true,
+      "allow_args": false
+    },
+    "usda_to_obj": {
+      "name": "Sand3D usda to obj",
+      "description": "Convert a Sand3D .usda asset already saved under library/ into a Wavefront OBJ (+MTL) beside it, for Blender import. Reports mesh count and real dimensions in metres. Input is confined to the Library.",
+      "enabled": true,
+      "command": [".venv/bin/python", "world/tools/usda_to_obj.py"],
+      "cwd": ".",
+      "timeout_s": 60,
+      "max_output_bytes": 20000,
+      "read_only": true,
+      "allow_args": true
+    }
+  }
+}

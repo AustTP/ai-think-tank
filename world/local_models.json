@@ -1,0 +1,25 @@
+{
+ "_notes": [
+  "Local model tiers (operator, 2026-11-26): repos and local ML runtimes that",
+  "serve jobs INSTEAD of an LLM band when the job fits. Operator-edited like",
+  "model_bands.json. Each entry: kind -> engine facts. A lane is live only",
+  "when enabled is true AND the binary is on PATH; any runtime failure cools",
+  "the lane down and the LLM band underneath answers instead. Local calls",
+  "log $0 spend. Nothing here fetches anything from the network.",
+  "",
+  "OCR engine history: tesseract (apt) until 2026-12-18, when the operator",
+  "swapped it for PP-OCRv6 Small via RapidOCR + onnxruntime",
+  "(requirements.txt: rapidocr, onnxruntime; models bundled in the wheel --",
+  "same no-network rule). The 'binary' is the in-repo shim world/tools/ppocr",
+  "(resolved relative to the repo by the loader): it works on the host and",
+  "inside the deployed container with no machine-level install."
+ ],
+ "ocr": {
+  "engine": "ppocr",
+  "binary": "tools/ppocr",
+  "enabled": true,
+  "timeoutS": 30,
+  "maxTextChars": 20000,
+  "notes": "PP-OCRv6 Small det/rec text extraction from screenshots (reads colored and inverted UI text tesseract garbled). Same positive-evidence contract: a visual check answers YES only when the expected phrase appears verbatim in the OCR text; anything else falls back to the vision tier. Typical run 2-4s, hence timeoutS 30."
+ }
+}
