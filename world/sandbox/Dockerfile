@@ -5,8 +5,9 @@ FROM python:3.12-slim
 # quality gate runs offline, deterministically, at every agent build -- pinned
 # to the exact versions the think tank's own repo gate uses (world/tests/run_all.sh).
 #
-# Build once on the host:
-#   docker build -t ai-think-tank-work-sandbox world/sandbox
+# Build once on the host, FROM THE REPO ROOT (2026-12-18: the context must
+# include requirements.txt for the baked-deps layer below):
+#   docker build -f world/sandbox/Dockerfile -t ai-think-tank-work-sandbox .
 # serve.py SANDBOX_IMAGE points at it.
 # flake8's own deps (pycodestyle/pyflakes/mccabe) are pinned too: an
 # unconstrained reinstall can pull plugin packages that crash inside flake8's
@@ -47,8 +48,8 @@ RUN python -m pip install --no-cache-dir playwright==1.60.0 patchright curl_cffi
     && python -m playwright install --with-deps chromium \
     && PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright-patchright python -m patchright install chromium \
     && chmod -R a+rX /opt/ms-playwright /opt/ms-playwright-patchright
-COPY browser_driver.py /opt/browser_driver.py
-COPY browser_cf.py /opt/browser_cf.py
+COPY world/sandbox/browser_driver.py /opt/browser_driver.py
+COPY world/sandbox/browser_cf.py /opt/browser_cf.py
 
 # Node.js for the JS half of the quality gate. wrq-8 asked for a vanilla-JS
 # simulation engine; the sandbox had no node, so `node --check`/`node --test`
@@ -83,5 +84,23 @@ RUN apt-get update && apt-get install -y ca-certificates curl gnupg git ffmpeg e
 # flake8/mypy/bandit/pytest/chromium layers above and only executes this one
 # pip install, instead of invalidating the whole build.
 RUN python -m pip install --no-cache-dir autopep8==2.3.1 pycodestyle==2.12.1 black==24.10.0
+
+# The repo's own runtime deps (2026-12-18, live task-41337): the image had the
+# lint/test toolchain but NOT the repo's requirements, so any worker command
+# that imported the tank's own code (`import serve` under world/) died with
+# ModuleNotFoundError: No module named 'fastapi' before doing any work. And
+# because every /api/execute call is a fresh `docker run --rm`, a pip install
+# one command had run was already gone by the next one -- workers either
+# rediscovered the install dance every run or crashed. Baking requirements.txt
+# here matches CI exactly (the change-lane preflight runs `python -m pytest`
+# after installing requirements.txt; pytest 9.0.3 supersedes the 7.4.0 above).
+# Build from the REPO ROOT so requirements.txt is in the context:
+#   docker build -f world/sandbox/Dockerfile -t ai-think-tank-work-sandbox .
+COPY requirements.txt /tmp/requirements.txt
+RUN python -m pip install --no-cache-dir -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+# world/serve.py assembles itself with cwd-relative sys.path inserts; a worker
+# cd'd anywhere under /workspace should still be able to `import serve`.
+ENV PYTHONPATH=/workspace/world:/workspace
 
 WORKDIR /workspace
