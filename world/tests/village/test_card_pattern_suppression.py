@@ -293,3 +293,54 @@ def test_legacy_ledger_entries_match_by_intersection():
     info = sim._card_pattern_suppressed(
         state, {'issueKey': 'DEV-205', 'title': 'alpha'}, now)
     assert info is not None and info['failures'] == 3
+
+
+def test_operator_freeze_lift_admits_minting(monkeypatch):
+    """2026-12-19: CARD_PATTERN_FREEZE_LIFT lifts a strict freeze early when
+    the operator has fixed the underlying contract defect (live: the work
+    sandbox image lacked the repo's requirements, so every worker died on
+    `import serve`; the fix shipped before the 24h window aged out)."""
+    now = int(time.time() * 1000)
+    state = {'tasks': {
+        'task-1': _failed('task-1', now, title='Land one PR dropping Muse from rotation'),
+        'task-2': _failed('task-2', now, title='Fix: Land one PR dropping Muse from rotation'),
+        'task-3': _failed('task-3', now, title='Fix: Land one PR dropping Muse from rotation'),
+    }}
+    task = {'title': 'Fix: Land one PR dropping Muse from rotation'}
+    with monkeypatch.context() as m:
+        m.setenv('CARD_PATTERN_FREEZE_LIFT', 'Land one PR')
+        assert sim._card_pattern_suppressed(state, task, now) is None
+    # without the valve the same ledger still freezes the pattern
+    info = sim._card_pattern_suppressed(state, task, now)
+    assert info is not None and info['failures'] == 3
+    # a valve naming a DIFFERENT pattern does not lift this one
+    with monkeypatch.context() as m:
+        m.setenv('CARD_PATTERN_FREEZE_LIFT', 'something else entirely')
+        info = sim._card_pattern_suppressed(state, task, now)
+        assert info is not None
+    # issue-keyed freezes lift by key fragment too
+    state_key = {'tasks': {
+        'task-1': _failed('task-1', now, issue='IRIS-7'),
+        'task-2': _failed('task-2', now, issue='IRIS-7'),
+        'task-3': _failed('task-3', now, issue='IRIS-7'),
+    }}
+    with monkeypatch.context() as m:
+        m.setenv('CARD_PATTERN_FREEZE_LIFT', 'iris-7')
+        assert sim._card_pattern_suppressed(
+            state_key, {'issueKey': 'IRIS-7', 'title': 'x'}, now) is None
+
+
+def test_freeze_lift_with_unset_or_blank_valve_changes_nothing(monkeypatch):
+    now = int(time.time() * 1000)
+    state = {'tasks': {
+        'task-1': _failed('task-1', now, title='Land one PR dropping Muse from rotation'),
+        'task-2': _failed('task-2', now, title='Fix: Land one PR dropping Muse from rotation'),
+        'task-3': _failed('task-3', now, title='Fix: Land one PR dropping Muse from rotation'),
+    }}
+    task = {'title': 'Fix: Land one PR dropping Muse from rotation'}
+    monkeypatch.delenv('CARD_PATTERN_FREEZE_LIFT', raising=False)
+    info = sim._card_pattern_suppressed(state, task, now)
+    assert info is not None and info['failures'] == 3
+    monkeypatch.setenv('CARD_PATTERN_FREEZE_LIFT', '   ')
+    info = sim._card_pattern_suppressed(state, task, now)
+    assert info is not None

@@ -519,11 +519,41 @@ def _card_pattern_failures(state, keys, now_ms, window_ms=None):
             for k, v in recent.items()]
 
 
+def _card_pattern_freeze_lifted(task):
+    """Operator valve (2026-12-19): CARD_PATTERN_FREEZE_LIFT names title
+    fragments whose pattern freeze the operator lifts early. The strict
+    freeze exists to stop minting a BROKEN contract; when the underlying
+    defect is fixed and deployed (live 2026-12-18/19: the work-sandbox
+    image lacked the repo's requirements, so worker acceptance runs died
+    on `import serve`), waiting out the full 24h window wastes a day of
+    the village. The operator names the fragment here; every lift is
+    logged with provenance, and the failures stay in the ledger."""
+    raw = os.environ.get('CARD_PATTERN_FREEZE_LIFT') or ''
+    if not raw.strip():
+        return False
+    needles = [s.strip().lower() for s in raw.split(',') if s.strip()]
+    if not needles:
+        return False
+    haystack = ' '.join([
+        str(task.get('title') or ''),
+        str(task.get('issueKey') or ''),
+    ] + [k for k in _card_pattern_keys(task)]).lower()
+    return any(n in haystack for n in needles)
+
+
 def _card_pattern_suppressed(state, task, now_ms):
     keys = _card_pattern_keys(task)
     if not keys:
         return None
     primary = keys[0] if keys[0].startswith('issue:') else keys[-1]
+    if _card_pattern_freeze_lifted(task):
+        try:
+            _log_governance(state, 'admin', 'card_pattern_lift_operator',
+                            {'key': primary,
+                             'title': str(task.get('title') or '')[:120]})
+        except Exception:
+            pass  # the lift itself must never block minting
+        return None
     # Strict tier (unchanged): three NON-transient failures in 24h freeze the
     # pattern -- a repeated contract defect, not infrastructure noise.
     strict = [f for f in _card_pattern_failures(state, keys, now_ms)
