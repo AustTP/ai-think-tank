@@ -4,6 +4,7 @@ library/renders/<agent>/, timeout handling, and ask-tool dispatch. All
 subprocess behavior is mocked -- CI has no blender binary."""
 
 import os
+import shutil
 import sys
 import unittest
 from unittest import mock
@@ -363,6 +364,83 @@ class AnimationMode(unittest.TestCase):
         self.assertIn("'/tmp/fake-library/renders/ada/", captured['wrapper'])
         self.assertIn('.mp4\'', captured['wrapper'])
         self.assertIn("file_format = 'FFMPEG'", captured['wrapper'])
+
+
+class OutputHardening(unittest.TestCase):
+    """2026-12-19, Baku evaluation: outputs must be new, and the resolved
+    write target must be the one place the lane is allowed to write -- a
+    scene script runs at full VM rights before the guardrails and can plant
+    symlinks the lane would otherwise write through."""
+
+    def test_refuses_existing_output(self):
+        import serve as bl
+        with mock.patch.object(bl, '_blender_gate',
+                               return_value=('/usr/bin/blender', None)), \
+             mock.patch.object(bl.os.path, 'lexists', return_value=True), \
+             mock.patch.object(bl, 'LIBRARY_DIR', '/tmp/fake-library'):
+            ok, out = bl._blender_render('ada', {'script': 'pass'})
+        self.assertFalse(ok)
+        self.assertIn('already exists', out['error'])
+        self.assertIn('new output name', out['error'])
+
+    def test_refuses_symlinked_agent_dir(self):
+        import serve as bl
+        import tempfile
+        root = tempfile.mkdtemp(prefix='blender-guard-')
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        os.makedirs(os.path.join(root, 'renders'))
+        elsewhere = os.path.join(root, 'elsewhere')
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(root, 'renders', 'ada'))
+        with mock.patch.object(bl, '_blender_gate',
+                               return_value=('/usr/bin/blender', None)), \
+             mock.patch.object(bl, 'LIBRARY_DIR', root):
+            ok, out = bl._blender_render('ada', {'script': 'pass'})
+        self.assertFalse(ok, out)
+        self.assertIn('not a real directory', out['error'])
+
+    def test_agent_id_is_sanitized_into_the_path(self):
+        import serve as bl
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen['wrapper'] = open(cmd[3], encoding='utf-8').read()
+            return mock.Mock(returncode=0, stdout='BLENDER_TANK_RENDER_DONE',
+                             stderr='')
+
+        real_exists = os.path.exists
+
+        def fake_exists(path):
+            return path.endswith('.png') or real_exists(path)
+
+        with mock.patch.object(bl, '_blender_gate',
+                               return_value=('/usr/bin/blender', None)), \
+             mock.patch.object(bl.subprocess, 'run', side_effect=fake_run), \
+             mock.patch.object(bl.os.path, 'exists', fake_exists), \
+             mock.patch.object(bl.os.path, 'getsize', return_value=1), \
+             mock.patch.object(bl, 'LIBRARY_DIR', '/tmp/fake-library'):
+            ok, out = bl._blender_render('../../etc', {'script': 'pass'})
+        self.assertTrue(ok, out)
+        # basename() already collapses traversal to a single segment: the
+        # write target stays inside library/renders/etc/, never /etc.
+        self.assertIn('renders' + os.sep + 'etc' + os.sep,
+                      seen['wrapper'].replace('/', os.sep))
+        self.assertTrue(
+            out['file'].replace(os.sep, '/').startswith('renders/etc/'))
+
+    def test_save_blend_lands_after_render_in_wrapper_and_payload(self):
+        ok, out, captured = RenderRun._run(
+            self, {'script': 'pass', 'output': 'suzanne', 'saveBlend': True})
+        self.assertTrue(ok, out)
+        wrapper = captured['wrapper']
+        render_at = wrapper.index('bpy.ops.render.render(write_still=True)')
+        save_at = wrapper.index('bpy.ops.wm.save_as_mainfile(filepath=')
+        done_at = wrapper.index("print('BLENDER_TANK_RENDER_DONE')")
+        self.assertLess(render_at, save_at)
+        self.assertLess(save_at, done_at)
+        self.assertTrue(out['blendFile'].endswith('.blend'))
+        self.assertIn('renders/ada/', out['blendFile'].replace(os.sep, '/'))
+        self.assertNotEqual(out['blendFile'], out['file'])
 
 
 class Wiring(unittest.TestCase):

@@ -92,7 +92,7 @@ def _agent_prints(stdout):
 
 
 def _build_wrapper(user_script, out_path, samples, res_x, res_y,
-                   animation=None):
+                   animation=None, save_path=None):
     """The executed wrapper: run the agent's scene code first, THEN force
     the guardrails and render exactly once. Forcing after user code means a
     scene that sets wild values still lands within caps, and the render
@@ -100,7 +100,16 @@ def _build_wrapper(user_script, out_path, samples, res_x, res_y,
     animation=(start, end, fps) adds the viseme-lane video mode (2026-12-05):
     the wrapper itself renders the frame range to FFMPEG MP4 -- agents can
     still not call bpy.ops.render.render, they just shape the scene; the
-    still render is skipped because a tank-managed animation replaces it."""
+    still render is skipped because a tank-managed animation replaces it.
+    save_path (2026-12-19, Baku evaluation) adds a post-render .blend
+    checkpoint of the built scene, so the next call can open it and keep
+    iterating instead of rebuilding from scratch -- the daemon-free version
+    of Baku's warm-session snapshots. The path is lane-computed, never
+    agent-supplied, so the save inherits the same confinement."""
+    save_line = ''
+    if save_path:
+        save_line = (f"bpy.ops.wm.save_as_mainfile(filepath={save_path!r}, "
+                     "compress=True)\n")
     if animation:
         start, end, fps = animation
         out_video = out_path[:-4] + '.mp4'
@@ -131,6 +140,7 @@ def _build_wrapper(user_script, out_path, samples, res_x, res_y,
             "scene.render.ffmpeg.constant_rate_factor = 'HIGH'\n"
             f"scene.render.filepath = {out_video!r}\n"
             "bpy.ops.render.render(animation=True)\n"
+            + save_line +
             "print('BLENDER_TANK_RENDER_DONE')\n"
         )
     return (
@@ -152,6 +162,7 @@ def _build_wrapper(user_script, out_path, samples, res_x, res_y,
         "scene.render.image_settings.file_format = 'PNG'\n"
         f"scene.render.filepath = {out_path!r}\n"
         "bpy.ops.render.render(write_still=True)\n"
+        + save_line +
         "print('BLENDER_TANK_RENDER_DONE')\n"
     )
 
@@ -198,15 +209,45 @@ def _blender_render(agent_id, args):
                                      f'and at most 480 (got {fstart}..{fend})')}
         animation = (fstart, fend, fps)
 
-    out_dir = os.path.join(LIBRARY_DIR, _BLENDER_RENDERS_SUBDIR, agent_id)
+    # Output-path hardening (2026-12-19, Baku evaluation): the scene script
+    # runs at full VM rights BEFORE the guardrails, so it can plant a
+    # symlink at the renders dir or the output path and make the lane's
+    # own write land somewhere else entirely (the local_file grant on
+    # library/ makes planting one trivial for an agent). Baku's fs.write
+    # defense is the model: refuse on lexical tricks, then compare the
+    # fully RESOLVED target against the one place writes are allowed, so
+    # symlinks and directory aliases cannot carry the write out of scope.
+    agent_clean = _safe_render_name(agent_id)
+    renders_root = os.path.realpath(
+        os.path.join(LIBRARY_DIR, _BLENDER_RENDERS_SUBDIR))
+    out_dir = os.path.join(LIBRARY_DIR, _BLENDER_RENDERS_SUBDIR, agent_clean)
+    expected_dir = os.path.join(renders_root, agent_clean)
+    if os.path.realpath(out_dir) != expected_dir:
+        return False, {'error': (f'renders directory for {agent_clean} is '
+                                 'not a real directory (symlinked or '
+                                 'aliased); refusing to render')}
     os.makedirs(out_dir, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     name = _safe_render_name(args.get('output'))
     ext = '.mp4' if animation else '.png'
     out_path = os.path.join(out_dir, f'{stamp}-{name}{ext}')
+    # Outputs must be new (Baku rule): a same-second re-render with the
+    # same name would silently clobber the previous take's evidence, and a
+    # symlink planted at the exact path would carry the write outside.
+    if os.path.lexists(out_path) or os.path.islink(out_path):
+        return False, {'error': (f'output already exists at {out_path}; '
+                                 'use a new output name (outputs are never '
+                                 'overwritten)')}
+    save_blend = bool(args.get('saveBlend'))
+    save_path = None
+    if save_blend:
+        save_path = out_path[:-len(ext)] + '.blend'
+        if os.path.lexists(save_path) or os.path.islink(save_path):
+            return False, {'error': (f'.blend checkpoint already exists at '
+                                     f'{save_path}; use a new output name')}
 
     wrapper = _build_wrapper(script, out_path, samples, res_x, res_y,
-                             animation=animation)
+                             animation=animation, save_path=save_path)
     tmpdir = tempfile.mkdtemp(prefix='blender-tank-')
     wrapper_path = os.path.join(tmpdir, 'scene_wrapper.py')
     try:
@@ -241,14 +282,24 @@ def _blender_render(agent_id, args):
         rel = os.path.relpath(out_path, LIBRARY_DIR)
         log_action(agent_id, 'blender_render', {
             'agent': agent_id, 'output': out_path, 'bytes': size,
-            'outcome': 'ok', 'elapsedS': elapsed})
-        return True, {
+            'outcome': 'ok', 'elapsedS': elapsed,
+            **({'blend': os.path.relpath(save_path, LIBRARY_DIR)}
+               if save_path else {})})
+        payload = {
             'ok': True, 'file': rel, 'bytes': size,
             'elapsedS': elapsed, 'samples': samples,
             'res': [res_x, res_y],
             'prints': _agent_prints(proc.stdout),
             'note': ('read it back with local_file scope '
                      '/tanklib, path "' + rel + '"')}
+        if save_path:
+            blend_rel = os.path.relpath(save_path, LIBRARY_DIR)
+            payload['blendFile'] = blend_rel
+            payload['note'] += ('. Scene checkpoint saved at "' + blend_rel
+                                + '": open it with '
+                                'bpy.ops.wm.open_mainfile in a later call '
+                                'and keep iterating instead of rebuilding')
+        return True, payload
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -260,6 +311,8 @@ def _blender_render_tool(agent_id, args):
     text = (f"Rendered library/{out['file']} ({out['bytes']} bytes, "
             f"{out['elapsedS']}s, samples {out['samples']}, "
             f"{out['res'][0]}x{out['res'][1]}). {out['note']}")
+    if out.get('blendFile'):
+        text += (f" Blend checkpoint: library/{out['blendFile']}.")
     prints = out.get('prints') or []
     if prints:
         text += ' Printed output: ' + ' | '.join(prints)[:1000]
