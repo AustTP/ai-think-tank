@@ -18,7 +18,7 @@ Everything caller-specific lives in a JSON config file (the tool is
 generic; the JSON is the operator's knob). Shape:
 
   {
-    "subs": ["Muse", "GrokBot"],          // required
+    "subs": ["example_sub"],               // required; [] = rotation empty
     "mode": "backfill",                    // "backfill" (default) or "daily"
     "start": "2026-09-01",                 // backfill: window start (UTC date)
     "end": "2026-12-15",                   // window end; default: now
@@ -61,8 +61,8 @@ TRIM_FIELDS = ('id', 'created_utc', 'title', 'selftext', 'score',
 SELFTEXT_MAX = 4000
 
 USAGE = ('usage: ingest_reddit.py <config.json>\n'
-         'config keys: subs (required), mode backfill|daily, start, end, '
-         'pullpush_until, output_dir')
+         'config keys: subs (required; [] retires the rotation), '
+         'mode backfill|daily, start, end, pullpush_until, output_dir')
 
 
 def _utc_date(text):
@@ -85,7 +85,7 @@ def _fetch_json(url, tries=3, delay=8.0):
     for attempt in range(1, tries + 1):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA})
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310  # https URL built from the tool s own config constants
                 return json.load(resp)
         except (urllib.error.HTTPError, urllib.error.URLError,
                 TimeoutError, OSError, json.JSONDecodeError) as exc:
@@ -265,8 +265,11 @@ def main():
     with open(sys.argv[1], encoding='utf-8') as f:
         cfg = json.load(f)
     if not cfg.get('subs'):
-        print(USAGE)
-        return 2
+        # An empty rotation retires the daily scan cleanly (operator
+        # 2026-12-19: Muse/GrokBot dropped from the news-desk rotation).
+        # A cron exit 0 keeps the run green; nothing is fetched.
+        print('no subs configured; rotation empty -- nothing to ingest')
+        return 0
     end = _utc_date(cfg['end']) if cfg.get('end') else \
         datetime.datetime.now(datetime.timezone.utc)
     start = (_utc_date(cfg['start']) if cfg.get('start') else
