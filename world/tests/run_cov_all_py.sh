@@ -53,4 +53,26 @@ if [ -n "$loose" ]; then
     "$PY" -m coverage "${PY_COV_ARGS[@]}" -m pytest $loose -q -p no:cacheprovider
 fi
 "$PY" -m coverage combine
-"$PY" -m coverage report --fail-under=90
+# The plain `--fail-under` exit says nothing about WHY the gate failed, and
+# log-triaging agents kept missing that coverage was the problem at all
+# (2026-12-20: an exit-1 after a 6,000-line table read as a mystery).
+# Parse the TOTAL line ourselves and, on failure, raise a GitHub Actions
+# error annotation that names the deficit and the worst offenders, so the
+# fix is "write tests for the top of this table", not a hunt.
+REPORT_FILE=$(mktemp)
+"$PY" -m coverage report | tee "$REPORT_FILE"
+rc=${PIPESTATUS[0]}
+STMTS=$(awk '$1=="TOTAL" && $2 ~ /^[0-9]+$/ {print $2}' "$REPORT_FILE")
+MISSING=$(awk '$1=="TOTAL" && $2 ~ /^[0-9]+$/ {print $3}' "$REPORT_FILE")
+PCT=$(awk '$1=="TOTAL" && $2 ~ /^[0-9]+$/ {printf "%.2f", 100*($2-$3)/$2}' "$REPORT_FILE")
+FLOOR=90
+if [ "$rc" -ne 0 ]; then
+    ALLOWED=$(( STMTS / 10 ))
+    DEFICIT=$(( MISSING - ALLOWED ))
+    echo "::error title=Coverage gate failed::Total coverage is ${PCT}% (${STMTS} statements, ${MISSING} uncovered) -- below the ${FLOOR}% floor by roughly ${DEFICIT} statements. Fix: write tests for the worst files below until missing drops by at least ${DEFICIT}."
+    echo "--- worst offenders (statements, missing, file) ---"
+    grep -vE '^-+$|^Name|^TOTAL|^\s*$' "$REPORT_FILE" \
+        | awk '{print $3, $2, $1}' | sort -rn | head -15
+fi
+rm -f "$REPORT_FILE"
+exit "$rc"

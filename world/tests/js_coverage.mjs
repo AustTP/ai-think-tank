@@ -136,6 +136,14 @@ const totalMiss = report.reduce((n, r) => n + r.miss, 0);
 const totalPct = (100 * totalHit) / Math.max(1, totalHit + totalMiss);
 console.log(`TOTAL ${totalPct.toFixed(1)}%  ${totalHit}/${totalHit + totalMiss}`);
 if (totalPct < 90) {
+  // Name the deficit and the worst files the same way the Python gate
+  // does: an annotation the triaging agent can act on directly.
+  const deficit = Math.max(0, totalMiss - Math.floor((totalHit + totalMiss) / 10));
+  const worst = [...report].sort((a, b) => b.miss - a.miss).slice(0, 10)
+    .map((r) => `${r.miss} ${r.url}`).join('; ');
+  console.error(`::error title=JS coverage gate failed::Total coverage is ${totalPct.toFixed(1)}% ` +
+    `(${totalHit + totalMiss} statements, ${totalMiss} missed) -- below the 90% floor by roughly ${deficit} statements. ` +
+    `Fix: add .mjs tests for the worst files: ${worst}`);
   console.error('JS coverage is below the 90% constitution floor');
   process.exit(1);
 }
