@@ -631,7 +631,11 @@ def _prestage_contract_files(task, stage_dir):
     Best-effort: any failure degrades to the ordinary authoring flow."""
     import hashlib
     try:
-        contract = _parse_deliverable_contract(task.get('instructions'))
+        # The workroom executor path strips task['instructions'] (it merges
+        # title + instructions into the backlog text), so a pressoffice
+        # contract card carries the contract in the TITLE. Try both.
+        contract = _parse_deliverable_contract(task.get('instructions')) \
+            or _parse_deliverable_contract(task.get('title'))
         digests = (contract or {}).get('digests') or {}
         source = (contract or {}).get('source') or ''
         if not digests or not source:
@@ -948,8 +952,11 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
                     # carries the machine-readable contract onto the task
                     # (whitelisted in the result channel) so the change lane
                     # can enforce requested file set + content digests
-                    # mechanically before push.
-                    _contract = _parse_deliverable_contract(task.get('instructions'))
+                    # mechanically before push. The workroom executor path
+                    # nulls instructions and merges them into the title, so
+                    # parse both.
+                    _contract = _parse_deliverable_contract(task.get('instructions')) \
+                        or _parse_deliverable_contract(task.get('title'))
                     if _contract:
                         result['deliverableContract'] = _contract
                     _commit_story_workspace(workspace, task.get('id'))
