@@ -943,3 +943,250 @@ class SelfReturnFromAVillage(unittest.TestCase):
         r = client().post('/api/villages-self/return-me',
                           headers={'X-Agent-Key': 'key-ghost'}, json={})
         self.assertEqual(r.status_code, 401, r.text)
+
+
+class CrossVillageGuards(unittest.TestCase):
+    """Body/shape guards on every token-gated surface, the post-mail
+    routing matrix, and both visit snapshots."""
+
+    def setUp(self):
+        os.environ['THINK_TANK_PARENT_TOKEN'] = 'tok-1'
+        self.addCleanup(os.environ.pop, 'THINK_TANK_PARENT_TOKEN', None)
+        self._state()
+        _register_village()
+        for name, val in (('log_action', lambda *a, **k: None),
+                          ('save_state_to_db', lambda s: None),
+                          ('check_rate_limit', lambda aid: True)):
+            p = unittest.mock.patch.object(serve, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+        with serve._db() as conn:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS villages_agents ('
+                ' village_id TEXT NOT NULL, agent_id TEXT NOT NULL,'
+                ' name TEXT, role TEXT, room TEXT, updated_at REAL,'
+                ' PRIMARY KEY (village_id, agent_id))')
+            conn.execute('DELETE FROM villages_agents')
+        serve._register_teams_tables()   # lazily creates the outbox table
+        with serve._db() as conn:
+            conn.execute('DELETE FROM villages_outbox WHERE village_id'
+                         ' IN ("north", "south")')
+
+    def _state(self, **extra):
+        st = {'agents': {'theo': {'mailbox': []},
+                         'ben': {'mailbox': []},
+                         'ora': {'mailbox': []}},
+              'agentRoster': [
+                  {'id': 'theo', 'isAdmin': True},
+                  {'id': 'ben', 'isDirector': True},
+                  {'id': 'ora', 'name': 'Ora', 'role': 'worker'}],
+              'teams': [{'id': 't1', 'name': 'Team One',
+                         'directorId': 'ben', 'members': ['ora']}],
+              'tasks': {'w1': {'id': 'w1', 'teamId': 't1',
+                               'status': 'working'},
+                        'w2': {'id': 'w2', 'teamId': 't1',
+                               'status': 'done'}},
+              'wiki': {'villageId': 'north-parent'},
+              'settings': {}, 'workQueue': [], 'sprints': {}}
+        st.update(extra)
+        self.st = st
+        return st
+
+    def _patch_state(self):
+        p1 = unittest.mock.patch.object(serve, '_state_begin',
+                                        return_value=self.st)
+        p2 = unittest.mock.patch.object(serve, '_state_abort',
+                                        return_value=None)
+        p1.start()
+        self.addCleanup(p1.stop)
+        p2.start()
+        self.addCleanup(p2.stop)
+
+    def test_teams_endpoint_guards_and_registration(self):
+        r = client().post('/api/villages/ghost/teams', headers=TOKEN,
+                          json={'teams': [{'teamId': 'a'}]})
+        self.assertEqual(r.status_code, 404)
+        r = client().post('/api/villages/north/teams', headers=TOKEN,
+                          content=b'{broken')
+        self.assertEqual(r.status_code, 400)
+        for body in ({}, {'teams': []}, {'teams': 'x'}):
+            r = client().post('/api/villages/north/teams', headers=TOKEN,
+                              json=body)
+            self.assertEqual(r.status_code, 400, body)
+            self.assertIn('non-empty list', r.json()['error'])
+        r = client().post('/api/villages/north/teams', headers=TOKEN,
+                          json={'teams': [{'teamId': 't1',
+                                           'directorId': 'ben'},
+                                          {'teamId': 't1',
+                                           'directorId': 'ora'},
+                                          {'teamId': ''},
+                                          None]})
+        self.assertEqual(r.status_code, 200)
+        # both t1 rows register; the SQL upsert keeps the last director
+        self.assertEqual(r.json()['registered'], ['t1', 't1'])
+        with serve._db() as conn:
+            did = conn.execute('SELECT director_id FROM villages_teams'
+                               ' WHERE team_id = "t1"').fetchone()[0]
+        self.assertEqual(did, 'ora')
+
+    def test_escalate_guards_and_caps(self):
+        r = client().post('/api/villages/north/escalate', headers=TOKEN,
+                          content=b'not json')
+        self.assertEqual(r.status_code, 400)
+        for body in ({}, {'items': []}, {'items': 'x'}):
+            r = client().post('/api/villages/north/escalate', headers=TOKEN,
+                              json=body)
+            self.assertEqual(r.status_code, 400, body)
+        self._patch_state()
+        r = client().post('/api/villages/north/escalate', headers=TOKEN,
+                          json={'items': [{'text': ''},
+                                          {'from': 'ora', 'text': 'help'},
+                                          {'taskId': 't5', 'text': 'plz'}]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['delivered'], 2)
+        texts = [m['text'] for m in self.st['agents']['theo']['mailbox']]
+        self.assertIn('[village north] ora (escalation): help', texts)
+        self.assertIn('[village north] village (escalation) (task t5): plz',
+                      texts)
+
+    def test_relay_brief_guards(self):
+        r = client().post('/api/villages/north/relay-brief', headers=TOKEN,
+                          json={'directorId': 'ben'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('directorId and text', r.json()['error'])
+        self._patch_state()
+        r = client().post('/api/villages/north/relay-brief', headers=TOKEN,
+                          json={'directorId': 'ben', 'text': 'b',
+                                'teamName': "Ben's Team"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {'ok': True, 'relayed': 'ben'})
+        box = self.st['agents']['ben']['mailbox']
+        self.assertEqual(box[-1]['title'],
+                         "Supervisor brief (village north): Ben's Team")
+
+    def test_relay_card_guards_and_defaults(self):
+        r = client().post('/api/villages/north/relay-card', headers=TOKEN,
+                          content=b'{')
+        self.assertEqual(r.status_code, 400)
+        r = client().post('/api/villages/north/relay-card', headers=TOKEN,
+                          json={'cards': 'x'})
+        self.assertEqual(r.status_code, 400)
+        self._patch_state()
+        r = client().post('/api/villages/north/relay-card', headers=TOKEN,
+                          json={'cards': ['not-a-dict', {'title': 'T'}]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['queued'], 1)
+        card = self.st['workQueue'][0]
+        self.assertEqual((card['villageId'], card['priority']),
+                         ('north', 'high'))
+        # no queue in state: one is created
+        self.st.pop('workQueue')
+        r = client().post('/api/villages/north/relay-card', headers=TOKEN,
+                          json={'cards': [{'title': 'T2'}]})
+        self.assertEqual(r.json()['queued'], 1)
+        self.assertEqual(self.st['workQueue'][0]['villageId'], 'north')
+
+    def test_inbox_unknown_village_404(self):
+        r = client().get('/api/villages/ghost/inbox', headers=TOKEN)
+        self.assertEqual(r.status_code, 404)
+
+    def test_deliver_to_org_skips_incomplete_rows(self):
+        serve._village_deliver_to_org('north', [
+            {'to': '', 'text': 'x'}, {'to': 'ora', 'text': ''},
+            None, {'to': 'ora', 'text': 'do the thing',
+                   'kind': 'brief'}])
+        r = client().get('/api/villages/north/inbox', headers=TOKEN)
+        items = r.json()['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['to'], 'ora')
+        self.assertEqual(items[0]['kind'], 'brief')
+
+    def test_post_mail_guards_and_routing_matrix(self):
+        r = client().post('/api/villages/north/post', headers=TOKEN,
+                          json={'to': 'ora'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('to and text', r.json()['error'])
+        self._patch_state()
+        # parent-homed recipient -> mailbox
+        r = client().post('/api/villages/north/post', headers=TOKEN,
+                          json={'to': 'ben', 'text': 'hello'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['routed'], 'parent')
+        self.assertIn('north (village north): hello',
+                      self.st['agents']['ben']['mailbox'][-1]['text'])
+        # unknown recipient -> 404
+        r = client().post('/api/villages/north/post', headers=TOKEN,
+                          json={'to': 'ghost', 'text': 'x'})
+        self.assertEqual(r.status_code, 404)
+        # village-homed recipient -> their outbox
+        with serve._db() as conn:
+            conn.execute(
+                'INSERT INTO villages_agents (agent_id, village_id)'
+                ' VALUES ("ven", "south")')
+        r = client().post('/api/villages/north/post', headers=TOKEN,
+                          json={'to': 'ven', 'text': 'hi'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['routed'], 'village:south')
+        r = client().get('/api/villages/south/inbox', headers=TOKEN)
+        self.assertEqual(r.json()['items'][0]['to'], 'ven')
+
+    def test_post_mail_refuses_the_sending_village(self):
+        with serve._db() as conn:
+            conn.execute(
+                'INSERT INTO villages_agents (agent_id, village_id)'
+                ' VALUES ("ven", "north")')
+        r = client().post('/api/villages/north/post', headers=TOKEN,
+                          json={'to': 'ven', 'text': 'hi'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('mail locally', r.json()['error'])
+
+    def test_visit_view_proxies_the_snapshot(self):
+        r = client().get('/api/villages/ghost/visit', headers=TOKEN)
+        self.assertEqual(r.status_code, 404)
+        snapshot = {'rooms': {'lab': []}}
+
+        class _Resp(object):
+            def __init__(self, payload):
+                self._payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return serve.json.dumps(snapshot).encode()
+
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 return_value=_Resp(snapshot)):
+            r = client().get('/api/villages/north/visit', headers=TOKEN)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['villageId'], 'north')
+        self.assertEqual(r.json()['rooms'], {'lab': []})
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 side_effect=RuntimeError('dns')):
+            r = client().get('/api/villages/north/visit', headers=TOKEN)
+        self.assertEqual(r.status_code, 502)
+        self.assertIn('unreachable', r.json()['error'])
+
+    def test_self_visit_view_shapes_rooms_teams_and_open_work(self):
+        with unittest.mock.patch.object(serve, 'VILLAGE_MODE', False):
+            r = client().get('/api/villages-self/visit', headers=TOKEN)
+        self.assertEqual(r.status_code, 404)
+        self._patch_state()
+        self.st['agents']['ora']['inRoom'] = 'lab'
+        self.st['agents']['ora']['busy'] = True
+        self.st['agents']['ben'].pop('inRoom', None)
+        with unittest.mock.patch.object(serve, 'VILLAGE_MODE', True):
+            r = client().get('/api/villages-self/visit', headers=TOKEN)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        lab = body['rooms']['lab']
+        self.assertEqual(lab[0]['id'], 'ora')
+        self.assertTrue(lab[0]['busy'])
+        unplaced = body['rooms'].get('unplaced', [])
+        self.assertTrue(any(m['id'] == 'ben' for m in unplaced))
+        self.assertEqual(body['openByTeam'], {'t1': 1})   # w2 is done
+        self.assertEqual(body['teams'][0]['members'], 1)
+        self.assertEqual(body['wiki'], 'north-parent')
