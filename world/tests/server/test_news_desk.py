@@ -309,5 +309,167 @@ class NewsDeskTests(unittest.TestCase):
             serve.NEWS_KEEP_LIMIT)
 
 
+class NewsDeskEndpointGuards(unittest.TestCase):
+    """Session guards, judge fall-throughs, candidates hygiene, desk-pass
+    budget branches, the background loop, and the /api/news surfaces."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_file, self.conn = _tmp_db_ctx(self.tmp.name)
+        ctx = mock.patch.object(serve, 'DB_PATH', self.db_file)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.addCleanup(self.conn.close)
+        self.addCleanup(self.tmp.cleanup)
+
+    def _session(self, ok=True):
+        return mock.patch.object(serve, 'verify_session', return_value=ok)
+
+    def _insert(self, item):
+        self.conn.execute(
+            'INSERT INTO news_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (item['id'], item['url'], item['title'], item['excerpt'],
+             item['feed_id'], serve.json.dumps(item['topics']),
+             item['item_class'], item['confidence'], item['cost'],
+             item['score'], item['first_seen'], item['status'], None, None))
+        self.conn.commit()
+
+    def test_endpoints_require_a_session(self):
+        async def _go():
+            return await serve.news_desk(_req({}, cookies={}))
+        with self._session(ok=False):
+            resp = asyncio.run(_go())
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn('operator session', resp.body.decode())
+
+    def test_desk_listing_shapes_topics_and_age(self):
+        self._insert(_item())
+        async def _go():
+            return await serve.news_desk(_req({}, cookies={'s': '1'}))
+        with self._session():
+            resp = asyncio.run(_go())
+        self.assertEqual(resp.status_code, 200)
+        body = serve.json.loads(resp.body)
+        row = body['items'][0]
+        self.assertEqual(row['topics'], ['post-quantum'])
+        self.assertGreaterEqual(row['ageMin'], 0)
+        self.assertEqual(body['taste'], {})
+
+    def test_vote_endpoint_guards(self):
+        async def _go(vote):
+            return await serve.news_vote(_req({'itemId': 'u1',
+                                               'vote': vote},
+                                              cookies={'s': '1'}))
+        with self._session(), \
+                mock.patch.object(serve, 'log_action'):
+            resp = asyncio.run(_go('maybe'))
+            self.assertEqual(resp.status_code, 400)
+            resp = asyncio.run(_go('like'))
+            self.assertEqual(resp.status_code, 404)   # unknown item
+            self._insert(_item())
+            resp = asyncio.run(_go('like'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(serve.json.loads(resp.body)['ok'])
+
+    def test_assign_endpoint_guards(self):
+        async def _go():
+            return await serve.news_assign(_req({'itemId': 'ghost'},
+                                                cookies={'s': '1'}))
+        with self._session(), \
+                mock.patch.object(serve, 'get_state_from_db',
+                                  return_value={'workQueue': []}):
+            resp = asyncio.run(_go())
+        self.assertEqual(resp.status_code, 404)
+
+    def test_judge_invalid_choice_fails_closed(self):
+        calls = []
+        with mock.patch.object(
+                serve, '_call_openrouter_decision_sync',
+                side_effect=lambda *a: calls.append(a)), \
+                mock.patch.object(serve, '_jev_choice',
+                                  return_value=('not-a-class', 0.9, 0.01)), \
+                mock.patch.object(serve, 'log_action'):
+            item_class, confidence, cost = serve._news_judge(
+                {'title': 'T', 'summary': 'S'})
+        self.assertEqual((item_class, confidence), ('unjudged', 0.0))
+        self.assertEqual(cost, 0.01)
+
+    def test_candidates_skip_stale_titles_and_dupes(self):
+        fresh_ms = serve.time.time() * 1000 - 1000
+        old_ms = fresh_ms - (serve.NEWS_CANDIDATE_WINDOW_MS + 60000)
+        ring = {
+            'f1': [{'title': 'A', 'link': 'https://x/a', 'ts': fresh_ms},
+                   {'title': 'A', 'link': 'https://x/a', 'ts': fresh_ms},
+                   {'title': '', 'link': 'https://x/e', 'ts': fresh_ms},
+                   {'title': 'Stale', 'link': 'https://x/s', 'ts': old_ms},
+                   {'title': 'No link', 'link': '', 'ts': fresh_ms}],
+            'f2': [{'title': 'A', 'link': 'https://x/a', 'ts': fresh_ms}],
+        }
+        with mock.patch.object(serve, '_RSS_BUFFER', ring), \
+                mock.patch.object(serve, '_rss_recent',
+                                  side_effect=lambda fid, max_items=0:
+                                  ring[fid]):
+            out = serve._news_candidates()
+        links = [c['link'] for c in out]
+        self.assertEqual(len([l for l in links if l == 'https://x/a']), 1)
+        self.assertNotIn('https://x/s', links)
+        self.assertTrue(any(l.startswith('nolink:') for l in links))
+        # oldest first
+        self.assertTrue(out[0]['ts'] <= out[-1]['ts'])
+
+    def test_desk_pass_budget_and_log(self):
+        fresh_ms = serve.time.time() * 1000
+        with mock.patch.object(
+                serve, '_news_candidates',
+                return_value=[{'feed_id': 'f', 'title': 'T%d' % i,
+                               'link': 'https://x/%d' % i, 'summary': '',
+                               'topics': [], 'ts': fresh_ms}
+                              for i in range(3)]), \
+                mock.patch.object(
+                    serve, '_news_judge',
+                    side_effect=lambda it: ('signal', 0.8, 0.01)), \
+                mock.patch.object(serve, 'NEWS_JUDGE_BUDGET', 2), \
+                mock.patch.object(serve, 'log_action') as la:
+            out = serve._news_desk_pass()
+        self.assertEqual(out, {'judged': 2, 'kept': 2})
+        la.assert_called_once()   # kept > 0 emits the pass log
+
+    def test_desk_pass_no_candidates_and_known_items(self):
+        with mock.patch.object(serve, '_news_candidates',
+                               return_value=[]):
+            self.assertEqual(serve._news_desk_pass(),
+                             {'judged': 0, 'kept': 0})
+        # news_items.id is the LINK (see _news_upsert); seed the known row
+        self._insert(_item(id='https://example.test/a'))
+        with mock.patch.object(
+                serve, '_news_candidates',
+                return_value=[{'feed_id': 'arxiv_cs_cr', 'title': 'A paper',
+                               'link': 'https://example.test/a',
+                               'summary': '', 'topics': [],
+                               'ts': serve.time.time() * 1000}]):
+            self.assertEqual(serve._news_desk_pass(),
+                             {'judged': 0, 'kept': 0})
+
+    def test_desk_loop_survives_pass_failures(self):
+        with mock.patch.object(
+                serve, '_news_desk_pass',
+                side_effect=[RuntimeError('boom'), {'judged': 0,
+                                                    'kept': 0}]), \
+                mock.patch.object(serve, 'log_action') as la, \
+                mock.patch.object(serve.asyncio, 'sleep',
+                                  side_effect=RuntimeError('stop')) as sl:
+            with self.assertRaises(RuntimeError):
+                asyncio.run(serve._news_desk_loop())
+        self.assertEqual(la.call_count, 1)   # the boom was logged
+        self.assertEqual(sl.call_count, 1)
+
+    def test_pin_token_endpoint_requires_session(self):
+        async def _go():
+            return await serve.news_pin_token(_req({}, cookies={}))
+        with self._session(ok=False):
+            resp = asyncio.run(_go())
+        self.assertEqual(resp.status_code, 403)
+
+
 if __name__ == '__main__':
     unittest.main()
