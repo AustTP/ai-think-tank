@@ -202,16 +202,20 @@ class ContractEnforcement(unittest.TestCase):
             unittest.mock.patch.object(serve, 'log_action'):
             serve._change_lane_process(dict(
                 _J, deliverableContract=contract))
-        return [c for c in rec if c[0] == 'PUT' and '/merge' in c[1]]
+        merges = [c for c in rec if c[0] == 'PUT' and '/merge' in c[1]]
+        return merges, rec
 
     def test_satisfied_contract_merges(self):
-        merges = self._run(
+        merges, rec = self._run(
             {'requestedFiles': ['world/tools/report.py'],
              'digests': {}}, 'content\n')
-        self.assertEqual(len(merges), 1)
+        self.assertEqual(
+            len(merges), 1,
+            f'no merge; rec={rec} capCount={serve._CHANGE_LANE_COUNT} '
+            f'day={serve._CHANGE_LANE_DAY}')
 
     def test_missing_requested_file_blocks(self):
-        merges = self._run(
+        merges, _rec = self._run(
             {'requestedFiles': ['world/tools/other.py'],
              'digests': {}}, 'content\n')
         self.assertEqual(merges, [])
