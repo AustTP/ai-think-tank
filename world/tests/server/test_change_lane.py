@@ -17,17 +17,30 @@ _J = {'taskId': 'task-12345', 'title': 'Fix a thing', 'agent': 'ruth',
       'queuedAt': 0.0}
 
 
-def _git(code=False):
-    """Side effects in gate order: fetch / rev-list / rev-parse HEAD /
-    status --porcelain (candidate-commit check; CLEAN so the auto-commit
-    add/commit pair does not fire) / gate diff --name-only /
-    [code tier: in-sandbox pytest] / push / full diff --name-only (legacy
-    shape some asserts still read)."""
+def _git(code=False, machinery=False):
+    """Side effects in gate order (always-rebuild flow, 2026-12-20):
+    fetch / rev-list --count / rev-parse HEAD / status --porcelain
+    (candidate-commit check; CLEAN so the auto-commit pair does not fire) /
+    rev-parse HEAD (re-derive) / merge-base / tree diff --binary patch
+    (non-empty so the rebuild proceeds; the apply step is mocked) /
+    checkout --detach / apply / add -A / commit / rev-parse HEAD
+    (post-rebuild) / diff --name-only (deliverable paths) /
+    [code tier: pytest slice] / push / full diff (legacy shape some asserts
+    still read). machinery=True lifts a runtime file, which the lane holds
+    for operator review even on a Jev approve (2026-12-20 machinery tier)."""
     names = 'README.md\nworld/tests/test_x.py'
     if code:
+        names = 'world/agents/notes.py'
+    if machinery:
         names = 'world/server/serve.py'
+    first = names.split('\n')[0]
+    patch = (f'diff --git a/{first} b/{first}\n'
+             'new file mode 100644\nindex 0000000..e69de29\n'
+             f'--- /dev/null\n+++ b/{first}\n@@ -0,0 +1 @@\n+change\n')
     steps = [
         (0, '0'), (0, '1'), (0, 'abc123'), (0, ''),
+        (0, 'abc123'), (0, 'abc123'), (0, patch),
+        (0, ''), (0, ''), (0, ''), (0, ''), (0, 'def456'),
         (0, names),
     ]
     if code:
@@ -206,6 +219,13 @@ class ChangeLaneProcess(unittest.TestCase):
         rec = self._run(git=_git(code=True), jev=('approve', 0.95, 0.01))
         self.assertEqual(len(self._merges(rec)), 1)
 
+    def test_code_tier_machinery_approve_holds_for_operator(self):
+        # Machinery tier (2026-12-20): a runtime-file PR never auto-merges,
+        # even on a Jev approve -- it stays open for operator review.
+        rec = self._run(git=_git(machinery=True), jev=('approve', 0.95, 0.01))
+        self.assertEqual(self._merges(rec), [])
+        self.assertFalse(self._closes(rec))
+
     def test_code_tier_jev_deny_closes_pr(self):
         rec = self._run(git=_git(code=True), jev=('deny', 0.95, 0.01))
         self.assertEqual(len(self._merges(rec)), 0)
@@ -313,6 +333,14 @@ class ChangeLaneProcess(unittest.TestCase):
                 return (0, 'ok')
             if '--count' in args:
                 return (0, '2')
+            if '--binary' in args:
+                # The tree diff the rebuild applies must be a non-empty
+                # patch (the apply step itself is mocked, so the body
+                # never touches git).
+                return (0, 'diff --git a/world/server/serve.py '
+                           'b/world/server/serve.py\nnew file mode 100644\n'
+                           '--- /dev/null\n+++ b/world/server/serve.py\n'
+                           '@@ -0,0 +1 @@\n+change\n')
             if args and args[-1] == 'HEAD':
                 return (0, 'abc123')
             if '--name-only' in args:
