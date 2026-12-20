@@ -75,8 +75,13 @@ class VerifyPageState(unittest.TestCase):
                       qs['choice']['instructions'])
 
     def test_no_verdict(self):
+        # The decisions call MUST be mocked: on CI it reaches the real
+        # OpenRouter endpoint and 401s into the soft-failure path.
         with unittest.mock.patch.object(serve, '_jev_model',
                                         return_value='m'), \
+                unittest.mock.patch.object(
+                    serve, '_call_openrouter_decision_sync',
+                    return_value={}), \
                 unittest.mock.patch.object(
                     serve, '_jev_choice',
                     return_value=('no', 0.7, 0.0)):
@@ -89,6 +94,9 @@ class VerifyPageState(unittest.TestCase):
     def test_unrecognized_verdict(self):
         with unittest.mock.patch.object(serve, '_jev_model',
                                         return_value='m'), \
+                unittest.mock.patch.object(
+                    serve, '_call_openrouter_decision_sync',
+                    return_value={}), \
                 unittest.mock.patch.object(
                     serve, '_jev_choice',
                     return_value=('maybe', 0.3, 0.0)):
