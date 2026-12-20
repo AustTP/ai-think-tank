@@ -544,6 +544,68 @@ def _commit_story_workspace(workspace, task_id=None):
         print(f'[story-commit] {workspace}: {error}')
 
 
+def _parse_deliverable_contract(instructions):
+    """Machine-readable deliverable contract (operator, 2026-12-19, fidelity
+    hole 1: Jev verifies function, not intent). Task instructions MAY declare
+    the exact file set -- and per-file content digests -- the deliverable
+    must contain:
+
+        [deliverable-contract]
+        requested-files:
+            world/tools/ingest_reddit.py
+            world/tests/tools/test_ingest_reddit_rotation.py
+        digests:
+            world/tools/ingest_reddit.py sha256=<64-hex>
+        [/deliverable-contract]
+
+    The change lane enforces this mechanically before push (missing file or
+    digest mismatch -> send-back to the author). Absence of the block is no
+    contract, not a failure. Returns {'requestedFiles': [...],
+    'digests': {...}} or None. Digests are computed over the raw file bytes
+    (LF, no trailing-newline games)."""
+    if not instructions:
+        return None
+    lines = str(instructions).splitlines()
+    try:
+        start = next(i for i, ln in enumerate(lines)
+                     if ln.strip() == '[deliverable-contract]')
+        end = next(i for i, ln in enumerate(lines)
+                   if i > start and ln.strip() == '[/deliverable-contract]')
+    except StopIteration:
+        return None
+    section = None
+    requested, digests = [], {}
+    for line in lines[start + 1:end]:
+        s = line.strip()
+        if not s or s.startswith('#'):
+            continue
+        head = s.rstrip(':').lower()
+        if head == 'requested-files':
+            section = 'files'
+            continue
+        if head == 'digests':
+            section = 'digests'
+            continue
+        if section == 'files' and '/' in s and not s.startswith(('sha256', 'http')):
+            requested.append(s)
+        elif section == 'digests' and '/' in s:
+            parts = s.split()
+            path = parts[0]
+            hexs = ''
+            for piece in parts[1:]:
+                if piece.lower().startswith('sha256='):
+                    hexs = piece.split('=', 1)[1].lower()
+            if path and len(hexs) == 64 \
+                    and all(c in '0123456789abcdef' for c in hexs):
+                digests[path] = hexs
+    contract = {}
+    if requested:
+        contract['requestedFiles'] = requested[:24]
+    if digests:
+        contract['digests'] = dict(list(digests.items())[:24])
+    return contract or None
+
+
 def _tree_manifest(path):
     """Relative path -> sha256 for every regular file in `path`, skipping the
     same caches the workspace copy skips. Used to prove a coding turn actually
@@ -794,6 +856,14 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
                         str(stage.original), str(stage.directory), changed)
                     result['previousWorkspace'] = stage.publish()
                     result['codePublished'] = True
+                    # Deliverable contract (operator, 2026-12-19): publish
+                    # carries the machine-readable contract onto the task
+                    # (whitelisted in the result channel) so the change lane
+                    # can enforce requested file set + content digests
+                    # mechanically before push.
+                    _contract = _parse_deliverable_contract(task.get('instructions'))
+                    if _contract:
+                        result['deliverableContract'] = _contract
                     _commit_story_workspace(workspace, task.get('id'))
                     result['sourceDigest'] = work_reuse.tree_digest(str(stage.original))
                     result['note'] = str(result.get('note') or '') + ' | validated staged changes published'

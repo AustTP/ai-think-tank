@@ -240,8 +240,14 @@ def _change_lane_on_task_completed(task, agent_id):
     job = {'taskId': task.get('id') or task.get('taskId'),
            'title': (task.get('title') or '')[:160],
            'agent': agent_id or 'unknown',
+           'room': task.get('room'),
            'reviewOf': task.get('reviewOf'),
+           'deliverableContract': (task.get('deliverableContract')
+                                   if isinstance(task.get('deliverableContract'),
+                                                 dict) else None),
            'queuedAt': time.time()}
+    if not job['deliverableContract']:
+        job.pop('deliverableContract')
     if _CHANGE_LANE_ENQ_LOCK is None:
         import threading
         _CHANGE_LANE_ENQ_LOCK = threading.Lock()
@@ -250,6 +256,55 @@ def _change_lane_on_task_completed(task, agent_id):
     log_action(agent_id or 'system', 'change_lane_enqueued',
                {'taskId': job['taskId'], 'title': job['title']}, authorized=True)
     return job
+
+
+def _change_lane_send_back(job, reason):
+    """Self-correction (operator, 2026-12-19, "the tank should notice on its
+    own"): a lift the lane blocks or withholds (red CI, missing contract
+    file, digest mismatch) is the SAME quality failure class the completion
+    gate produces, so it routes through the same send-back machinery: mint
+    the standard Fix card pinned to the card's own author (reviewOf), with
+    the concrete failure as coaching text. The repair-loop caps and
+    pattern suppression in queue_work apply unchanged, so a broken branch
+    cannot churn fix cards forever. Best-effort: if state is unavailable,
+    the change_lane_* log rows remain the durable record."""
+    try:
+        import sim as _simkit
+        task_id = job.get('taskId')
+        author = job.get('agent')
+        if not task_id or not author or author == 'unknown':
+            return
+        state = get_state_from_db()
+        if not state:
+            return
+        instructions = (
+            f'Your deliverable "{str(job.get("title") or "")[:120]}" was sent '
+            f'back by the change lane. What failed: {str(reason)[:400]}. Fix it '
+            'so change-lane CI and review pass, then publish again from the '
+            'same workspace.')
+        _simkit.queue_work(state, [{
+            'title': ('Fix: ' + str(job.get('title') or '')[:130])[:140],
+            'room': job.get('room'),
+            'instructions': instructions,
+            'taskType': 'code',
+            'deliverable': 'code',
+            'reviewOf': task_id,
+            'reviewAuthorId': author,
+            'assignedTo': author,
+            'priority': 2,  # WORK_PRIORITY['high'] (sim_helpers); lane runs
+            # outside the sim namespace, so the literal avoids the import
+        }])
+        save_state_to_db(state)
+        log_action('system', 'change_lane_send_back',
+                   {'taskId': task_id, 'author': author,
+                    'reason': reason[:160]}, authorized=True)
+    except Exception as e:  # noqa: BLE001 -- never break the lifter
+        try:
+            log_action('system', 'change_lane_send_back_failed',
+                       {'taskId': (job or {}).get('taskId'),
+                        'reason': str(e)[:160]}, authorized=True)
+        except Exception:
+            pass
 
 
 def _change_lane_wait_ci(head_sha):
@@ -579,6 +634,54 @@ def _change_lane_process_inner(job):
          'library/'])
     paths = [p for p in diff_text.splitlines() if p.strip()]
     risk = change_lane_classify(paths)
+    # Deliverable contract (operator, 2026-12-19, fidelity hole): when the
+    # card declares a machine-readable contract, the lane enforces it
+    # MECHANICALLY before any CI/review spend. Every requested file must
+    # appear in the diff, and every declared content digest must match the
+    # candidate blob (git show HEAD:<path>, LF files). A violation is a
+    # send-back to the author, exactly like a red local slice. Absence of a
+    # contract is not a failure -- the contract is opt-in by the request.
+    _contract = job.get('deliverableContract') \
+        if isinstance(job.get('deliverableContract'), dict) else {}
+    _req_files = [p for p in (_contract.get('requestedFiles') or [])
+                  if isinstance(p, str) and p.strip()]
+    _digests = {str(k): str(v) for k, v in
+                (_contract.get('digests') or {}).items()} \
+        if isinstance(_contract.get('digests'), dict) else {}
+    if _req_files or _digests:
+        _paths_set = set(paths)
+        _missing = [p for p in _req_files if p not in _paths_set]
+        _missing += [p for p in _digests if p not in _paths_set
+                     and p not in set(_req_files)]
+        if _missing:
+            _reason = ('deliverable contract: requested file(s) missing '
+                       'from the diff: ' + ', '.join(_missing[:6]))
+            if not fastlane:
+                _CHANGE_LANE_COUNT += 1
+            log_action('system', 'change_lane_manifest_gap',
+                       {**job, 'missing': _missing[:6]}, authorized=True)
+            _change_lane_send_back(job, _reason)
+            return
+        import hashlib
+        _bad = []
+        for _path, _hex in _digests.items():
+            if _path not in _paths_set:
+                continue  # already caught by the manifest check
+            rc_b, blob = _change_lane_run(
+                ['git', '-C', sandbox, 'show', f'HEAD:{_path}'], timeout=60)
+            _digest = hashlib.sha256(
+                blob.encode('utf-8', 'replace')).hexdigest() if rc_b == 0 else ''
+            if not _digest or _digest != _hex.lower():
+                _bad.append(_path)
+        if _bad:
+            _reason = ('deliverable contract: content digest mismatch for '
+                       + ', '.join(_bad[:6]))
+            if not fastlane:
+                _CHANGE_LANE_COUNT += 1
+            log_action('system', 'change_lane_digest_mismatch',
+                       {**job, 'files': _bad[:6]}, authorized=True)
+            _change_lane_send_back(job, _reason)
+            return
     if risk == 'docs':
         log_action('system', 'change_lane_local_tests',
                    {**job, 'skipped': 'docs-only diff'}, authorized=True)
@@ -694,10 +797,17 @@ def _change_lane_process_inner(job):
     if verdict_ci != 'green':
         _change_lane_pr_comment(
             number, f'CI verdict: **{verdict_ci}** -- merge withheld by lane '
-                    f'policy; the card owner can push a fix.')
+                    f'policy; a Fix card was minted for the card author.')
         log_action('system', 'change_lane_withheld',
                    {'taskId': job['taskId'], 'pr': number, 'ci': verdict_ci},
                    authorized=True)
+        # Self-correction (operator, 2026-12-19, "the tank should notice on
+        # its own"): a red CI was previously a log row nobody consumed until
+        # the hourly scan. Route it through the same send-back machinery as
+        # the completion gate's red pipeline: the author gets a pinned Fix
+        # card naming the failing PR.
+        _change_lane_send_back(
+            job, f'change-lane CI {verdict_ci} on PR #{number}')
         return
     if risk == 'docs':
         _change_lane_merge(number, 'AUTO-MERGE (docs/tests tier): green CI, '
@@ -708,7 +818,18 @@ def _change_lane_process_inner(job):
     # Code tier: Jev quorum over the diff excerpt.
     rc, full_diff = _change_lane_run(
         ['git', '-C', sandbox, 'diff', 'origin/main...HEAD'], timeout=120)
-    excerpt = full_diff[:6000]
+    # Full-diff review (operator, 2026-12-19, fidelity hole 3): the old
+    # 6,000-char excerpt had Jev approving 500-line diffs from a preview.
+    # The preview cap is now 60,000 chars, and a truncated preview says so
+    # in the prompt -- an unseen diff must not earn a confident approve.
+    _REVIEW_PREVIEW_CHARS = 60000
+    _truncated_preview = len(full_diff) > _REVIEW_PREVIEW_CHARS
+    excerpt = full_diff[:_REVIEW_PREVIEW_CHARS]
+    if _truncated_preview:
+        excerpt += (f'\n\n[diff truncated for review: showing the first '
+                    f'{_REVIEW_PREVIEW_CHARS} of {len(full_diff)} characters. '
+                    'You have NOT seen the whole change; if what matters could '
+                    'be past the cut, answer unsure rather than approve.]')
     instructions = (
         'You are reviewing a pull request the tank produced against its own '
         'repository. Judge whether the change is correct, safe, scoped to its '

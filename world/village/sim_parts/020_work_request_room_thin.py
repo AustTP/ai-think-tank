@@ -935,7 +935,8 @@ def _apply_content_result(state, task, result, now_ms=None):
     for field in ('reviewDiagnostics', 'reviewFailureKind', 'reviewContract',
                   'stagedWorkspace', 'previousWorkspace', 'resumedFromWorkspace',
                   'sourceUrls', 'noop', 'codePublished', 'libraryError',
-                  'wikiPage', 'deliverableText', 'wordCount', 'passLog'):
+                  'wikiPage', 'deliverableText', 'wordCount', 'passLog',
+                  'deliverableContract'):
         if result.get(field) is not None:
             task[field] = result[field]
     if result.get('reviewContract') and task.get('reviewOf'):
