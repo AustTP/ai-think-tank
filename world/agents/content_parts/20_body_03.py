@@ -1124,6 +1124,10 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
             'then publish. Do NOT retype or rewrite them -- a retyped '
             'rendition will be rejected on digest mismatch with the file '
             'named.')
+    _conventions = _serve.convention_ledger_context() \
+        if hasattr(_serve, 'convention_ledger_context') else ''
+    if _conventions:
+        system_prompt += '\n' + _conventions
     system_prompt += '\n' + __import__('core.structured_edits', fromlist=['*']).GUIDANCE
     system_prompt += '\n' + __import__('agents.coding_handoff', fromlist=['*']).context(
         snapshot, task, workspace_resolver=lambda item: _review_sandbox_id(snapshot, item, agent_id))

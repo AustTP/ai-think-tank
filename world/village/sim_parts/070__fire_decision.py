@@ -1202,6 +1202,13 @@ def _log_quality_gate_reject(state, task, note, escalated):
                'redPipelineEscaped': False,
                'redPipelineEscalated': bool(escalated)}
     _log_governance(state, task.get('assignedTo'), 'quality_gate_reject', details)
+    # Convention ledger (operator, 2026-12-20): every gate reject becomes a
+    # durable rule the next coding prompt sees. Infra-shaped notes are
+    # filtered inside the recorder.
+    try:
+        convention_ledger_record(note, task.get('assignedTo'))
+    except Exception:
+        pass
 
 
 INFRA_SEND_BACKS = 3  # same-work retries an infra-tagged failure gets before the gate freezes

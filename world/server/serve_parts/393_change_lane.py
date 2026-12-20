@@ -660,6 +660,7 @@ def _change_lane_process_inner(job):
                 _CHANGE_LANE_COUNT += 1
             log_action('system', 'change_lane_manifest_gap',
                        {**job, 'missing': _missing[:6]}, authorized=True)
+            convention_ledger_record(_reason, job.get('agent'))
             _change_lane_send_back(job, _reason)
             return
         import hashlib
@@ -680,6 +681,7 @@ def _change_lane_process_inner(job):
                 _CHANGE_LANE_COUNT += 1
             log_action('system', 'change_lane_digest_mismatch',
                        {**job, 'files': _bad[:6]}, authorized=True)
+            convention_ledger_record(_reason, job.get('agent'))
             _change_lane_send_back(job, _reason)
             return
     if risk == 'docs':
@@ -762,6 +764,7 @@ def _change_lane_process_inner(job):
             log_action('system', 'change_lane_blocked_local_tests',
                        {**job, 'slice': slice_dirs,
                         'tail': tail[-400:]}, authorized=True)
+            convention_ledger_record(tail[-400:], job.get('agent'))
             return
         log_action('system', 'change_lane_local_tests',
                    {**job, 'slice': slice_dirs,
