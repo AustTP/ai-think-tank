@@ -188,6 +188,9 @@ class ContractEnforcement(unittest.TestCase):
         with unittest.mock.patch.object(
                 serve, '_change_lane_sandbox_for',
                 return_value='sandboxes/story-task-12345'), \
+            unittest.mock.patch.object(
+                serve, '_change_lane_url',
+                return_value='https://git.example/repo.git'), \
             unittest.mock.patch.object(serve, '_change_lane_run',
                                        side_effect=git), \
             unittest.mock.patch.object(serve, '_change_lane_api',
