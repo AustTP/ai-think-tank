@@ -559,10 +559,13 @@ def _parse_deliverable_contract(instructions):
         [/deliverable-contract]
 
     The change lane enforces this mechanically before push (missing file or
-    digest mismatch -> send-back to the author). Absence of the block is no
+    digest mismatch -> send-back to the author), and the executor
+    PRE-STAGES contracted files into the staged workspace before the model
+    runs when the block declares a `source:` Library doc, so the worker
+    verifies and publishes instead of retyping. Absence of the block is no
     contract, not a failure. Returns {'requestedFiles': [...],
-    'digests': {...}} or None. Digests are computed over the raw file bytes
-    (LF, no trailing-newline games)."""
+    'digests': {...}, 'source': str?} or None. Digests are computed over
+    the raw file bytes (LF, no trailing-newline games)."""
     if not instructions:
         return None
     lines = str(instructions).splitlines()
@@ -574,7 +577,7 @@ def _parse_deliverable_contract(instructions):
     except StopIteration:
         return None
     section = None
-    requested, digests = [], {}
+    requested, digests, source = [], {}, None
     for line in lines[start + 1:end]:
         s = line.strip()
         if not s or s.startswith('#'):
@@ -585,6 +588,13 @@ def _parse_deliverable_contract(instructions):
             continue
         if head == 'digests':
             section = 'digests'
+            continue
+        if head.startswith('source:'):
+            source = s.split(':', 1)[1].strip()
+            if source and not source.startswith('/') \
+                    and '..' not in source.split('/'):
+                continue  # keep; invalid forms fall through to None below
+            source = None
             continue
         if section == 'files' and '/' in s and not s.startswith(('sha256', 'http')):
             requested.append(s)
@@ -603,7 +613,79 @@ def _parse_deliverable_contract(instructions):
         contract['requestedFiles'] = requested[:24]
     if digests:
         contract['digests'] = dict(list(digests.items())[:24])
+    if source:
+        contract['source'] = source
     return contract or None
+
+
+def _prestage_contract_files(task, stage_dir):
+    """Deliverable-contract pre-staging (operator, 2026-12-19, "verify and
+    publish" instead of retyping). When the task's instructions carry a
+    machine-readable contract with a `source:` Library doc, the executor
+    writes every contracted file into the STAGED workspace byte-exact
+    BEFORE the model runs: the worker then verifies and publishes instead
+    of retyping the payload -- the failure class behind dropped `# nosec`
+    markers and invented imports. Block selection is by sha256, so
+    document order is irrelevant; files already present with matching
+    bytes are left untouched (repair resumes keep their checkpoint).
+    Best-effort: any failure degrades to the ordinary authoring flow."""
+    import hashlib
+    try:
+        contract = _parse_deliverable_contract(task.get('instructions'))
+        digests = (contract or {}).get('digests') or {}
+        source = (contract or {}).get('source') or ''
+        if not digests or not source:
+            return None
+        lib_dir = os.path.realpath(_serve.LIBRARY_DIR)
+        src_path = os.path.realpath(os.path.join(lib_dir, source))
+        if not src_path.startswith(lib_dir + os.sep) \
+                or not os.path.isfile(src_path):
+            return None
+        with open(src_path, encoding='utf-8') as fh:
+            blocks = _serve._library_fenced_blocks(fh.read())
+        by_digest = {}
+        for block in blocks:
+            by_digest.setdefault(
+                hashlib.sha256(block.encode('utf-8')).hexdigest(), block)
+        stage_root = os.path.realpath(stage_dir)
+        fresh, resumed = [], []
+        for path, digest in list(digests.items()):
+            if not (isinstance(path, str) and path
+                    and not path.startswith('/')
+                    and '..' not in path.split('/')):
+                continue
+            target = os.path.realpath(os.path.join(stage_root, path))
+            if not target.startswith(stage_root + os.sep):
+                continue
+            payload = by_digest.get(str(digest).lower())
+            if payload is None:
+                continue
+            try:
+                with open(target, 'rb') as fh:
+                    existing = fh.read()
+            except OSError:
+                existing = None
+            if existing is not None \
+                    and hashlib.sha256(existing).hexdigest() == str(digest).lower():
+                resumed.append(path)
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, 'w', encoding='utf-8') as out:
+                out.write(payload)
+            fresh.append(path)
+        if not (fresh or resumed):
+            return None
+        result = {'source': source, 'files': sorted(fresh + resumed),
+                  'fresh': sorted(fresh), 'resumed': sorted(resumed)}
+        try:
+            _serve.log_action('system', 'contract_prestage',
+                              {'taskId': task.get('id'), **result},
+                              authorized=True)
+        except Exception:
+            pass
+        return result
+    except Exception:
+        return None
 
 
 def _tree_manifest(path):
@@ -802,6 +884,12 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
         try:
             stage = staged_work.Stage(_serve.SANDBOXES_DIR, workspace,
                                       resume=parent.get('lastFailedWorkspace'))
+            # Contract pre-staging (operator, 2026-12-19): contracted files
+            # land byte-exact in the STAGED tree before the model runs, so
+            # the stage-vs-workspace diff shows them as published work.
+            _prestaged = _prestage_contract_files(task, str(stage.directory))
+            if _prestaged:
+                task['_prestagedContract'] = _prestaged
             ok = _run_coding_content_inner(
                 snapshot, agent_id, task, base_ctx, sandbox_override=stage.id,
                 result_sink=lambda tid, result: captured.append(result))
@@ -1018,6 +1106,17 @@ def _run_coding_content_inner(snapshot, agent_id, task, base_ctx=None, sandbox_o
                      'cut off incomplete, which a small new file avoids. '
                      + WORK_THROUGH_BLOCKERS_PROMPT
                      + CODING_STANDARDS_PROMPT)
+    _prestaged = task.get('_prestagedContract') \
+        if isinstance(task.get('_prestagedContract'), dict) else None
+    if _prestaged and _prestaged.get('files'):
+        system_prompt += (
+            '\nDELIVERABLE PRE-STAGED: these files were ALREADY written into '
+            f'your workspace byte-exact from {_prestaged.get("source")}: '
+            + ', '.join(str(p) for p in _prestaged['files'][:8]) + '. '
+            'VERIFY they satisfy the task (run the checks, read the code), '
+            'then publish. Do NOT retype or rewrite them -- a retyped '
+            'rendition will be rejected on digest mismatch with the file '
+            'named.')
     system_prompt += '\n' + __import__('core.structured_edits', fromlist=['*']).GUIDANCE
     system_prompt += '\n' + __import__('agents.coding_handoff', fromlist=['*']).context(
         snapshot, task, workspace_resolver=lambda item: _review_sandbox_id(snapshot, item, agent_id))
