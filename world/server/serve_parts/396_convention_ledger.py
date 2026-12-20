@@ -67,11 +67,15 @@ _WS_RE = re.compile(r'\s+')
 def _convention_fingerprint(note):
     """Stable dedup key. Tool+code failures (bandit B404, flake8 E501...)
     collapse to ONE class fingerprint regardless of which file tripped
-    them; signature-shaped notes fingerprint by their normalized leading
-    text."""
+    them; signature-shaped notes fingerprint by their canned-rule class
+    key (all 'no deliverable was published: ...' variants share one row),
+    and anything else by its normalized leading text."""
     m = _CODE_RE.search(note or '')
     if m:
         return (m.group(1).lower() + ':' + m.group(2).lower())[:72]
+    for i, (signature, _rule) in enumerate(_CONVENTION_RULES):
+        if signature in _WS_RE.sub(' ', (note or '').lower()):
+            return f'sig:{i}'
     text = _TASK_ID_RE.sub(' ', _WS_RE.sub(' ', (note or '').lower())).strip()
     return text[:72]
 
@@ -161,8 +165,11 @@ def convention_ledger_context(max_rules=10, max_chars=900):
         return ''
     if not rows:
         return ''
-    lines, used = [], 0
+    lines, used, seen_rules = [], 0, set()
     for rule, _count in rows:
+        if rule in seen_rules:
+            continue   # several fingerprints can render the same canned rule
+        seen_rules.add(rule)
         line = '- ' + rule
         if used + len(line) + 1 > max_chars:
             break
