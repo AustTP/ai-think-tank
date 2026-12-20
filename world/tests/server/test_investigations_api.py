@@ -61,7 +61,6 @@ class InvestigationsApi(unittest.TestCase):
             verify_session=lambda token: True,
             _operator_gate=(lambda request: (ok, 'nora' if ok else None)))
 
-
     def _validated_item(self, text='The pipeline is audited'):
         item = epistemics.record_assertion(text, actor='ada')
         claim = evidence.record_source_claim(
