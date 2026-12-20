@@ -164,6 +164,7 @@ class ContractEnforcement(unittest.TestCase):
     def _run(self, contract, blob_text):
         import hashlib
         rec = []
+        logs = []
         digest = hashlib.sha256(
             blob_text.encode('utf-8', 'replace')).hexdigest()
 
@@ -199,23 +200,26 @@ class ContractEnforcement(unittest.TestCase):
                 return_value=None), \
             unittest.mock.patch.object(serve.time, 'sleep',
                                        lambda s: None), \
-            unittest.mock.patch.object(serve, 'log_action'):
+            unittest.mock.patch.object(
+                serve, 'log_action',
+                side_effect=lambda *a, **k: logs.append(a)):
             serve._change_lane_process(dict(
                 _J, deliverableContract=contract))
         merges = [c for c in rec if c[0] == 'PUT' and '/merge' in c[1]]
-        return merges, rec
+        return merges, rec, logs
 
     def test_satisfied_contract_merges(self):
-        merges, rec = self._run(
+        merges, rec, logs = self._run(
             {'requestedFiles': ['world/tools/report.py'],
              'digests': {}}, 'content\n')
         self.assertEqual(
             len(merges), 1,
-            f'no merge; rec={rec} capCount={serve._CHANGE_LANE_COUNT} '
+            f'no merge; rec={rec} logs={logs} '
+            f'capCount={serve._CHANGE_LANE_COUNT} '
             f'day={serve._CHANGE_LANE_DAY}')
 
     def test_missing_requested_file_blocks(self):
-        merges, _rec = self._run(
+        merges, _rec, _logs = self._run(
             {'requestedFiles': ['world/tools/other.py'],
              'digests': {}}, 'content\n')
         self.assertEqual(merges, [])
