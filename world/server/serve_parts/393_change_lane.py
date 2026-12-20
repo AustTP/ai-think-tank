@@ -120,7 +120,7 @@ _CHANGE_LANE_TESTS = ('world/tests/', 'evals/')
 
 
 def _change_lane_scrub(text):
-    if _CHANGE_LANE_TOKEN:
+    if _CHANGE_LANE_TOKEN and text:
         text = text.replace(_CHANGE_LANE_TOKEN, '***')
     return re.sub(r'x-access-token:[^@]+@', 'x-access-token:***@', text or '')
 
