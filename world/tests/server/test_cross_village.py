@@ -953,7 +953,8 @@ class CrossVillageGuards(unittest.TestCase):
         os.environ['THINK_TANK_PARENT_TOKEN'] = 'tok-1'
         self.addCleanup(os.environ.pop, 'THINK_TANK_PARENT_TOKEN', None)
         self._state()
-        _register_village()
+        _register_village('north')
+        _register_village('south')
         for name, val in (('log_action', lambda *a, **k: None),
                           ('save_state_to_db', lambda s: None),
                           ('check_rate_limit', lambda aid: True)):

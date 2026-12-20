@@ -7,6 +7,7 @@ import tempfile
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -1071,3 +1072,67 @@ class PlainReadOnlyPreapprovalTests(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertEqual(kind, 'policy')
         self.assertIn('host filesystem path', reason)
+
+
+class StateLockRecoveryTest(unittest.TestCase):
+    """The 2026-12-20 hardening: the recorded holder is judged by the
+    Thread OBJECT (is_alive), never by ident matching -- thread idents are
+    recycled, so a fresh thread could inherit a dead holder's ident and the
+    old enumerate() check refused to heal a leaked lock forever."""
+
+    def setUp(self):
+        self.addCleanup(serve._state_lock_owner_clear)
+
+    def _dead_thread(self):
+        t = threading.Thread(target=lambda: None, name='dead-holder')
+        t.start()
+        t.join()
+        return t
+
+    def test_dead_holder_heals_even_when_ident_was_recycled(self):
+        dead = self._dead_thread()
+        serve._STATE_LOCK.acquire()
+        serve._STATE_LOCK_OWNER['thread'] = dead
+        serve._STATE_LOCK_OWNER['ident'] = threading.get_ident()  # recycled
+        serve._STATE_LOCK_OWNER['name'] = dead.name
+        serve._STATE_LOCK_OWNER['at'] = time.time() - 30
+        self.assertTrue(serve._state_lock_recover_leaked())
+        # the lock is free again
+        self.assertTrue(serve._STATE_LOCK.acquire(blocking=False))
+        serve._STATE_LOCK.release()
+
+    def test_live_holder_is_never_stolen(self):
+        gate = threading.Event()
+        t = threading.Thread(target=gate.wait, name='live-holder')
+        t.start()
+        try:
+            serve._STATE_LOCK.acquire()
+            serve._STATE_LOCK_OWNER['thread'] = t
+            serve._STATE_LOCK_OWNER['name'] = t.name
+            serve._STATE_LOCK_OWNER['at'] = time.time()
+            self.assertFalse(serve._state_lock_recover_leaked())
+        finally:
+            gate.set()
+            t.join()
+            serve._STATE_LOCK.release()
+            serve._state_lock_owner_clear()
+
+    def test_no_owner_recorded_is_a_no(self):
+        self.assertFalse(serve._state_lock_recover_leaked())
+
+    def test_state_begin_heals_a_known_dead_holder_before_waiting(self):
+        dead = self._dead_thread()
+        lock = mock.MagicMock()
+        with mock.patch.object(serve, '_STATE_LOCK', lock), \
+             mock.patch.object(serve, '_state_txn',
+                               mock.MagicMock(held=False, saved=False)), \
+             mock.patch.object(serve, 'get_state_from_db',
+                               return_value={'agents': {}}):
+            serve._STATE_LOCK_OWNER['thread'] = dead
+            serve._STATE_LOCK_OWNER['ident'] = threading.get_ident()
+            serve._STATE_LOCK_OWNER['name'] = dead.name
+            serve._STATE_LOCK_OWNER['at'] = time.time() - 30
+            state = serve._state_begin()
+            self.assertEqual(state, {'agents': {}})
+            lock.release.assert_called_once()   # the proactive heal
+            serve._state_abort()

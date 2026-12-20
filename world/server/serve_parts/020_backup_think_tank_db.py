@@ -2382,7 +2382,13 @@ _STATE_LOCK_TIMEOUT_S = 120
 # _STATE_LOCK, no holder visible, tick stale > 50 min). Record who holds it;
 # on timeout, if the recorded holder no longer exists, the lock is leaked --
 # force-release it instead of freezing the tank behind a ghost.
-_STATE_LOCK_OWNER = {'ident': None, 'name': '', 'at': 0.0}
+# 2026-12-20: the recorded holder is the Thread OBJECT, not just its ident.
+# Thread idents are recycled by the OS as threads exit and spawn; a fresh
+# thread can inherit a dead holder's ident, which made the old
+# enumerate-and-match check report "holder alive" behind a corpse and froze
+# waiters for the full 120s anyway (live 2026-12-20, the tests/server suite
+# hung at test_injection_flags after heavy TestClient thread churn).
+_STATE_LOCK_OWNER = {'ident': None, 'name': '', 'at': 0.0, 'thread': None}
 
 
 def _state_lock_owner_set():
@@ -2391,25 +2397,28 @@ def _state_lock_owner_set():
     _STATE_LOCK_OWNER['ident'] = cur.ident
     _STATE_LOCK_OWNER['name'] = cur.name
     _STATE_LOCK_OWNER['at'] = time.time()
+    _STATE_LOCK_OWNER['thread'] = cur
 
 
 def _state_lock_owner_clear():
     _STATE_LOCK_OWNER['ident'] = None
     _STATE_LOCK_OWNER['name'] = ''
     _STATE_LOCK_OWNER['at'] = 0.0
+    _STATE_LOCK_OWNER['thread'] = None
 
 
 def _state_lock_recover_leaked():
     '''If the recorded holder thread no longer exists, the lock is leaked:
-    release it so the tank can proceed. Returns True when a leak was healed.'''
-    import threading as _t
-    owner = _STATE_LOCK_OWNER.get('ident')
-    if owner is None:
-        return False
-    for t in _t.enumerate():
-        if t.ident == owner:
-            return False
+    release it so the tank can proceed. Returns True when a leak was healed.
+    Death is judged from the recorded Thread object's is_alive(), never from
+    ident matching -- idents recycle.'''
     held_for = time.time() - float(_STATE_LOCK_OWNER.get('at') or 0)
+    holder = _STATE_LOCK_OWNER.get('thread')
+    if holder is not None:
+        if holder.is_alive():
+            return False   # a live wedged holder is not a leak
+    elif _STATE_LOCK_OWNER.get('ident') is None:
+        return False       # no owner recorded; nothing to heal
     print(f'[state-lock] holder thread {_STATE_LOCK_OWNER["name"]!r} '
           f'is gone but held _STATE_LOCK for {held_for:.0f}s -- leaked lock '
           f'force-released', flush=True)
@@ -2489,6 +2498,14 @@ def _state_begin():
     # twice today). A bounded acquire turns that freeze into a fast, clear
     # 503 for the waiters; the wedged holder still self-heals when the OS
     # retransmission timer (~15 min) finally kills its socket.
+    # 2026-12-20: heal a KNOWN-dead holder BEFORE waiting at all. The
+    # bounded acquire only reaches recovery after the full 120s timeout,
+    # so every waiter still stalled behind a corpse for two minutes even
+    # with recovery in place (tests/server hang at test_injection_flags,
+    # CI runs 50658130883 twice).
+    if _STATE_LOCK_OWNER.get('thread') is not None \
+            or _STATE_LOCK_OWNER.get('ident') is not None:
+        _state_lock_recover_leaked()
     if not _STATE_LOCK.acquire(timeout=_STATE_LOCK_TIMEOUT_S):
         _state_lock_recover_leaked()
         if not _STATE_LOCK.acquire(timeout=5):
