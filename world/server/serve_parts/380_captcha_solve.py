@@ -798,6 +798,146 @@ async def jev_inference(request: Request):
 from fastapi.concurrency import run_in_threadpool
 
 
+# --- copy-from-library channel (operator, 2026-12-19, worker author quality):
+# the dominant authoring failure is a MODEL RETYPING a file (dropped
+# `# nosec`, invented imports, reformatted blocks). Fidelity-by-token is the
+# failure class, so byte-exact work gets a file-operation channel instead:
+#
+#     copy-from-library <library_path>[#<n>] <target_path> [sha256=<64hex>]
+#
+# <n> selects the nth fenced block (```...```) in the Library doc, 1-based.
+# The command is intercepted BEFORE Jev classification (it is a read from
+# the redacted Library into the agent's own sandbox -- no host paths, no
+# network) and executed in-process on the host, since the sandbox container
+# mounts only its own directory. An expected sha256 makes the copy fail
+# loudly instead of writing wrong bytes. The completion gate attributes the
+# write like a heredoc (pattern in _extract_written_python_files), so the
+# gate still scopes its pipeline to the copied file.
+_COPY_LIB_RE = re.compile(
+    r"^copy-from-library\s+(\S+)\s+(\S+)"
+    r"(?:\s+sha256=([0-9a-fA-F]{64}))?\s*$")
+_COPY_LIB_UNSAFE_CHARS = re.compile(r'[;&|`<>$\\]')
+
+
+def _parse_copy_from_library(command):
+    """Parses the copy-from-library grammar, or None (then the command goes
+    through the ordinary Jev classification path). Shell metachars make it
+    fall through too -- the channel only ever accepts a plain three-token
+    command; anything else is not this channel."""
+    command = (command or '').strip()
+    if _COPY_LIB_UNSAFE_CHARS.search(command):
+        return None
+    m = _COPY_LIB_RE.match(command)
+    if not m:
+        return None
+    return {'source': m.group(1), 'target': m.group(2),
+            'digest': (m.group(3) or '').lower() or None}
+
+
+def _library_fenced_blocks(text):
+    """Splits a Library doc into its fenced blocks (``` ... ```), preserving
+    byte content between the fence lines. Returns [] when none. Two closing
+    conventions are accepted: a bare ``` line, and a content line that ends
+    with ``` (the fence shares the last content line). In the shared-line
+    case the content line keeps its newline, so a block extracted from
+    '...}\\n```' yields '...}\\n' -- exactly the file bytes a normal write
+    produced."""
+    blocks = []
+    cur = None
+    for line in (text or '').splitlines(keepends=True):
+        stripped = line.rstrip('\r\n')
+        if cur is None:
+            if stripped.startswith('```'):
+                cur = []
+            continue
+        if stripped == '```':
+            blocks.append(''.join(cur))
+            cur = None
+        elif stripped.endswith('```'):
+            cur.append(stripped[:-3] + '\n')
+            blocks.append(''.join(cur))
+            cur = None
+        else:
+            cur.append(line)
+    return blocks
+
+
+def _resolve_library_source(source_token):
+    """Resolves '<path>[#<n>]' inside LIBRARY_DIR. Returns
+    (abs_path, block_n or None, error). Containment only: the real path must
+    stay inside the library root, and dotfile escapes are refused."""
+    path_part, _, sel = source_token.partition('#')
+    block_n = None
+    if sel:
+        if not sel.isdigit():
+            return None, None, f'bad block selector {sel!r}'
+        block_n = int(sel)
+    if not path_part or path_part.startswith('/') or '..' in path_part.split('/'):
+        return None, None, 'source path must be relative inside the library'
+    abs_path = os.path.realpath(os.path.join(LIBRARY_DIR, path_part))
+    if not abs_path.startswith(os.path.realpath(LIBRARY_DIR) + os.sep):
+        return None, None, 'source resolves outside the library'
+    if os.path.basename(abs_path).startswith('.'):
+        return None, None, 'source is a hidden file'
+    if not os.path.isfile(abs_path):
+        return None, None, f'library file not found: {path_part}'
+    return abs_path, block_n, None
+
+
+def _perform_copy_from_library(spec, sandbox_dir):
+    """Executes a parsed copy-from-library command on the host. Returns the
+    sandbox result dict (exitCode/stdout/stderr/timedOut). Never raises."""
+    import hashlib
+    try:
+        abs_src, block_n, err = _resolve_library_source(spec['source'])
+        if err:
+            return {'exitCode': 1, 'stdout': '', 'stderr': err, 'timedOut': False}
+        with open(abs_src, 'rb') as fh:
+            raw = fh.read(5 * 1024 * 1024)
+        content = raw.decode('utf-8', errors='strict')
+        selector = ''
+        if block_n is not None:
+            blocks = _library_fenced_blocks(content)
+            if block_n < 1 or block_n > len(blocks):
+                return {'exitCode': 1, 'stdout': '',
+                        'stderr': f'block #{block_n} not found (document has '
+                                  f'{len(blocks)} fenced blocks)',
+                        'timedOut': False}
+            payload = blocks[block_n - 1]
+            selector = f'#{block_n}'
+        else:
+            payload = content
+        digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+        if spec['digest'] and spec['digest'] != digest:
+            return {'exitCode': 1, 'stdout': '',
+                    'stderr': f'sha256 mismatch: expected {spec["digest"]}, '
+                              f'got {digest}; nothing was written',
+                    'timedOut': False}
+        target = spec['target']
+        if (not target or target.startswith('/')
+                or '..' in target.split('/') or target.startswith('./.')
+                or os.path.basename(target).startswith('.')):
+            return {'exitCode': 1, 'stdout': '',
+                    'stderr': 'target must be a relative path inside the '
+                              'workspace', 'timedOut': False}
+        target_abs = os.path.realpath(os.path.join(sandbox_dir, target))
+        if not target_abs.startswith(os.path.realpath(sandbox_dir) + os.sep):
+            return {'exitCode': 1, 'stdout': '',
+                    'stderr': 'target resolves outside the workspace',
+                    'timedOut': False}
+        os.makedirs(os.path.dirname(target_abs) or sandbox_dir, exist_ok=True)
+        with open(target_abs, 'wb') as fh:
+            fh.write(payload.encode('utf-8'))
+        return {'exitCode': 0,
+                'stdout': f'wrote {len(payload.encode("utf-8"))} bytes to '
+                          f'{target} from {spec["source"]}{selector} '
+                          f'(sha256 {digest[:16]}...)',
+                'stderr': '', 'timedOut': False}
+    except Exception as e:  # noqa: BLE001
+        return {'exitCode': 1, 'stdout': '',
+                'stderr': f'copy-from-library failed: {e}', 'timedOut': False}
+
+
 @app.post('/api/execute')
 async def execute(request: Request):
     # Real sandboxed execution for the Work Room -- real
@@ -831,6 +971,24 @@ async def execute(request: Request):
         {'command': command, 'purpose': purpose})
     if confirmation_error:
         return confirmation_error
+    # copy-from-library channel: intercepted before Jev classification. The
+    # command never runs in the container (it cannot see the Library); the
+    # host performs the copy into the sandbox workspace. No Jev round-trip,
+    # no resource lease (bounded 5MB read + one file write), no snapshot
+    # (nothing is deleted).
+    _copy_spec = _parse_copy_from_library(command)
+    if _copy_spec is not None:
+        _copy_result = await asyncio.to_thread(
+            _perform_copy_from_library, _copy_spec, sandbox_dir)
+        log_action(agent_id, 'execute', {
+            'sandboxId': sandbox_id, 'command': command, 'purpose': purpose,
+            'decision': 'copy_from_library', 'exitCode': _copy_result['exitCode'],
+            'channel': 'copy-from-library'}, authorized=authorized)
+        return JSONResponse({'allowed': True, 'sandboxId': sandbox_id,
+                             **_copy_result,
+                             'now': int(time.time()),
+                             'nowIso': time.strftime('%Y-%m-%d %H:%M:%S',
+                                                     time.gmtime()) + ' UTC'})
     allowed, reason, block_kind = await _classify_command(command, purpose, agent_id)
     if not allowed:
         # Blocked by Jev: the agent's supervisor (a NON-Jev model) gets one

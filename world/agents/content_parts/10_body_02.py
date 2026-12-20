@@ -1139,6 +1139,12 @@ def _extract_written_python_files(command):
     for var, path in assigned.items():
         if re.search(r"\b" + re.escape(var) + r"\s*\.write_(?:text|bytes)\(", text):
             files.add(path)
+    # copy-from-library channel (operator, 2026-12-19): a byte-exact copy
+    # from a Library doc into the workspace is an attributed write, same
+    # trust class as a heredoc -- the bytes came from a named source, not a
+    # model's typing. `copy-from-library <src>[#n] <target>.py`.
+    for m in re.finditer(r"copy-from-library\s+\S+\s+([A-Za-z0-9_.\-/]+\.py)\b", text):
+        files.add(m.group(1))
     return sorted(files)
 
 
