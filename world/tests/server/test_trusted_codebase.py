@@ -189,6 +189,173 @@ class CodebaseFetchSizeGate(unittest.TestCase):
         self.assertIn('not trusted', r.json()['error'])
 
 
+class CodebaseFetchHelpers(unittest.TestCase):
+    """The fetch helpers behind the gate: cache keys, URL resolution, HEAD
+    probing, approval matching, escalation filing, and the streaming loop
+    with its cap."""
+
+    def test_cache_key_is_quoted_lowercase_and_capped(self):
+        self.assertEqual(serve._codebase_cache_key('Owner/Repo '),
+                         'owner%2Frepo')
+        self.assertEqual(len(serve._codebase_cache_key('x' * 400)), 120)
+        self.assertEqual(serve._codebase_cache_key(None), 'unknown')
+        self.assertEqual(serve._codebase_cache_key('   '), 'unknown')
+
+    def test_resolve_fetch_url(self):
+        self.assertEqual(
+            serve._resolve_fetch_url('https://example.com/pkg.zip'),
+            'https://example.com/pkg.zip')
+        self.assertEqual(
+            serve._resolve_fetch_url('vladkens/twscrape'),
+            'https://codeload.github.com/vladkens/twscrape/zip/refs/'
+            'heads/main')
+        self.assertIsNone(serve._resolve_fetch_url('not a slug'))
+        self.assertIsNone(serve._resolve_fetch_url(None))
+
+    def test_head_size_parses_and_never_raises(self):
+        class _Resp(object):
+            def __init__(self, headers):
+                self.headers = headers
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        good = _Resp({'Content-Length': '123'})
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 return_value=good):
+            self.assertEqual(serve._head_size('https://x'), 123)
+        junk = _Resp({'Content-Length': 'later'})
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 return_value=junk):
+            self.assertIsNone(serve._head_size('https://x'))
+        plain = _Resp({})
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 return_value=plain):
+            self.assertIsNone(serve._head_size('https://x'))
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 side_effect=RuntimeError('no dns')):
+            self.assertIsNone(serve._head_size('https://x'))
+
+    def test_recent_approval_matches_kind_status_window_agent(self):
+        source = 'vladkens/twscrape'
+        base = {'kind': 'codebase download approval', 'status': 'approved',
+                'resolvedAt': time.time(), 'question':
+                    f'oversize codebase download: {source}',
+                'requestedBy': 'marcus'}
+        with open(serve.ESCALATIONS_PATH, 'w') as fh:
+            json.dump({'e1': base}, fh)
+        self.assertEqual(serve._recent_approval('marcus', source), base)
+        # wrong kind, wrong status, wrong agent, stale window, unrelated ask
+        wrong = dict(base, kind='other')
+        stale = dict(base, resolvedAt=time.time() - 10 ** 6)
+        unapproved = dict(base, status='open')
+        other_agent = dict(base, requestedBy='nora')
+        unrelated = dict(base, question='buy a boat')
+        with open(serve.ESCALATIONS_PATH, 'w') as fh:
+            json.dump({'w': wrong, 's': stale, 'u': unapproved,
+                       'a': other_agent, 'r': unrelated}, fh)
+        self.assertIsNone(serve._recent_approval('marcus', source))
+        # unreadable store -> None
+        with open(serve.ESCALATIONS_PATH, 'w') as fh:
+            fh.write('{broken')
+        self.assertIsNone(serve._recent_approval('marcus', source))
+        self.assertIsNone(serve._recent_approval('marcus', None))
+
+    def test_oversize_approval_survives_a_corrupt_store_and_mails(self):
+        mailed = []
+        with open(serve.ESCALATIONS_PATH, 'w') as fh:
+            fh.write('{broken')
+        with unittest.mock.patch.object(
+                serve, '_mail_oversize_approval',
+                side_effect=lambda *a: mailed.append(a)):
+            esc_id = serve._file_oversize_approval(
+                'marcus', 'vladkens/twscrape', 200 * 1024 * 1024,
+                'big weights')
+        self.assertTrue(esc_id.startswith('esc-'))
+        with open(serve.ESCALATIONS_PATH) as fh:
+            esc = json.load(fh)[esc_id]
+        self.assertEqual(esc['status'], 'open')
+        self.assertEqual(esc['requestedBy'], 'marcus')
+        self.assertIn('200.0', esc['question'])
+        self.assertEqual(len(mailed), 1)
+
+    def test_notify_helper_uses_loaded_channels_only(self):
+        called = []
+        # `_notify_human_escalation` is not exec'd into serve today (the
+        # helper checks two names); patching with create=True is required
+        self.assertFalse(hasattr(serve, '_notify_human_escalation'))
+        with unittest.mock.patch.object(
+                serve, '_notify_human_escalation',
+                (lambda kind, text: called.append(kind)), create=True):
+            serve._notify_codebase_approval('hello')
+        self.assertEqual(called, ['codebase download approval'])
+        # an exploding channel never propagates
+        with unittest.mock.patch.object(
+                serve, '_notify_human_escalation',
+                side_effect=RuntimeError('channel down'), create=True):
+            serve._notify_codebase_approval('hello')
+        # the first name being unset falls through to the second channel
+        second = []
+        with unittest.mock.patch.object(serve, '_notify_human_escalation',
+                                        None, create=True), \
+            unittest.mock.patch.object(
+                serve, 'notify_human_of_escalation',
+                side_effect=lambda kind, text: second.append(kind)):
+            serve._notify_codebase_approval('hello')
+        self.assertEqual(second, ['codebase download approval'])
+        # both channels unset: silent no-op
+        with unittest.mock.patch.object(serve, '_notify_human_escalation',
+                                        None, create=True), \
+            unittest.mock.patch.object(serve, 'notify_human_of_escalation',
+                                       None, create=True):
+            serve._notify_codebase_approval('hello')
+
+    def test_stream_hashes_bytes_and_enforces_the_cap(self):
+        class _Resp(object):
+            def __init__(self, chunks):
+                self._chunks = chunks
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, n):
+                return self._chunks.pop(0) if self._chunks else b''
+
+        dest = os.path.join(_TMP_DIR, 'stream-test.bin')
+        chunks = [b'abc', b'de', b'f']
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 return_value=_Resp(chunks)):
+            out = serve._codebase_stream('https://x/a.zip', dest, 100)
+        self.assertEqual(out['bytes'], 6)
+        self.assertEqual(out['sha256'],
+                         __import__('hashlib').sha256(
+                             b'abcdef').hexdigest())
+        self.assertTrue(os.path.exists(dest))
+        # over the cap: the artifact is removed and the error propagates
+        chunks = [b'x' * 60, b'y' * 60]
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 return_value=_Resp(chunks)):
+            with self.assertRaises(ValueError):
+                serve._codebase_stream('https://x/a.zip', dest, 100)
+        self.assertFalse(os.path.exists(dest))
+        # read failure also removes the partial artifact
+        class _Boom(_Resp):
+            def read(self, n):
+                raise RuntimeError('reset')
+
+        with unittest.mock.patch('urllib.request.urlopen',
+                                 return_value=_Boom([])):
+            with self.assertRaises(RuntimeError):
+                serve._codebase_stream('https://x/a.zip', dest, 100)
+        self.assertFalse(os.path.exists(dest))
+
+
 class _RosterStub:
     def __init__(self, aid, director):
         self.id = aid
