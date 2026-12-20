@@ -925,32 +925,60 @@ def _change_lane_process_inner(job):
                {'taskId': job['taskId'], 'pr': number}, authorized=True)
 
 
-def _change_lane_anomaly_check():
+_CHANGE_LANE_ANOM_LAST = 0.0
+
+# Family thresholds for the trailing-hour anomaly signal. Lane failures are
+# rare, so 2 trips the alarm; gate rejections and chain auto-closes are the
+# sim's normal churn, so only a storm above the healthy baseline does.
+_CHANGE_LANE_ANOM_FAMILIES = {
+    'laneFailures': (
+        'change_lane_failed', 'change_lane_withheld',
+        'change_lane_review_unavailable', 'change_lane_send_back_failed',
+    ),  # >= 2
+    'gateRejections': ('quality_gate_reject',),        # >= 8
+    'chainAutoCloses': ('task_auto_closed',),          # >= 20
+}
+_CHANGE_LANE_ANOM_THRESHOLDS = {'laneFailures': 2, 'gateRejections': 8,
+                                'chainAutoCloses': 20}
+
+
+def _change_lane_anomaly_check(force=False):
     """Near-real-time anomaly signal (operator, 2026-12-19): runs after every
-    processed lane job, not once an hour. Two or more lane failures or
-    withheld PRs in the last hour log a change_lane_anomaly row (deduped to
-    at most one per 30 minutes) so the regional VP's scan sees the streak
-    minutes after it forms instead of at the next hourly village scan."""
+    processed lane job and at most every 5 minutes otherwise, covering
+    failure families that never reach the lane (red-pipeline rejections,
+    8-cycle chain deaths). Each family is counted over the trailing hour;
+    any family over threshold logs a change_lane_anomaly row (deduped to at
+    most one per 30 minutes) naming the counts, so the director chain sees
+    the streak minutes after it forms instead of at the next hourly scan."""
+    global _CHANGE_LANE_ANOM_LAST
+    now = time.time()
+    if not force and now - _CHANGE_LANE_ANOM_LAST < 300:
+        return
+    _CHANGE_LANE_ANOM_LAST = now
     try:
+        counts = {}
         with _db() as conn:
-            cutoff = time.time() - 3600
-            row = conn.execute(
-                "SELECT COUNT(*) FROM action_log WHERE ts >= ? AND action IN "
-                "('change_lane_failed', 'change_lane_withheld')",
-                (cutoff,)).fetchone()
-            streak = int(row[0] or 0) if row else 0
-            if streak < 2:
+            for family, actions in _CHANGE_LANE_ANOM_FAMILIES.items():
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM action_log WHERE ts >= ? AND action "
+                    "IN (%s)" % ','.join('?' * len(actions)),
+                    (now - 3600, *actions)).fetchone()
+                counts[family] = int(row[0] or 0) if row else 0
+            crossed = {f: c for f, c in counts.items()
+                       if c >= _CHANGE_LANE_ANOM_THRESHOLDS[f]}
+            if not crossed:
                 return
             dedupe = conn.execute(
                 "SELECT COUNT(*) FROM action_log WHERE ts >= ? AND action = "
-                "'change_lane_anomaly'", (time.time() - 1800,)).fetchone()
+                "'change_lane_anomaly'", (now - 1800,)).fetchone()
             if int(dedupe[0] or 0) > 0:
                 return
         log_action('system', 'change_lane_anomaly',
-                   {'failedOrWithheldLastHour': streak,
-                    'advice': 'regional VP: inspect the failing stage; pause '
-                              'the lane (POST /api/change-lane/pause) or '
-                              'cancel wedged cards if the chain is stuck'},
+                   {'lastHourCounts': counts, 'crossed': sorted(crossed),
+                    'advice': 'director chain: inspect the storming family '
+                              'in action_log; pause the lane '
+                              '(POST /api/change-lane/pause) or cancel wedged '
+                              'cards if the chain is stuck'},
                    authorized=True)
     except Exception:
         pass
@@ -975,6 +1003,7 @@ async def _change_lane_loop():
                     _change_lane_anomaly_check()
         except Exception as e:  # noqa: BLE001
             print(f'[change-lane] loop error: {e}', flush=True)
+        _change_lane_anomaly_check()
         await asyncio.sleep(20)
 
 
