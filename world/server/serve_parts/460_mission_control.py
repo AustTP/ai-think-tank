@@ -307,6 +307,7 @@ _MC_PAGE_CACHE = {'mtime': None, 'html': None}
 @app.get('/mc')
 async def _mc_page():
     """The Mission Control console (same login gate as the main UI)."""
+    from fastapi import HTTPException
     path = os.path.join(ROOT, 'mc', 'index.html')
     try:
         mtime = os.path.getmtime(path)
