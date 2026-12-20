@@ -1366,7 +1366,8 @@ def _send_back_after_failure(state, task, fail_note=None, is_infra=None):
     # Institutional memory: draft the deduplicated lesson skill so this class
     # of failure is captured once (440_rejection_lessons; fire-and-forget).
     try:
-        _capture_rejection_lesson(state, task, note, escalated)
+        from serve import _capture_rejection_lesson as _lesson_capture
+        _lesson_capture(state, task, note, escalated)
     except Exception:
         pass
     if escalated:

@@ -75,7 +75,7 @@ def _capture_rejection_lesson(state, task, note, escalated):
             oldest = min(index, key=lambda s: index[s])
             del index[oldest]
             try:
-                (SKILLS_DIR / f'{oldest}.md').unlink()
+                (_lessons_dir() / f'{oldest}.md').unlink()
             except OSError:
                 pass
         _save_lesson_index(index)
@@ -100,10 +100,17 @@ def _capture_rejection_lesson(state, task, note, escalated):
             encoding='utf-8')
         if author:
             try:
-                _append_feedback(
+                # _append_feedback lives in the sim namespace (it edits
+                # agents' state buffers); the lesson module itself is exec'd
+                # into serve. Resolve it dynamically so the parent process's
+                # feedback loop lands and village processes simply skip it.
+                _append = globals().get('_append_feedback')
+                if _append is None:
+                    from sim import _append_feedback as _append
+                _append(
                     state, author,
                     f"A lesson was recorded from a rejected deliverable: skill "
-                    f"'{_LESSONS_SUBDIR}/{slug}'. Read it before you fix "
+                    f"'{slug}'. Read it before you fix "
                     f"'{(title or '')[:80]}' so the same gate failure does not "
                     f'repeat.', source='lesson')
             except Exception:

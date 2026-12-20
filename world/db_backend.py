@@ -895,8 +895,8 @@ def set_read_only(flag):
     non-reading statement raises before it reaches the server. Belt to the
     middleware's suspenders -- a stray code path cannot mutate the store
     the primary tick-writer owns."""
-    global _READ_ONLY
-    _READ_ONLY = bool(flag)
+    global _READONLY
+    _READONLY = bool(flag)
 
 
 def is_postgres():
