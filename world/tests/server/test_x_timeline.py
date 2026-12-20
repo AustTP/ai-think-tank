@@ -199,6 +199,134 @@ class XAdapterPreconditions(unittest.TestCase):
         self.assertIn('missing from .env', err)
 
 
+class XRunCliInternals(unittest.TestCase):
+    """The _x_run_cli subprocess loop: JSONL parse, caps, and both
+    deadline and wait timeouts, with the real function under test."""
+
+    def _popen(self, lines, wait_raises=False):
+        killed = []
+
+        class _Proc(object):
+            stdout = iter(lines)
+
+            def kill(self):
+                killed.append(1)
+
+            def wait(self, timeout=30):
+                if wait_raises:
+                    raise serve.subprocess.TimeoutExpired('cmd', timeout)
+                return 0
+
+        return (lambda argv, **kw: _Proc()), killed
+
+    def test_parses_jsonl_and_skips_garbage(self):
+        lines = ['{"a": 1}\n', 'not json\n', '   \n', '{"b": 2}\n']
+        popen, _killed = self._popen(lines)
+        with unittest.mock.patch('subprocess.Popen', popen):
+            rows = serve._x_run_cli(['search', 'q'], 5)
+        self.assertEqual(rows, [{'a': 1}, {'b': 2}])
+
+    def test_item_cap_kills_the_process(self):
+        lines = [json.dumps({'i': i}) + '\n'
+                 for i in range(serve._X_SEARCH_MAX_ITEMS + 10)]
+        popen, killed = self._popen(lines)
+        with unittest.mock.patch('subprocess.Popen', popen):
+            rows = serve._x_run_cli(['search', 'q'], 60)
+        self.assertEqual(len(rows), serve._X_SEARCH_MAX_ITEMS)
+        self.assertEqual(killed, [1])
+
+    def test_rate_deadline_kills_and_raises(self):
+        lines = [json.dumps({'i': 1}) + '\n']
+        popen, killed = self._popen(lines)
+        with unittest.mock.patch('subprocess.Popen', popen), \
+            unittest.mock.patch.object(
+                serve.time, 'time',
+                side_effect=[10.0, 11.0]):
+            with self.assertRaises(TimeoutError):
+                serve._x_run_cli(['search', 'q'], 0)   # deadline = 10
+        self.assertEqual(killed, [1])
+
+    def test_wait_timeout_kills_and_raises(self):
+        lines = ['{"i": 1}\n']
+        popen, killed = self._popen(lines, wait_raises=True)
+        with unittest.mock.patch('subprocess.Popen', popen):
+            with self.assertRaises(TimeoutError):
+                serve._x_run_cli(['search', 'q'], 60)
+        self.assertEqual(killed, [1])
+
+
+class XUserTweets(unittest.TestCase):
+    def test_handle_resolves_through_user_by_login(self):
+        captured = []
+        who = [{'id_str': '9988'}]
+        with unittest.mock.patch.object(
+                serve, '_x_run_cli',
+                side_effect=lambda a, w: (captured.append(a) or
+                                          (who if 'user_by_login' in a
+                                           else [_tweet(0)]))):
+            rows = serve._x_user_tweets('dankornas', 5)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(captured[1], ['user_tweets', '9988', '--limit', '5'])
+
+    def test_numeric_id_fallback_and_unknown_user(self):
+        # no user_by_login row -> None (no such user)
+        with unittest.mock.patch.object(serve, '_x_run_cli',
+                                        return_value=[]):
+            self.assertIsNone(serve._x_user_tweets('ghost', 5))
+        # a numeric id (no id_str) still resolves, then empty tweets
+        with unittest.mock.patch.object(
+                serve, '_x_run_cli',
+                side_effect=lambda a, w: ([{'id': 4242}]
+                                          if 'user_by_login' in a else [])):
+            self.assertEqual(serve._x_user_tweets('ghost', 5), [])
+
+
+class XEndpointFailures(unittest.TestCase):
+    def test_search_502_on_unexpected_failure(self):
+        with unittest.mock.patch.object(
+                serve, '_x_run_cli',
+                side_effect=RuntimeError('disk full')):
+            r = client().get('/api/x/search', params={'query': 'q'},
+                             headers={'X-Agent-Key': _KEY})
+        self.assertEqual(r.status_code, 502)
+        self.assertIn('RuntimeError', r.json()['error'])
+
+    def test_tweet_502_and_user_404_paths(self):
+        with unittest.mock.patch.object(
+                serve, '_x_run_cli',
+                side_effect=RuntimeError('boom')):
+            r = client().get('/api/x/tweet/2110000000000000000',
+                             headers={'X-Agent-Key': _KEY})
+            self.assertEqual(r.status_code, 502)
+        with unittest.mock.patch.object(serve, '_x_user_tweets',
+                                        return_value=None):
+            r = client().get('/api/x/user/ghost/tweets',
+                             headers={'X-Agent-Key': _KEY})
+        self.assertEqual(r.status_code, 404)
+
+    def test_user_tweets_limit_and_handle_validation(self):
+        with unittest.mock.patch.object(serve, '_x_user_tweets',
+                                        return_value=[_tweet(0)]):
+            r = client().get('/api/x/user/Dan_Kornas/tweets',
+                             params={'limit': '2'},
+                             headers={'X-Agent-Key': _KEY})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()['count'], 1)
+        r = client().get('/api/x/user/bad%20name/tweets',
+                         headers={'X-Agent-Key': _KEY})
+        self.assertEqual(r.status_code, 400)
+        r = client().get('/api/x/user/dankornas/tweets',
+                         params={'limit': 'zz'},
+                         headers={'X-Agent-Key': _KEY})
+        self.assertEqual(r.status_code, 400)
+
+    def test_search_limit_clamps_and_malformed(self):
+        r = client().get('/api/x/search', params={'query': 'q',
+                                                  'limit': 'zz'},
+                         headers={'X-Agent-Key': _KEY})
+        self.assertEqual(r.status_code, 400)
+
+
 class XProjection(unittest.TestCase):
     def test_text_bounded_and_links_only_urls(self):
         long = {'id_str': '1', 'rawContent': 'x' * 3000, 'user': {},
@@ -206,6 +334,12 @@ class XProjection(unittest.TestCase):
         d = serve._x_strip_tweet(long)
         self.assertEqual(len(d['text']), 2000)
         self.assertEqual(d['links'], ['https://github.com/a/b'])
+
+    def test_numeric_id_and_reply_fallbacks(self):
+        d = serve._x_strip_tweet({'id': 211, 'inReplyToTweetId': 9,
+                                  'conversationId': 7})
+        self.assertEqual((d['id'], d['inReplyTo'], d['conversationId']),
+                         ('211', '9', '7'))
 
 
 if __name__ == '__main__':
