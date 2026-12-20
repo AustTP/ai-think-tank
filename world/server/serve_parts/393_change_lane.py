@@ -69,6 +69,49 @@ _CHANGE_LANE_ENQ_LOCK = None  # bound lazily; serve_parts share one namespace
 _CHANGE_LANE_DAY = ''
 _CHANGE_LANE_COUNT = 0
 
+# Machinery tier (operator, 2026-12-19, "self-hosting hole"): changes to the
+# tank's own runtime machinery only take effect on a server restart, so a
+# merged machinery PR cannot break the RUNNING tank until the NEXT boot --
+# exactly the failure a green CI run cannot see. Machinery diffs therefore
+# never auto-merge: Jev still reviews, a confident deny still closes, but a
+# confident approve only HOLDS the PR open and pages the operator, who
+# merges and restarts deliberately. The same tier owns every gate, so it
+# covers the CI workflows, the server and core packages, the sandbox
+# seeding module, and dependency/container/env files.
+_CHANGE_LANE_MACHINERY_PREFIXES = (
+    '.github/', 'world/server/', 'world/core/',
+    'world/agents/code_workspaces.py',
+)
+_CHANGE_LANE_MACHINERY_NAMES = {
+    'serve.py', 'requirements.txt', 'requirements-dev.txt',
+    'dockerfile', 'docker-compose.yml', 'docker-compose.yaml',
+    'pytest.ini', 'pyproject.toml', 'setup.cfg', '.env',
+}
+
+def _change_lane_is_machinery(paths):
+    """True when any changed path is runtime machinery (operator tier)."""
+    for raw in paths or []:
+        pl = str(raw).strip()
+        if pl.startswith('./'):
+            pl = pl[2:]
+        pl = pl.lower()
+        base = pl.rsplit('/', 1)[-1]
+        if any(pl.startswith(pref) for pref in _CHANGE_LANE_MACHINERY_PREFIXES):
+            return True
+        if base in _CHANGE_LANE_MACHINERY_NAMES:
+            return True
+        if base.endswith('.env'):
+            return True
+    return False
+
+# Lane pause (operator, 2026-12-19, "regional VP halt power"): a director or
+# the player can pause the lane loop; a paused loop leaves its queue intact
+# and simply stops popping. The regional VP (director-level, agent key)
+# uses POST /api/change-lane/pause to halt throughput when a stage is
+# wedged, and resume to release it. Cards may still be cancelled
+# individually through the operator-gated /api/tasks/{id}/cancel.
+_CHANGE_LANE_PAUSED = False
+
 # Paths that classify a diff as docs/tests-only (auto-merge tier).
 _CHANGE_LANE_DOCS = ('README.md', 'CHANGELOG.md', 'DESIGN.md',
                      'BUSINESS-PROCESSES.md', 'SECURITY.md', 'CONTRIBUTING.md',
@@ -339,7 +382,13 @@ def _change_lane_process_inner(job):
     if _CHANGE_LANE_DAY != today:
         _CHANGE_LANE_DAY = today
         _CHANGE_LANE_COUNT = 0
-    if _CHANGE_LANE_COUNT >= _CHANGE_LANE_MAX_PER_DAY:
+    # Fast-lane marker (operator, 2026-12-19): a card titled with
+    # "[fastlane]" (case-insensitive) skips the daily cap -- machinery-fix
+    # cards from the regional VP must not wait behind the day's junk PRs.
+    # Every other gate (local slice, CI, review, machinery hold) applies
+    # unchanged, and fast-lane jobs never consume cap slots.
+    fastlane = '[fastlane]' in str(job.get('title') or '').lower()
+    if not fastlane and _CHANGE_LANE_COUNT >= _CHANGE_LANE_MAX_PER_DAY:
         log_action('system', 'change_lane_skipped',
                    {**job, 'reason': f'daily cap {_CHANGE_LANE_MAX_PER_DAY}'},
                    authorized=True)
@@ -393,22 +442,141 @@ def _change_lane_process_inner(job):
         ['git', '-C', sandbox, 'status', '--porcelain'])
     if rc_st == 0 and dirty.strip():
         _change_lane_run(['git', '-C', sandbox, 'add', '-A'])
+        # Commit identity (operator hotfix, 2026-12-19): the lane's git
+        # env carries no user.*, so the commit silently failed
+        # ("Author identity unknown") and the untracked deliverables the
+        # step exists for never entered the candidate. Provide it inline.
         rc_c, c_out = _change_lane_run(
-            ['git', '-C', sandbox, 'commit', '-q', '-m',
+            ['git', '-C', sandbox, '-c',
+             'user.name=AI Think Tank change lane',
+             '-c', 'user.email=change-lane@ai-think-tank.local',
+             'commit', '-q', '-m',
              f"candidate change from card {job['taskId']} "
              f"(auto-commit by change lane)"])
         log_action('system', 'change_lane_candidate_commit',
                    {**job, 'committed': rc_c == 0,
                     'reason': c_out[-200:] if rc_c != 0 else ''},
                    authorized=True)
+    # Re-derive HEAD after any candidate commit so the diff and the CI
+    # poll below see the sha the tree actually carries.
+    _rc_h, _h_out = _change_lane_run(
+        ['git', '-C', sandbox, 'rev-parse', 'HEAD'])
+    if _rc_h == 0 and _h_out.strip():
+        head_sha = _h_out.strip()
+    # Snapshot-rooted rebuild (operator hotfix, 2026-12-19): sandbox
+    # backup snapshots root INDEPENDENT histories, so a branch pushed from
+    # them shares no ancestor with main and GitHub cannot even create the
+    # pull request (422 Validation Failed, live: tank/task-41661). For
+    # connected workspaces the merge-base check below is a no-op.
+    # Otherwise rebuild the lift on top of origin/main: apply the
+    # workspace's full tree diff as ONE fresh commit on a detached head
+    # and lift THAT. The tree diff needs no common ancestor; the rebuilt
+    # branch is a normal main-based commit GitHub can diff, test, review,
+    # and merge.
+    rc_mb, _mb = _change_lane_run(
+        ['git', '-C', sandbox, 'merge-base', 'origin/main', 'HEAD'])
+    # ALWAYS rebuild (operator hotfix, 2026-12-19, PR 48): even CONNECTED
+    # workspaces carried sandbox machinery into the push (the root
+    # .secret_keys symlink plus stale registry files, CI red) because the
+    # candidate commit stages `git add -A`. Every lift is now rebuilt on
+    # top of origin/main from a deliverable-trees-only diff, so every PR
+    # is main + exactly what the workspace delivered under world/, docs/,
+    # evals/, scripts/, tools/, library/ and nothing else. Connected
+    # workspaces diff against their merge-base (their own changes);
+    # snapshot-rooted ones diff against origin/main (whole-tree).
+    # Deliverable trees mirror the completion gate's allowed trees, so
+    # seed drift from outside them (watchdog unit files, old sandbox
+    # scripts) can never enter a PR (live 2026-12-19,
+    # task-41734/41748/41753).
+    if True:
+        base_ref = _mb.strip() if (rc_mb == 0 and _mb.strip()) \
+            else 'origin/main'
+        # --diff-filter drops pure deletions (D): the "deliverables
+        # evaporate" machinery bug leaves every sandbox missing
+        # library/projects/systemd/*, so the whole-tree diff re-deleted
+        # them in junk PRs 49/50/51 (live 2026-12-19, task-41972/41985).
+        # The retirement deliverable only adds/modifies files; real
+        # deletions must come through a workspace whose diff is taken
+        # against its own merge-base, where the filter is a no-op.
+        rc_td, tree_diff = _change_lane_run(
+            ['git', '-C', sandbox, 'diff', '--binary', '--diff-filter=d',
+             base_ref, 'HEAD', '--', 'world/', 'docs/', 'evals/',
+             'scripts/', 'tools/', 'library/'])
+        if rc_td != 0 or not tree_diff.strip():
+            log_action('system', 'change_lane_skipped',
+                       {**job, 'reason': 'snapshot-rooted workspace with '
+                        'an empty or undiffable tree vs main'},
+                       authorized=True)
+            return
+        diff_path = ('/tmp/lane-lift-'
+                     + re.sub(r'[^A-Za-z0-9._-]', '-',
+                              str(job['taskId'])) + '.diff')
+        with open(diff_path, 'w', encoding='utf-8') as _df:
+            _df.write(tree_diff)
+        rc_co, co_out = _change_lane_run(
+            ['git', '-C', sandbox, 'checkout', '-q', '--detach',
+             'origin/main'])
+        if rc_co != 0:
+            os.remove(diff_path)
+            log_action('system', 'change_lane_failed',
+                       {**job, 'stage': 'rebuild',
+                        'reason': co_out[-200:]}, authorized=True)
+            return
+        rc_ap, ap_out = _change_lane_run(
+            ['git', '-C', sandbox, 'apply', '--binary',
+             '--whitespace=nowarn', diff_path])
+        if rc_ap != 0:
+            os.remove(diff_path)
+            log_action('system', 'change_lane_failed',
+                       {**job, 'stage': 'rebuild',
+                        'reason': ('tree diff no longer applies to main '
+                                   '(main moved since the sandbox was '
+                                   'seeded)') + ' | ' + ap_out[-160:]},
+                       authorized=True)
+            return
+        _change_lane_run(['git', '-C', sandbox, 'add', '-A'])
+        rc_rc, rc_out = _change_lane_run(
+            ['git', '-C', sandbox, '-c',
+             'user.name=AI Think Tank change lane',
+             '-c', 'user.email=change-lane@ai-think-tank.local',
+             'commit', '-q', '-m',
+             f"lift of workspace for card {job['taskId']} "
+             f"(rebuilt on origin/main by change lane)"])
+        os.remove(diff_path)
+        if rc_rc != 0:
+            log_action('system', 'change_lane_failed',
+                       {**job, 'stage': 'rebuild',
+                        'reason': rc_out[-200:]}, authorized=True)
+            return
+        _rc_h2, _h_out2 = _change_lane_run(
+            ['git', '-C', sandbox, 'rev-parse', 'HEAD'])
+        if _rc_h2 == 0 and _h_out2.strip():
+            head_sha = _h_out2.strip()
+        log_action('system', 'change_lane_rebuilt_on_main',
+                   {**job}, authorized=True)
     # Sandbox proof gate (operator direction 2026-11-22, "world model"
     # steal): prove the change INSIDE the sandbox before it touches the
     # remote. The affected pytest slice runs here; a red run means nothing
     # is pushed and no PR opens. Docs-only diffs skip the run. The slice is
     # chosen from the diff's world/tests/ prefix; source diffs default to
     # the server suite.
+    # Two-dot tree diff (operator hotfix, 2026-12-19): sandbox backup
+    # snapshots root INDEPENDENT histories in story worktrees, so the
+    # three-dot form errors with "no merge base", the path list comes back
+    # EMPTY, and every job falls into the server-slice fallback where the
+    # known cross-test flakes block it (live 2026-12-19, task-41625).
+    # Comparing the two TREES needs no common ancestor and yields exactly
+    # the deliverable paths for both connected and snapshot-rooted
+    # workspaces.
     rc, diff_text = _change_lane_run(
-        ['git', '-C', sandbox, 'diff', '--name-only', 'origin/main...HEAD'])
+        # Deliverable trees only, mirroring the completion gate's allowed
+        # trees, and never the sandbox machinery (operator hotfix,
+        # 2026-12-19, PR 48: a connected workspace's tree diff carried the
+        # root .secret_keys symlink and stale registry files into the PR
+        # and CI flagged it red).
+        ['git', '-C', sandbox, 'diff', '--name-only', 'origin/main', 'HEAD',
+         '--', 'world/', 'docs/', 'evals/', 'scripts/', 'tools/',
+         'library/'])
     paths = [p for p in diff_text.splitlines() if p.strip()]
     risk = change_lane_classify(paths)
     if risk == 'docs':
@@ -442,12 +610,17 @@ def _change_lane_process_inner(job):
             # loading above the world/ subtree.
             slice_args = slice_args + ['--confcutdir', slice_cwd]
         # Deselect the operator-authorized flake class (--deselect matches
-        # a full node id; tests are given as paths, so the full id must be
-        # prefixed with the tests/ root the slice cwd resolves).
+        # a full node id, which depends on pytest's rootdir resolution.
+        # The sandbox runs the slice from world/ with pytest.ini at the
+        # sandbox ROOT, so collected ids come out as world/tests/... while
+        # the stored deselect strings read tests/... -- the old single
+        # --deselect matched nothing and the known cross-test flakes
+        # blocked every fallback-slice job (live 2026-12-19, task-41625).
+        # Pass both spellings; unmatched --deselect ids are ignored.
         for node in _CHANGE_LANE_TEST_DESELECT:
-            full = node if '::' in node and not node.startswith('tests/') \
-                else node
-            slice_args = slice_args + ['--deselect', full]
+            for full in {node, 'world/' + node if node.startswith('tests/')
+                         else node}:
+                slice_args = slice_args + ['--deselect', full]
         _change_lane_bridge_secrets(sandbox)
         # AWS-shaped diffs get a loopback moto server for the slice (boot
         # inside the sandbox context, torn down in the finally below).
@@ -481,7 +654,8 @@ def _change_lane_process_inner(job):
         if aws_proc is not None:
             _change_lane_aws_mock_teardown()
         if rc_t != 0:
-            _CHANGE_LANE_COUNT += 1  # a blocked attempt is still an attempt
+            if not fastlane:
+                _CHANGE_LANE_COUNT += 1  # blocked attempt still an attempt
             log_action('system', 'change_lane_blocked_local_tests',
                        {**job, 'slice': slice_dirs,
                         'tail': tail[-400:]}, authorized=True)
@@ -511,7 +685,8 @@ def _change_lane_process_inner(job):
                    authorized=True)
         return
     number = pr.get('number')
-    _CHANGE_LANE_COUNT += 1
+    if not fastlane:
+        _CHANGE_LANE_COUNT += 1
     log_action('system', 'change_lane_pr_opened',
                {'taskId': job['taskId'], 'pr': number, 'risk': risk,
                 'files': len(paths)}, authorized=True)
@@ -538,11 +713,21 @@ def _change_lane_process_inner(job):
         'You are reviewing a pull request the tank produced against its own '
         'repository. Judge whether the change is correct, safe, scoped to its '
         f'stated purpose, and free of secrets. Stated purpose: {job["title"]}. '
-        'The diff follows.\n\n' + excerpt)
-    criteria = {'approve': 'Correct, safe, scoped; no secrets or credential '
-                           'material in the diff.',
+        'Fidelity check (operator, 2026-12-19): the diff must actually '
+        'implement the stated purpose and deliver the files the task asked '
+        'for. A rewrite that silently drops most of the requested machinery, '
+        'or a diff that covers only part of the requested deliverable set '
+        'without saying so, is NOT a clean approve. The diff follows.\n\n'
+        + excerpt)
+    criteria = {'approve': 'Correct, safe, scoped; implements the stated '
+                           'purpose and the requested deliverable set; no '
+                           'secrets or credential material in the diff.',
                 'deny': 'Wrong, unsafe, out of scope, leaks secrets, or '
-                        'gaming the tests.'}
+                        'gaming the tests.',
+                'unsure': 'Cannot verify from the diff, or the change only '
+                          'partially fulfills the stated purpose (missing '
+                          'files or a scaled-down implementation) -- a '
+                          'director should judge.'}
     decision, confidence, review_available = \
         _change_lane_review_with_retry(job, instructions, criteria)
     if not review_available:
@@ -565,6 +750,24 @@ def _change_lane_process_inner(job):
             agent_id=job.get('agent') or 'system')
         return
     threshold = _effective_safety_confidence()
+    machinery = _change_lane_is_machinery(paths)
+    if machinery and decision == 'approve' and confidence >= threshold:
+        # Machinery tier (operator, 2026-12-19): never auto-merge changes to
+        # the tank's own runtime. The change is inert until the next server
+        # restart, so the operator merges and restarts deliberately. The PR
+        # stays OPEN for that review.
+        _change_lane_pr_comment(
+            number, f'Jev approved at confidence {confidence:.2f} (>= '
+                    f'{threshold:.2f}); CI green. BUT this diff touches the '
+                    "tank's own machinery (server/CI/deps/env). Merge "
+                    'withheld by lane policy: the operator reviews, merges, '
+                    'and restarts deliberately. The PR stays OPEN.')
+        log_action('system', 'change_lane_operator_review',
+                   {'taskId': job['taskId'], 'pr': number,
+                    'machineryFiles': [p for p in paths
+                                       if _change_lane_is_machinery([p])][:12]},
+                   authorized=True)
+        return
     if decision == 'approve' and confidence >= threshold:
         _change_lane_merge(number, f'Jev approved at confidence '
                                    f'{confidence:.2f} (>= {threshold:.2f}); '
@@ -601,24 +804,125 @@ def _change_lane_process_inner(job):
                {'taskId': job['taskId'], 'pr': number}, authorized=True)
 
 
+def _change_lane_anomaly_check():
+    """Near-real-time anomaly signal (operator, 2026-12-19): runs after every
+    processed lane job, not once an hour. Two or more lane failures or
+    withheld PRs in the last hour log a change_lane_anomaly row (deduped to
+    at most one per 30 minutes) so the regional VP's scan sees the streak
+    minutes after it forms instead of at the next hourly village scan."""
+    try:
+        with _db() as conn:
+            cutoff = time.time() - 3600
+            row = conn.execute(
+                "SELECT COUNT(*) FROM action_log WHERE ts >= ? AND action IN "
+                "('change_lane_failed', 'change_lane_withheld')",
+                (cutoff,)).fetchone()
+            streak = int(row[0] or 0) if row else 0
+            if streak < 2:
+                return
+            dedupe = conn.execute(
+                "SELECT COUNT(*) FROM action_log WHERE ts >= ? AND action = "
+                "'change_lane_anomaly'", (time.time() - 1800,)).fetchone()
+            if int(dedupe[0] or 0) > 0:
+                return
+        log_action('system', 'change_lane_anomaly',
+                   {'failedOrWithheldLastHour': streak,
+                    'advice': 'regional VP: inspect the failing stage; pause '
+                              'the lane (POST /api/change-lane/pause) or '
+                              'cancel wedged cards if the chain is stuck'},
+                   authorized=True)
+    except Exception:
+        pass
+
+
 async def _change_lane_loop():
     while True:
         try:
             job = None
-            if _CHANGE_LANE_ENQ_LOCK is not None:
+            if not _CHANGE_LANE_PAUSED and _CHANGE_LANE_ENQ_LOCK is not None:
                 with _CHANGE_LANE_ENQ_LOCK:
                     if _CHANGE_LANE_QUEUE:
                         job = _CHANGE_LANE_QUEUE.popleft()
             if job:
                 try:
                     await asyncio.to_thread(_change_lane_process, job)
+                    _change_lane_anomaly_check()
                 except Exception as e:  # noqa: BLE001
                     log_action('system', 'change_lane_failed',
                                {**job, 'stage': 'worker',
                                 'reason': str(e)[:200]}, authorized=True)
+                    _change_lane_anomaly_check()
         except Exception as e:  # noqa: BLE001
             print(f'[change-lane] loop error: {e}', flush=True)
         await asyncio.sleep(20)
+
+
+@app.post('/api/change-lane/pause')
+async def change_lane_pause(request: Request):
+    """Regional-VP / operator control (2026-12-19): pause the lane loop.
+    A paused loop leaves its queue intact and stops popping; enqueue still
+    works, so nothing is lost. Gated like the other operator surfaces:
+    player session or a director/admin agent key."""
+    authed, actor = _operator_gate(request)
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    reason = str((body or {}).get('reason') or '')[:200]
+    global _CHANGE_LANE_PAUSED
+    changed = not _CHANGE_LANE_PAUSED
+    _CHANGE_LANE_PAUSED = True
+    if changed:
+        log_action(actor or 'system', 'change_lane_paused',
+                   {'actor': actor, 'reason': reason}, authorized=True)
+    return JSONResponse({'ok': True, 'paused': True, 'actor': actor,
+                         'changed': changed, 'reason': reason})
+
+
+@app.post('/api/change-lane/resume')
+async def change_lane_resume(request: Request):
+    """Release a paused lane loop (see /api/change-lane/pause)."""
+    authed, actor = _operator_gate(request)
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    global _CHANGE_LANE_PAUSED
+    changed = _CHANGE_LANE_PAUSED
+    _CHANGE_LANE_PAUSED = False
+    if changed:
+        log_action(actor or 'system', 'change_lane_resumed',
+                   {'actor': actor}, authorized=True)
+    return JSONResponse({'ok': True, 'paused': False, 'actor': actor,
+                         'changed': changed})
+
+
+@app.get('/api/change-lane/status')
+async def change_lane_status(request: Request):
+    """Lane health for the regional VP's polling: pause state, queue depth,
+    today's cap usage, and the trailing-hour failure/withheld streak."""
+    authed, actor = _operator_gate(request)
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    queued = 0
+    if _CHANGE_LANE_ENQ_LOCK is not None:
+        with _CHANGE_LANE_ENQ_LOCK:
+            queued = len(_CHANGE_LANE_QUEUE)
+    streak = 0
+    try:
+        with _db() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM action_log WHERE ts >= ? AND action IN "
+                "('change_lane_failed', 'change_lane_withheld')",
+                (time.time() - 3600,)).fetchone()
+            streak = int(row[0] or 0) if row else 0
+    except Exception:
+        streak = -1  # unknown, not zero
+    return JSONResponse({'ok': True, 'actor': actor, 'paused':
+                         _CHANGE_LANE_PAUSED, 'queued': queued,
+                         'todayCount': _CHANGE_LANE_COUNT,
+                         'dailyCap': _CHANGE_LANE_MAX_PER_DAY,
+                         'failedOrWithheldLastHour': streak})
 
 
 # --- AWS-shaped proof gate (operator, 2026-11-23, "aws-emulator" direction):
