@@ -32,6 +32,7 @@
 #     specialist_task_escalated (the operator taste signal).
 
 import json as _slack_json
+import os
 import time as _slack_time
 import time as _time
 import urllib.request as _slack_urllib
@@ -47,6 +48,44 @@ _SLACK_MIRROR_ACTIONS = (
 _SLACK_TEXT_LIMIT = 2900
 _SLACK_THREAD_CAP = 500
 _SLACK_COS_CHANNEL = 'chief-of-staff'
+# Regional VP layer (operator, 2026-12-21): nora is the regional VP for
+# the first village. Programmatic: the bridge derives VPs from the village
+# registry (one VP per village, named by the village's director/owner
+# field); a new village gains its channel on the next sweep with no config
+# edit. Config file world/regional_vps.json (hot-reloadable) overrides or
+# adds: {"regional_vps": [{"agent": "nora", "villages": ["main"]}]}.
+_SLACK_VP_CONFIG = os.path.join(ROOT, 'regional_vps.json')
+
+
+def _slack_regional_vps():
+    """{vp_agent: [village_ids]} from the config file; falls back to the
+    tank's own village registry (one VP per village: the village's
+    directorId if set, else the first roster admin) so a new village is
+    covered programmatically."""
+    out = {}
+    try:
+        with open(_SLACK_VP_CONFIG, encoding='utf-8') as fh:
+            cfg = _slack_json.load(fh)
+        for row in cfg.get('regional_vps') or []:
+            agent = (row.get('agent') or '').strip()
+            if agent:
+                out[agent] = [str(v) for v in (row.get('villages') or [])]
+        if out:
+            return out
+    except Exception:
+        pass
+    try:
+        state = get_state_from_db() or {}
+        for vil in (state.get('villages') or []):
+            if not isinstance(vil, dict):
+                continue
+            vid = vil.get('id')
+            vp = (vil.get('directorId') or vil.get('owner') or '').strip()
+            if vid and vp:
+                out.setdefault(vp, []).append(vid)
+    except Exception:
+        pass
+    return out
 
 
 def _slack_ensure_cos_channel(book):
@@ -285,6 +324,88 @@ def _slack_ensure_all_team_channels(book):
     for team_id in sorted(_slack_all_team_ids()):
         if team_id not in book['channels']:
             _slack_ensure_channel(book, team_id)
+
+
+def _slack_ensure_vp_channels(book):
+    """One vp-<agent> channel per regional VP (operator, 2026-12-21: nora
+    is the regional VP for the first village; the layer is programmatic --
+    a new village or a new VP entry gains its channel on the next sweep)."""
+    for agent in sorted(_slack_regional_vps()):
+        if agent in book.get('vps', {}):
+            continue
+        name = f'vp-{agent}'[:21]
+        resp = _slack_api('conversations.create', {'name': name})
+        if not resp.get('ok') and resp.get('error') == 'name_taken':
+            listing = _slack_api('conversations.list',
+                                 {'types': 'public_channel', 'limit': 200})
+            for ch in listing.get('channels') or []:
+                if ch.get('name') == name and not ch.get('is_archived'):
+                    resp = {'ok': True, 'channel': ch}
+                    break
+        if resp.get('ok'):
+            ch = resp['channel']
+            book.setdefault('vps', {})[agent] = {'id': ch['id'], 'name': name}
+            for uid in (_slack_invite_users(book) or []):
+                invite = _slack_api('conversations.invite',
+                                    {'channel': ch['id'], 'users': uid})
+                if not invite.get('ok') and invite.get('error') != 'already_in_channel':
+                    try:
+                        log_action('system', 'slack_invite_failed',
+                                   {'teamId': name, 'channelId': ch['id'],
+                                    'user': uid, 'error': invite.get('error')},
+                                   authorized=True)
+                    except Exception:
+                        pass
+    if book.get('vps'):
+        _slack_set_setting('slack_bridge_book', book)
+
+
+def _slack_vps_for_team(book, team_id):
+    """The VP agents whose villages cover a team. The tank carries no
+    per-team village field yet, so a team belongs to the single known
+    village (today: main); when several villages exist, a village may
+    declare its teams via regional_vps.json village-level 'teams' lists --
+    a team covered by no list goes to NO vp rather than to all of them."""
+    vps = book.get('vps') or {}
+    if not vps:
+        return []
+    mapping = _slack_regional_vps()
+    village_ids = set()
+    try:
+        state = get_state_from_db() or {}
+        village_ids = {v.get('id') for v in (state.get('villages') or [])
+                       if isinstance(v, dict) and v.get('id')}
+    except Exception:
+        village_ids = set()
+    if len(village_ids) <= 1:
+        return list(vps)
+    covered = []
+    for agent, villages in mapping.items():
+        if agent not in vps:
+            continue
+        if team_id in (villages or []):
+            covered.append(agent)
+    return covered
+
+
+def _slack_vp_rollup(book, task_id, action, team_id, detail):
+    """One-line escalation rollup in each covering VP's channel (the VP
+    sees WHAT escalated and for which team; the working thread lives in
+    the team channel)."""
+    line = f'`{task_id}` ({team_id}) {action}' + (f': {detail}' if detail else '')
+    for agent in _slack_vps_for_team(book, team_id):
+        vp = (book.get('vps') or {}).get(agent)
+        if not vp:
+            continue
+        resp = _slack_api('chat.postMessage', {'channel': vp['id'],
+                                               'text': line[:_SLACK_TEXT_LIMIT]})
+        if not resp.get('ok'):
+            try:
+                log_action('system', 'slack_vp_post_failed',
+                           {'teamId': team_id, 'agent': agent,
+                            'error': resp.get('error')}, authorized=True)
+            except Exception:
+                pass
 
 
 def _slack_task_issue_key(task_id):
@@ -727,6 +848,7 @@ async def _slack_bridge_loop():
 def _slack_bridge_tick():
     book = _slack_bridge_book()
     _slack_ensure_all_team_channels(book)
+    _slack_ensure_vp_channels(book)
     seen = book['seen_action_ts']
     placeholders = ','.join('?' for _ in _SLACK_MIRROR_ACTIONS)
     try:
@@ -756,8 +878,15 @@ def _slack_bridge_tick():
             tid = None
         if not tid:
             continue
-        _slack_post_card_update(book, tid, action, detail
-                                or _SLACK_ACTION_TEXT.get(action, action), agent_id)
+        action_text = detail or _SLACK_ACTION_TEXT.get(action, action)
+        _slack_post_card_update(book, tid, action, action_text, agent_id)
+        if action == 'specialist_task_escalated':
+            # Regional VP rollup (operator, 2026-12-21): the escalation
+            # line lands in the covering VP's channel; the working thread
+            # stays in the team channel.
+            team_id, _title = _slack_task_ref(tid)
+            if team_id:
+                _slack_vp_rollup(book, tid, action, team_id, action_text)
         if action == 'task_completed':
             issue_key = _slack_task_issue_key(tid)
             if issue_key and issue_key in book.get('slack_requests', {}):

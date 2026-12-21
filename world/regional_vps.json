@@ -1,0 +1,9 @@
+{
+  "regional_vps": [
+    {
+      "agent": "nora",
+      "villages": ["main"]
+    }
+  ],
+  "comment": "Regional VP layer (operator, 2026-12-21): nora is the regional VP for the first village (main). Programmatic: add a village to the tank and either append its id to a VP's villages here or leave this file's list empty for the registry fallback (one VP per village via the village's directorId/owner field). The bridge creates vp-<agent> channels on the next sweep and rolls each village's task escalations into its VP's channel."
+}
