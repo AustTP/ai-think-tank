@@ -745,6 +745,50 @@ def _slack_mint_supervisor_request(book, ch, msg, team_id=None):
     return key
 
 
+def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
+    """Mint a DIRECTED card for an agent who cannot be reached through
+    team-scoped filing (a VP with no filing team: nora leads nobody, so
+    'team: nora' is not a valid team). queue_work is the same mechanism
+    the scheduled items use for the VP's audit cards. The response posts
+    under the operator's message when the card completes, keyed by title."""
+    text = (msg.get('text') or '').strip()[:1200]
+    title = f'[SLACK] {text.splitlines()[0][:80]}'
+    state = _state_begin()
+    if not state:
+        return None
+    queue_work(state, [{
+        'title': title,
+        'assignedTo': assignee,
+        'feature': 'slack-operator-request',
+        'deliverable': 'report',
+        'instructions': (
+            f'An operator Slack message addressed to you needs a response.\n'
+            f'Slack channel: {ch.get("name")}\n'
+            f'Message ({msg.get("user") or "operator"}): {text}\n'
+            'Respond with a short report (this card) that either answers it '
+            'directly or names the follow-up card you filed. The response is '
+            'mirrored into the Slack thread under the operator message.'),
+    }])
+    save_state_to_db(state)
+    book.setdefault('slack_requests_by_title', {})[title] = {
+        'channelId': ch['id'], 'msgTs': msg.get('ts'), 'at': _slack_time.time()}
+    if len(book.get('slack_requests_by_title') or {}) > 200:
+        extra = book['slack_requests_by_title']
+        oldest = sorted(extra.items(), key=lambda kv: kv[1].get('at') or 0)
+        for k, _v in oldest[:len(extra) - 200]:
+            book['slack_requests_by_title'].pop(k, None)
+    _slack_set_setting('slack_bridge_book', book)
+    _slack_api('chat.postMessage', {
+        'channel': ch['id'], 'thread_ts': msg.get('ts'),
+        'text': f'Filed a card for {assignee} -- they respond in this thread.'})
+    try:
+        log_action('system', 'slack_request_minted_direct',
+                   {'assignee': assignee, 'title': title}, authorized=True)
+    except Exception:
+        pass
+    return title
+
+
 def _slack_poll_channel_posts(book):
     """Watch each team AND VP channel for NEW top-level (non-thread) human
     messages: operator requests. A team channel routes to its supervisor;
@@ -761,7 +805,7 @@ def _slack_poll_channel_posts(book):
         if not resp.get('ok'):
             continue
         latest = since
-        mint_team = (team_id[3:] if team_id.startswith('vp:') else team_id)
+        vp_agent = team_id[3:] if team_id.startswith('vp:') else None
         for msg in resp.get('messages') or []:
             ts = float(msg.get('ts') or 0)
             if ts > latest:
@@ -769,17 +813,25 @@ def _slack_poll_channel_posts(book):
             if (msg.get('subtype') or msg.get('bot_id') or msg.get('app_id')
                     or msg.get('thread_ts')):
                 continue  # replies and the tank's own posts are not requests
-            if (msg.get('text') or '').strip():
-                _slack_mint_supervisor_request(book, ch, msg, team_id=mint_team)
+            if not (msg.get('text') or '').strip():
+                continue
+            if vp_agent:
+                # A VP channel: minted DIRECTLY for the VP (a VP with no
+                # direct reports is not a filing team).
+                _slack_mint_direct_card(book, ch, msg, vp_agent,
+                                        f'vp-{vp_agent}')
+            else:
+                _slack_mint_supervisor_request(book, ch, msg, team_id=team_id)
         if latest:
             book['replied_ts'][cursor_key] = latest
     _slack_set_setting('slack_bridge_book', book)
 
 
-def _slack_supervisor_response(book, task_id, issue_key):
+def _slack_supervisor_response(book, task_id, issue_key, req=None):
     """When a supervisor-request card completes, post the response report
     under the operator's original message thread."""
-    req = (book.get('slack_requests') or {}).get(issue_key)
+    if req is None:
+        req = (book.get('slack_requests') or {}).get(issue_key)
     if not req:
         return
     path = None
@@ -897,6 +949,13 @@ def _slack_bridge_tick():
             issue_key = _slack_task_issue_key(tid)
             if issue_key and issue_key in book.get('slack_requests', {}):
                 _slack_supervisor_response(book, tid, issue_key)
+            else:
+                # Direct-minted cards (VP requests) carry no issue key:
+                # keyed by the card's title instead.
+                _tid_team, title = _slack_task_ref(tid)
+                req = (book.get('slack_requests_by_title') or {}).get(title)
+                if req:
+                    _slack_supervisor_response(book, tid, None, req=req)
     book['seen_action_ts'] = seen + 0.001
     _slack_set_setting('slack_bridge_book', book)
     _slack_poll_thread_commands(book)
