@@ -99,6 +99,33 @@ def _slack_team_channel_name(team_id):
     return f'team-{name or "unknown"}'[:21]
 
 
+def _slack_invite_users(book):
+    """Workspace user ids the bridge invites into every channel it creates,
+    so the operator's sidebar shows the team channels the moment they come
+    into being (operator question 2026-12-21: bot-created public channels
+    do not auto-appear). Configured via SLACK_INVITE_USERS (comma-
+    separated); when unset, auto-detect: the workspace's non-bot human
+    member, cached in the book. No humans found -> nobody to invite."""
+    if 'invite_users' in book:
+        return book['invite_users']
+    users = None
+    configured = _load_env().get('SLACK_INVITE_USERS', '')
+    if configured.strip():
+        users = [u.strip() for u in configured.split(',') if u.strip()]
+    else:
+        listing = _slack_api('users.list', {'limit': 200})
+        humans = [m['id'] for m in (listing.get('members') or [])
+                  if not m.get('is_bot') and not m.get('deleted')
+                  and not m.get('is_app_user')]
+        # Exactly one human = the operator; two or more = ambiguous, invite
+        # them all so nobody's sidebar misses a team (opt-out: set
+        # SLACK_INVITE_USERS to a single id).
+        users = humans or None
+    book['invite_users'] = users
+    _slack_set_setting('slack_bridge_book', book)
+    return users
+
+
 def _slack_ensure_channel(book, team_id):
     """One channel per team id, created once and cached in the book. A
     name_taken answer is resolved by searching conversations.list (the
@@ -117,6 +144,20 @@ def _slack_ensure_channel(book, team_id):
     if resp.get('ok'):
         ch = resp['channel']
         book['channels'][team_id] = {'id': ch['id'], 'name': name}
+        invitees = _slack_invite_users(book)
+        if invitees:
+            invite = _slack_api('conversations.invite',
+                                {'channel': ch['id'], 'users': ','.join(invitees)})
+            if not invite.get('ok'):
+                # A failed invite never blocks the channel: the operator can
+                # always Browse channels -> Join. Log it so the failure is
+                # visible rather than silent.
+                try:
+                    log_action('system', 'slack_invite_failed',
+                               {'teamId': team_id, 'channelId': ch['id'],
+                                'error': invite.get('error')}, authorized=True)
+                except Exception:
+                    pass
         _slack_set_setting('slack_bridge_book', book)
         try:
             log_action('system', 'slack_channel_created',
