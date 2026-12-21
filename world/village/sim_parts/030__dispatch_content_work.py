@@ -204,7 +204,7 @@ def _dispatch_content_work(executor, state, agent_id, task, now):
             # routes an escalated task to the configured tiers while its
             # team's other tasks stay on the flash override.
             import serve
-            serve._set_free_pool_actor(agent_id, task_id)
+            serve._set_free_pool_actor(agent_id, task_id, task.get('teamId'))
         except Exception:
             pass
         try:

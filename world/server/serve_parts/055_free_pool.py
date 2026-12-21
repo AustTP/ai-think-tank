@@ -265,6 +265,13 @@ _FREE_POOL_ACTOR_AGENT: contextvars.ContextVar = contextvars.ContextVar(
 # configured tiers while its team's other tasks stay on the flash override.
 _FREE_POOL_ACTOR_TASK: contextvars.ContextVar = contextvars.ContextVar(
     'free_pool_actor_task', default=None)
+# The TASK's own teamId (2026-12-21): the root-director walk puts almost the
+# whole village under theo, but the specialist scenario is WORKING-TEAM
+# scoped (june/ben/dev...), and the card's teamId is the ground truth for
+# whose work it is. 096 prefers this over the agent's root director; the
+# free-pool budget attribution (agent team) is untouched.
+_FREE_POOL_TASK_TEAM: contextvars.ContextVar = contextvars.ContextVar(
+    'free_pool_task_team', default=None)
 _FREE_POOL_TEAM_MAP = {'at': 0.0, 'map': {}}
 _FREE_POOL_TEAM_MAP_TTL_S = 60.0
 _FREE_POOL_POLICY_CACHE = {'at': 0.0, 'policy': None}
@@ -360,14 +367,14 @@ def _free_pool_team_of(agent_id):
         return _FREE_POOL_TEAM_MAP['map'].get(agent_id)
 
 
-def _set_free_pool_actor(agent_id, task_id=None):
+def _set_free_pool_actor(agent_id, task_id=None, task_team=None):
     """Stamp the acting agent's identity, team, and (2026-12-21) task into
     the ambient slots. Called at the top of a work-dispatch worker thread
     (sim 030) so every free-pool pick made while that agent's work runs is
     attributed to the agent's team, scale-tier decisions (070) can see WHO
-    is acting, and the specialist-flash routing (096) can see WHICH task --
-    an escalated task must ride the configured tiers even while its team
-    stays flash-only."""
+    is acting, and the specialist-flash routing (096) can see WHICH task
+    and WHICH working team owns it -- an escalated task must ride the
+    configured tiers even while its team stays flash-only."""
     try:
         _FREE_POOL_ACTOR_TEAM.set(_free_pool_team_of(agent_id))
     except Exception:
@@ -379,6 +386,11 @@ def _set_free_pool_actor(agent_id, task_id=None):
     if task_id:
         try:
             _FREE_POOL_ACTOR_TASK.set(str(task_id))
+        except Exception:
+            pass
+    if task_team:
+        try:
+            _FREE_POOL_TASK_TEAM.set(str(task_team))
         except Exception:
             pass
 

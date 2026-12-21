@@ -69,6 +69,7 @@ _ESCALATION_TWO_STRIKES = ('task_review_requeued',)
 _ESCALATION_SEED_WINDOW_S = 7 * 24 * 3600
 
 _specialist_servable_cache = {'at': 0.0, 'slug': None, 'ok': False}
+_specialist_pick_log = {}
 
 
 def _specialist_config():
@@ -251,7 +252,11 @@ def _specialist_flash_pick(band):
     team default, a specialist team is never overridden, and sublow never
     spends."""
     try:
-        team = _FREE_POOL_ACTOR_TEAM.get()
+        # The TASK's own teamId is the ground truth for whose work this is
+        # (the root-director walk puts almost the whole village under theo,
+        # which would make every team a specialist). Fall back to the
+        # agent's root-director team when the card carries no teamId.
+        team = _FREE_POOL_TASK_TEAM.get() or _FREE_POOL_ACTOR_TEAM.get()
     except Exception:
         return None
     if not team:
@@ -279,6 +284,25 @@ def _specialist_flash_pick(band):
     slug = cfg['flash_model']
     if not _specialist_servable(slug):
         return None
+    # Attributability (2026-12-21 live test): the configured tiers can
+    # legitimately pick the same slug, so an override dial must be
+    # distinguishable in the record. Throttled to one print per team+band
+    # per minute so a chatty team cannot flood the journal.
+    key = f'{team}:{band}'
+    now = _specialist_time.time()
+    with _specialist_lock:
+        if now - _specialist_pick_log.get(key, 0) > 60:
+            _specialist_pick_log[key] = now
+            should_log = True
+        else:
+            should_log = False
+    if should_log:
+        try:
+            log_action('system', 'specialist_flash_pick',
+                       {'team': team, 'band': band,
+                        'taskId': task_id or '', 'slug': slug}, authorized=True)
+        except Exception:
+            pass
     return slug
 
 
