@@ -380,14 +380,17 @@ class FreePoolPickerTests(unittest.TestCase):
                                'model_providers.json'), encoding='utf-8') as fh:
             pool = (_json.load(fh) or {}).get('free_pool') or {}
         self.assertEqual(pool.get('mode'), 'free-first')
-        # Operator directive (2026-12-21): Gemini is the pool's only
-        # MMMU-scored vision family, and its per-model daily allowance is
-        # shared across every band that rides the key. The main key is
-        # reserved for the vision band so low/sublow traffic can never spend
-        # vision's daily tokens.
+        # Operator directive (2026-12-21, revised same day): free models are
+        # band-bounded ONLY while free is being relied on (paid turned off,
+        # or no funds). While paid is live with funds, NO band scope: any
+        # band may use the key's daily allowance, vision included -- when
+        # paid is available, vision calls ride the paid picks anyway. The
+        # re-apply condition (re-add bands:['vision'] when free is being
+        # relied on and the allowance becomes the strained vision resource)
+        # is recorded in the config comment.
         main = [e for e in (pool.get('endpoints') or [])
                 if e.get('name') == 'gemini-free'][0]
-        self.assertEqual(main.get('bands'), ['vision'])
+        self.assertIsNone(main.get('bands'))
 
     def test_openrouter_free_model_picked_from_catalog(self):
         _seed_db()
