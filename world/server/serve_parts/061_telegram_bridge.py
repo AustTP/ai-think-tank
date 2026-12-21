@@ -197,33 +197,72 @@ def _telegram_send_photo_sync(png_bytes, caption):
     return sent
 
 
+# The operator's channel split (2026-12-21): Telegram keeps FAILURES (it
+# is ephemeral, on the phone, push-immediate); management communication
+# ([BUDGET]/[SUPERVISE] decisions, digests, forecasts, morning reports,
+# login requests) moves to the Slack #chief-of-staff channel. A message is
+# failure-class when it carries one of these markers; everything else is
+# management-class and Slack-only. Set TELEGRAM_FAILURES_ONLY=0 to restore
+# send-everything (the parallel run).
+_TELEGRAM_FAILURE_MARKERS = (
+    'deadman', 'heartbeat', 'crash', 'unhealthy', 'service down',
+    'outage', 'backup failed', 'backup', 'disk', 'uptime',
+    'out of memory', 'oom', 'no longer reachable', 'did not respond',
+    'exhausted', 'credits are exhausted', 'paused', '429', 'circuit',
+    'failed', 'failure', 'error', 'watchdog', 'health',
+)
+
+
+def _telegram_failure_alert(text):
+    low = (text or '').lower()
+    return any(m in low for m in _TELEGRAM_FAILURE_MARKERS)
+
+
 def _telegram_send_text_sync(text):
     if not telegram_push_allowed():
         return 0
     """Send one bounded text notice to every allowlisted Telegram chat."""
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_CHAT_IDS and text):
         return 0
+    failures_only = _load_env().get(
+        'TELEGRAM_FAILURES_ONLY', '1').strip().lower() not in ('0', 'false', 'no')
+    is_failure = _telegram_failure_alert(text)
     sent = 0
-    for chat_id in TELEGRAM_ALLOWED_CHAT_IDS:
-        try:
-            if _telegram_api_sync('sendMessage',
-                                  {'chat_id': str(chat_id),
-                                   'text': text[:4000]}) is not None:
-                sent += 1
-        except _TelegramConflictError:
-            break
-    if sent:
-        # Chief-of-staff mirror (operator, 2026-12-21): every Telegram alert
-        # also lands in the Slack #chief-of-staff channel while the two
-        # run in parallel (the operator retires Telegram only after parity).
-        # Late-bound: 398_slack_bridge execs after this part; the hook
-        # resolves at call time, and a missing/dormant bridge is a no-op.
+    if not failures_only or is_failure:
+        for chat_id in TELEGRAM_ALLOWED_CHAT_IDS:
+            try:
+                if _telegram_api_sync('sendMessage',
+                                      {'chat_id': str(chat_id),
+                                       'text': text[:4000]}) is not None:
+                    sent += 1
+            except _TelegramConflictError:
+                break
+        if sent:
+            try:
+                globals().setdefault('_telegram_last_kind', 'failure')
+            except Exception:
+                pass
+    else:
+        # Management-class: Slack-only (chief of staff). Late-bound hook:
+        # 398_slack_bridge execs after this part; the hook resolves at call
+        # time. If the Slack mirror fails or is dormant, fall back to
+        # Telegram -- a management message must never vanish.
+        mirrored = False
         try:
             mirror = globals().get('_slack_cos_mirror')
             if mirror:
-                mirror(text)
+                mirrored = bool(mirror(text))
         except Exception:
-            pass
+            mirrored = False
+        if not mirrored:
+            for chat_id in TELEGRAM_ALLOWED_CHAT_IDS:
+                try:
+                    if _telegram_api_sync('sendMessage',
+                                          {'chat_id': str(chat_id),
+                                           'text': text[:4000]}) is not None:
+                        sent += 1
+                except _TelegramConflictError:
+                    break
     return sent
 
 

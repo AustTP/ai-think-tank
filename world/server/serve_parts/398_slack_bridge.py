@@ -96,7 +96,7 @@ def _slack_cos_mirror(text):
         return
     body = (text or '').strip()
     if not body:
-        return
+        return False
     while body:
         chunk, body = body[:_SLACK_TEXT_LIMIT], body[_SLACK_TEXT_LIMIT:]
         resp = _slack_api('chat.postMessage', {'channel': ch['id'],
@@ -108,9 +108,10 @@ def _slack_cos_mirror(text):
                            authorized=True)
             except Exception:
                 pass
-            return
+            return False
     # Persist the cached cos channel id once the first successful post.
     _slack_set_setting('slack_bridge_book', book)
+    return True
 
 
 def _slack_api(method, payload=None, token=None):
