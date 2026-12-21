@@ -1857,6 +1857,7 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
                             'depth': _fallback_depth, 'reason': 'circuit_broken'},
                            authorized=False)
                 return result
+        _free_ladder_note_slug(model, failed=True)
         raise RuntimeError(f'{model} is temporarily circuit-broken after repeated failures')
     # Keep reasoning for the tiers that benefit from it (coding, high, and mid --
     # the JEV gate now escalates mid for judgment calls, so it earns the same
@@ -1930,6 +1931,10 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
                     _fallback_depth=_fallback_depth + 1))
             if fallback is not None:
                 return fallback
+        # One-failure paid ladder (operator, 2026-12-21): the call died on a
+        # free route -- the same (agent, band) serves from the PAID pick on
+        # the next attempt instead of re-electing free.
+        _free_ladder_note_slug(_pre_pivot_model or model, failed=True)
         raise
     except Exception:
         record_model_result(model, success=False)
@@ -1964,12 +1969,16 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
                     _fallback_depth=_fallback_depth + 1))
             if fallback is not None:
                 return fallback
+        # One-failure paid ladder: a freepool-routed call that exhausted its
+        # free fallbacks and tier alternates marks (agent, band) paid-next.
+        _free_ladder_note_slug(_pre_pivot_model or model, failed=True)
         raise
     record_model_result(model, success=True)
     if not is_custom:
         _note_api_key_success('openrouter')
     elif free_route:
         _note_api_key_success(_provider_key_scope(provider))
+    _free_ladder_note_slug(_pre_pivot_model or model, failed=False)
     return result
 
 
@@ -2225,6 +2234,8 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
                     _fallback_depth=_fallback_depth + 1))
             if fallback is not None:
                 return fallback
+        # One-failure paid ladder (operator, 2026-12-21).
+        _free_ladder_note_slug(model, failed=True)
         raise
     except Exception:
         record_model_result(model, success=False)
@@ -2244,10 +2255,14 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
                        {'from': model, 'to': slug, 'depth': _fallback_depth},
                        authorized=False)
             return result
+        # One-failure paid ladder: the freepool-routed call exhausted its
+        # free fallbacks -- the same (agent, band) is paid-next.
+        _free_ladder_note_slug(model, failed=True)
         raise
     record_model_result(model, success=True)
     if not is_custom:
         _note_api_key_success('openrouter')
     elif free_route:
         _note_api_key_success(_provider_key_scope(provider))
+    _free_ladder_note_slug(model, failed=False)
     return result

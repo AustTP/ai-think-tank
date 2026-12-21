@@ -265,6 +265,70 @@ _FREE_POOL_TEAM_MAP_TTL_S = 60.0
 _FREE_POOL_POLICY_CACHE = {'at': 0.0, 'policy': None}
 _FREE_POOL_POLICY_TTL_S = 5.0
 
+# One-failure paid ladder (operator, 2026-12-21): when an agent's call DIES
+# on a free route, the same (agent, band) serves from the PAID pick on the
+# next attempt -- deterministically, with no free re-election after a
+# demonstrated failure (the low tier is an acceptable paid leg). The mark
+# expires so the pool resumes after a repair window, and a successful free
+# dial clears it.
+_FREE_PAID_LADDER = {}
+_FREE_PAID_LADDER_TTL_S = 1800.0
+
+
+def _free_ladder_key(band):
+    try:
+        return (str(_FREE_POOL_ACTOR_AGENT.get() or ''), str(band))
+    except Exception:
+        return None
+
+
+def _free_ladder_marked(band, now=None):
+    """True when this (agent, band) already failed a free dial inside the
+    TTL window: the pick layer must serve the PAID pick next (whether a paid
+    leg actually exists stays the caller's decision)."""
+    try:
+        key = _free_ladder_key(band)
+        if not key:
+            return False
+        now = now if now is not None else time.time()
+        expiry = _FREE_PAID_LADDER.get(key) or 0
+        if expiry and now >= expiry:
+            _FREE_PAID_LADDER.pop(key, None)
+            return False
+        return bool(expiry)
+    except Exception:
+        return False
+
+
+def _free_ladder_mark(band):
+    key = _free_ladder_key(band)
+    if not key or not key[0]:
+        return
+    try:
+        _FREE_PAID_LADDER[key] = time.time() + _FREE_PAID_LADDER_TTL_S
+    except Exception:
+        pass
+
+
+def _free_ladder_clear(band):
+    key = _free_ladder_key(band)
+    if key:
+        _FREE_PAID_LADDER.pop(key, None)
+
+
+def _free_ladder_note_slug(slug, failed):
+    """Ladder bookkeeping for one dial result: a failed freepool-routed slug
+    stamps the (agent, band) mark; a freepool-routed SUCCESS clears it."""
+    if not isinstance(slug, str) or not slug.startswith('@freepool:'):
+        return
+    parts = slug.split(':', 2)
+    if len(parts) != 3:
+        return
+    if failed:
+        _free_ladder_mark(parts[1])
+    else:
+        _free_ladder_clear(parts[1])
+
 
 def _free_pool_team_of(agent_id):
     """The team id whose work `agent_id` is doing: the agent's roster
@@ -773,6 +837,14 @@ def _freepool_route_for_band(band, force=False):
             if not (credits_pause_active() or _think_tank_spend_cap_exceeded()
                     or paid_blocked):
                 return None
+        if not force and not (paid_blocked or credits_pause_active()) \
+                and _free_ladder_marked(band):
+            # One-failure ladder (2026-12-21): this (agent, band) already
+            # burned a free dial -- the next attempt is the PAID pick,
+            # deterministically. Skipped while no paid leg can possibly
+            # serve (credits paused / the paid service switched off): in
+            # those states the pool is the only route there is.
+            return None
         if not force:
             if cfg['mode'] == 'paid-first' and not paid_blocked:
                 # The operator wants paid first: the picker never routes to
@@ -861,6 +933,11 @@ def _freepool_aligned_route(band):
     try:
         cfg = _free_pool_cfg()
         if not cfg or band not in cfg['bands']:
+            return None
+        # One-failure paid ladder applies to the aligned relay too: a
+        # demonstrated failure on this (agent, band) sends the next attempt
+        # to the paid pick, deterministically.
+        if _free_ladder_marked(band):
             return None
         paid_family = _freepool_model_family(_model_tier_slug(band))
         if not paid_family:

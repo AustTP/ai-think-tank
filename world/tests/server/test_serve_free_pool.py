@@ -1714,13 +1714,13 @@ class NumesEndpointTests(unittest.TestCase):
             patcher.stop()
 
     def test_coding_paid_first_free_legs_are_fallback(self):
-        """OPERATOR DIRECTIVE (2026-12-03, supersedes 2026-11-14): coding is
-        PAID-FIRST. The DB paid pick serves whenever it resolves; the
-        declared Numes free routes serve only when the paid pick is missing
-        (refresh outage). The aligned route is not a coding leg anymore:
-        its credential is family-equality with the paid pick, so with no
-        paid pick there is nothing to align against -- the declared route
-        covers both Numes endpoints through their bands=['coding'] key."""
+        """OPERATOR DIRECTIVE (2026-12-21, supersedes 2026-12-03): the GLM
+        5.3 Flash aligned override is BACK ON -- the family-matched free
+        relay serves the coding band first, and the one-failure paid ladder
+        sends the next attempt to the paid pick. The declared Numes
+        full-GLM route stays the paid-missing fallback leg; the generic
+        band picker keeps consulting the pool only when the paid leg is
+        actually unavailable, exactly as the budget-band gate demands."""
         cfg = {
             'enabled': True, 'bands': ['coding'], 'mode': 'free-first',
             'budget_bands': ['coding'],
@@ -1741,10 +1741,11 @@ class NumesEndpointTests(unittest.TestCase):
             if band == 'coding' else None)
         tier_patcher.start()
         try:
-            # Paid first: the DB pick wins while it resolves.
+            # The aligned relay wins the band while it is healthy.
             self.assertEqual(serve._coding_tier_slug(),
-                             'z-ai/glm-5.3-flash')
-            # The free routes are suppressed while the paid pick stands.
+                             '@freepool:coding:numes-flash-u')
+            # The generic band picker still defers to the paid leg while it
+            # resolves (budget-band gate unchanged).
             self.assertIsNone(serve._freepool_route_for_band('coding'))
             self.assertEqual(serve._freepool_declared_route('coding'),
                              '@freepool:coding:numes-glm')
@@ -1921,3 +1922,76 @@ class FreePoolMidnightScanTests(unittest.TestCase):
         self.assertIn('groq-new-model', seen['groq'])
         self._run(['groq-x-model', 'groq-new-model'])
         self.assertEqual(len(self._alerts()), len(alerts))
+
+
+class FreePoolPaidLadderTests(unittest.TestCase):
+    """The one-failure paid ladder (operator, 2026-12-21): a failed free
+    dial marks (agent, band); the next pick serves the PAID pick, and a
+    successful free dial clears the mark. Deterministic, timed expiry."""
+
+    def setUp(self):
+        _reset_pool_state()
+        _write_pool_config(_POOL_CONFIG)
+
+    def tearDown(self):
+        serve._FREE_PAID_LADDER.clear()
+
+    def test_one_free_failure_sends_the_next_pick_to_paid(self):
+        self.assertEqual(serve._freepool_route_for_band('low'),
+                         '@freepool:low:gemini-x')
+        serve._FREE_POOL_ACTOR_AGENT.set('theo')
+        try:
+            serve._free_ladder_mark('low')
+            self.assertIsNone(serve._freepool_route_for_band('low'))
+            serve._free_ladder_clear('low')
+            self.assertEqual(serve._freepool_route_for_band('low'),
+                             '@freepool:low:gemini-x')
+        finally:
+            serve._FREE_POOL_ACTOR_AGENT.set(None)
+
+    def test_ladder_expiry_and_agent_scoping(self):
+        serve._FREE_POOL_ACTOR_AGENT.set('theo')
+        try:
+            serve._free_ladder_mark('low')
+            self.assertTrue(serve._free_ladder_marked('low'))
+            # Expired mark no longer blocks.
+            self.assertFalse(serve._free_ladder_marked(
+                'low', now=time.time() + serve._FREE_PAID_LADDER_TTL_S + 5))
+            # Another agent's failed dial never blocks theo's mark space.
+            serve._FREE_PAID_LADDER.clear()
+            serve._FREE_POOL_ACTOR_AGENT.set('layla')
+            serve._free_ladder_mark('low')
+            self.assertEqual(list(serve._FREE_PAID_LADDER),
+                             [('layla', 'low')])
+            serve._FREE_POOL_ACTOR_AGENT.set('theo')
+            self.assertFalse(serve._free_ladder_marked('low'))
+        finally:
+            serve._FREE_POOL_ACTOR_AGENT.set(None)
+
+    def test_coding_override_rides_the_ladder(self):
+        # The 2026-12-21 chain: the GLM 5.3 Flash aligned relay serves the
+        # coding band first; one failed free dial sends the next attempt to
+        # the paid coding pick (=_model_tier_slug via the seeded tier row).
+        aligned = {**_POOL_CONFIG, 'bands': ['low', 'coding'], 'endpoints': [
+            {**_POOL_CONFIG['endpoints'][1],
+             'model': 'dealignai/glm-5.3-flash-uncensored-fp8',
+             'name': 'numes-unc', 'service': 'numes',
+             'base_url': 'https://numes.example/api/v1/chat/completions',
+             'api_key_env': 'GROQ_API_KEY', 'pool_key': 'numes'}]}
+        _write_pool_config(aligned)
+        family = unittest.mock.patch.object(serve, '_freepool_model_family',
+                                            return_value='glm')
+        paid = unittest.mock.patch.object(serve, '_model_tier_slug',
+                                          return_value='z-ai/glm-5.3-flash')
+        with family, paid:
+            self.assertEqual(serve._freepool_aligned_route('coding'),
+                             '@freepool:coding:numes-unc')
+            serve._FREE_POOL_ACTOR_AGENT.set('harold')
+            try:
+                self.assertEqual(serve._coding_tier_slug(),
+                                 '@freepool:coding:numes-unc')
+                serve._free_ladder_mark('coding')
+                self.assertEqual(serve._coding_tier_slug(),
+                                 'z-ai/glm-5.3-flash')
+            finally:
+                serve._FREE_POOL_ACTOR_AGENT.set(None)

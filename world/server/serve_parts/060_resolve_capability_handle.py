@@ -434,22 +434,20 @@ def _coding_tier_slug():
     # from runCodingTask's pickModelTierForAction, which deliberately routes
     # ANY real coding through the coding tier regardless of how small the
     # task sounds (code correctness doesn't scale down with apparent size).
-    # OPERATOR DIRECTIVE (2026-12-03, supersedes 2026-11-14): the coding
-    # band is PAID-FIRST. The free-first run cost 1,884 free_pool_fallbacks
-    # + 552 circuit breaks over 7 days to deliver 579 free calls, and the
-    # churn fed the [BUG] re-mint storms. The DB paid pick is the primary
-    # leg; the declared Numes free routes serve only when the paid pick is
-    # unavailable (refresh outage), exactly the budget-band conjunction
-    # mid/high already serve. A paid pick that FAILS at the transport layer
-    # degrades through the normal tier ladder (mid, low) -- the same shape
-    # every other budget band uses. The aligned route is intentionally NOT
-    # in this chain: its credential is family-equality with the paid pick,
-    # so it can only engage while the paid pick resolves -- and then the
-    # paid leg wins. Both Numes coding endpoints declare bands=['coding'],
-    # so the declared route already covers them. Generic gemini/groq
-    # endpoints can never degrade real coding work: they only reach this
-    # band through _mid_tier_slug's own ladder, never the pool.
-    return _model_tier_slug('coding') \
+    # OPERATOR DIRECTIVE (2026-12-21, supersedes the 2026-12-03
+    # paid-first-only shape): the paid tier is back ON and the GLM 5.3 Flash
+    # aligned override is back on with it -- the family-matched free relay
+    # (numes glm-5.3-flash-uncensored, the 2026-11-14 same-weights
+    # credential) serves the band first again, and the one-failure paid
+    # ladder (055) sends the next attempt to the PAID pick deterministically
+    # after a single free dial dies, so the late-2026-11 churn (1,884
+    # fallbacks + 552 breaks from endless free re-election) cannot recur.
+    # The declared Numes full-GLM routes remain the paid-missing fallback
+    # leg exactly as paid-first left them. Generic gemini/groq endpoints can
+    # never degrade real coding work: they only reach this band through
+    # _mid_tier_slug's own ladder, never the pool.
+    return _freepool_aligned_route('coding') \
+        or _model_tier_slug('coding') \
         or _freepool_declared_route('coding') \
         or _mid_tier_slug()
 
