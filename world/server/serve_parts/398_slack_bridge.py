@@ -82,8 +82,17 @@ def _slack_set_setting(key, value):
 
 
 def _slack_bridge_book():
-    """The bridge's bookkeeping: channels map, threads map, cursors."""
+    """The bridge's bookkeeping: channels map, threads map, cursors.
+    `_get_setting` returns the stored STRING (a JSON document here): parse
+    it. Before this fix the book reset to defaults every sweep, which
+    re-mirrored the whole one-hour window on every pass (the operator's
+    repeated thread replies, 2026-12-21)."""
     book = _slack_setting('slack_bridge_book') or {}
+    if isinstance(book, str):
+        try:
+            book = _slack_json.loads(book)
+        except Exception:
+            book = {}
     if not isinstance(book, dict):
         book = {}
     book.setdefault('channels', {})
@@ -267,8 +276,13 @@ def _slack_post_card_update(book, task_id, action, detail, agent_id):
     who = f'{agent_id}: ' if agent_id and agent_id != 'system' else ''
     detail_text = _SLACK_ACTION_TEXT.get(action, action)
     if thread:
-        # In-thread reply: never a new thread, only new information.
-        body = f'{who}{detail_text}' + (f': {detail}' if detail else '')
+        # In-thread reply: never a new thread, only new information. The
+        # detail is appended only when it ADDS something (the tick passes
+        # the action text as the detail for comment rows; echoing
+        # 'completed: completed' was the doubling the operator saw).
+        body = f'{who}{detail_text}'
+        if detail and detail != detail_text:
+            body += f': {detail}'
     else:
         # The card's one and only root message: starts its thread.
         by = f' ({agent_id})' if agent_id and agent_id != 'system' else ''
