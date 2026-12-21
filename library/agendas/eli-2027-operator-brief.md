@@ -48,4 +48,10 @@ session. This file IS the agenda. Read it first; every turn must stay on it.
 3. A single prioritized TOP recommendation (rank 1, with why it outranks the rest).
 4. What to stop doing in 2027.
 
-Keep total minutes under ~1,200 words. No transcripts of housekeeping.
+The panel runs ONE speaking round, then the scribe writes. Therefore EVERY
+speaker's turn must END with two lines, exactly:
+
+RANK: my #1 direction is <the one you think the operator should pick>, because <one clause>.
+STOP: in 2027 we should stop <one thing worth dropping>.
+
+Keep each turn under 130 words. No housekeeping talk.

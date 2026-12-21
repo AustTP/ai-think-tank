@@ -588,7 +588,14 @@ def _meeting_turn_reply(role, speaker_name, facilitator_name, title, agenda,
         max_tokens = 1600
     else:
         purpose = f'Panel speaker turn for a think tank meeting: {title[:160]}'
-        max_tokens = 350
+        # 350 total tokens truncated speaker turns mid-sentence (live
+        # 2026-12-21, ELI-78): the meeting tier resolves to REASONING models
+        # (groq gpt-oss-120b et al) whose hidden reasoning spends the same
+        # cap before any visible text, so a ~120-word position died with
+        # several lines still owed. 900 gives a full position plus reasoning
+        # headroom on a reasoning model without inviting 350-word essays --
+        # the turn prompt still asks for under 150 words.
+        max_tokens = 900
     tier_slug = _serve._resolve_model_tier(purpose)
     if not tier_slug:
         return ''
