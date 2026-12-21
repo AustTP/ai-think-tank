@@ -28,10 +28,7 @@
      "service": "gemini",
      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
      "model": "auto",
-     "bands": [
-      "vision"
-     ],
-     "api_key_env": "GEMINI_API_KEY",
+      "api_key_env": "GEMINI_API_KEY",
      "price_per_m": 0,
      "rpm": 10,
      "rpd": 0,
@@ -40,7 +37,7 @@
       "flash": 250
      },
      "tpm": 250000,
-     "comment": "OPERATOR DIRECTIVE 2026-12-21: Gemini is the pool's only MMMU-scored vision family, and its per-model daily allowance (055's shared rpd counter) is spent by whoever dials the key first. The main key is reserved for the vision band so low/sublow traffic can never spend vision's daily tokens. The ask-lane keys (key3/key4) keep their own 'ask' kind scope."
+     "comment": "OPERATOR DIRECTIVE 2026-12-21 (policy): free models are band-bounded ONLY while free is being relied on (paid turned off, or no funds). While paid is live with funds, no band scope: any band that needs the key's daily allowance may use it, vision included -- when paid is available, vision calls ride the paid picks anyway (the vision band is free-only when paid is unavailable). RE-APPLY CONDITION: if paid is turned off or the Gemini key's daily allowance becomes the only vision-capable resource under strain, re-add bands:['vision'] to this endpoint manually. (Supersedes the earlier 2026-12-21 vision reservation.) The ask-lane keys (key3/key4) keep their own 'ask' kind scope."
     },
    {
     "name": "gemini-free-key3",
