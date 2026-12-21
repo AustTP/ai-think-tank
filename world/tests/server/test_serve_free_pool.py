@@ -7,15 +7,18 @@ Run:
   cd /Users/poole86/ai-village-template/world
   python3 -m unittest tests.server.test_serve_free_pool -v
 """
+import io
 import json
 import calendar
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
 import unittest
 import unittest.mock
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import serve
@@ -103,6 +106,12 @@ def _reset_pool_state():
     # here, so every suite must start with closed key breakers as well.
     with serve._api_key_health_lock:
         serve._api_key_health.clear()
+    # Pinned-model freshness (init 2026-12-14, midnight scan 2026-12-21) is
+    # module-global as well: a reconcile test that marks an endpoint STALE
+    # would silently skip it for every later picker assertion.
+    with serve._freepool_health_lock:
+        serve._freepool_health_state['endpoints'] = {}
+        serve._freepool_health_state['loaded'] = True
     serve._FREE_POOL_ACTOR_TEAM.set(None)
     serve._invalidate_free_pool_policy_cache()
 
@@ -1790,3 +1799,125 @@ class NumesEndpointTests(unittest.TestCase):
             tier_patcher.stop()
             env_patcher.stop()
             patcher.stop()
+
+
+class FreePoolMidnightScanTests(unittest.TestCase):
+    """The midnight scan (2026-12-21): a 5-token dial probe per pinned
+    endpoint, a daily re-alert for still-stale endpoints, and a new-models
+    diff per provider. Both Nous lanes sat dead for a week while flagged
+    only once, and their live replacements were found by HAND -- none of
+    that may depend on a manual dial again."""
+
+    def setUp(self):
+        _reset_pool_state()
+        _write_pool_config(_POOL_CONFIG)
+        with serve._freepool_health_lock:
+            serve._freepool_health_state['endpoints'] = {}
+            serve._freepool_health_state['loaded'] = True
+        with sqlite3.connect(serve.DB_PATH) as conn:
+            conn.execute("DELETE FROM settings WHERE key='freepoolSeenModels'")
+            conn.execute("DELETE FROM health_alerts WHERE category='free-pool'")
+            conn.execute("DELETE FROM action_log")
+        self._alerts = lambda: [
+            r[0] for r in self._db_rows(
+                "SELECT severity FROM health_alerts WHERE category='free-pool'")]
+
+    @staticmethod
+    def _db_rows(sql):
+        import sqlite3
+        with sqlite3.connect(serve.DB_PATH) as conn:
+            return conn.execute(sql).fetchall()
+
+    @classmethod
+    def _run(cls, groq_ids, probe_error=None):
+        class _FakeResp(object):
+            def __init__(self, payload):
+                self._payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, n=-1):
+                return self._payload
+
+        def op(req, timeout=20, extra_handlers=(), proxy=None):
+            url = req.full_url if isinstance(req, urllib.request.Request) \
+                else str(req)
+            if req.get_method() == 'GET':
+                ids = gemini_ids if 'gemini.example' in url else groq_ids
+                payload = json.dumps({'data': [{'id': i} for i in ids]}).encode()
+                return _FakeResp(payload)
+            if probe_error is not None:
+                raise probe_error
+            return _FakeResp(b'{"choices": [{"message": {"content": "ok"}}]}')
+        gemini_ids = ['gemini-x-model']
+        with unittest.mock.patch.object(serve, '_safe_urlopen', op):
+            return serve._freepool_reconcile()
+
+    def test_dead_dial_outranks_a_listing_that_still_shows_the_model(self):
+        # Hy4 Flash's 404 'free period has ended' came at DIAL time while the
+        # vendor still listed the model: the listing check alone would have
+        # called the endpoint healthy and cleared the stale flag.
+        err = urllib.error.HTTPError(
+            CFG_GROQ, 404, 'Not Found', {},
+            io.BytesIO(b'{"message": "This model is no longer available."}'))
+        out = self._run(['groq-x-model', 'groq-other'], probe_error=err)
+        self.assertEqual(out['groq-x'][0], 'dead')
+        with serve._freepool_health_lock:
+            rec = serve._freepool_health_state['endpoints']['groq-x']
+        self.assertTrue(rec['stale'])
+        self.assertEqual(rec['last_result'], 'dead')
+        self.assertEqual(rec['probe_result'], 'dead')
+        self.assertTrue(self._alerts())
+
+    def test_quota_and_credit_errors_never_kill_an_endpoint(self):
+        # A busy day (429) or an empty account (402) is not decommission
+        # evidence: the probe stays 'unverified' and the listing verdict rules.
+        err = urllib.error.HTTPError(
+            CFG_GROQ, 429, 'Too Many Requests', {}, io.BytesIO(b'{}'))
+        out = self._run(['groq-x-model'], probe_error=err)
+        self.assertEqual(out['groq-x'][0], 'ok')
+        with serve._freepool_health_lock:
+            rec = serve._freepool_health_state['endpoints']['groq-x']
+        self.assertFalse(rec['stale'])
+        self.assertEqual(rec['probe_result'], 'unverified')
+        self.assertEqual(self._alerts(), [])
+
+    def test_stale_endpoint_realerts_once_per_utc_day(self):
+        # The 2026-12-14 nous flag fired once and went silent for a week.
+        # A still-stale endpoint re-alerts every midnight pass.
+        with serve._freepool_health_lock:
+            serve._freepool_health_state['endpoints']['groq-x'] = {
+                'stale': True, 'missing_streak': 1, 'last_result': 'missing',
+                'detail': 'pinned model gone'}
+        self._run(['other-model'])
+        with serve._freepool_health_lock:
+            rec = serve._freepool_health_state['endpoints']['groq-x']
+        self.assertTrue(rec['stale'])
+        self.assertEqual(rec['remind_day'], serve._utc_today())
+        self.assertGreaterEqual(len(self._alerts()), 1)
+        self._run(['other-model'])
+        self.assertEqual(len(self._alerts()), 1)  # no second same-day alert
+
+    def test_new_models_surface_with_scores_after_a_baseline(self):
+        # First sight records the baseline silently (a fresh tank must not
+        # alert on its whole world); a genuinely new id then alerts with its
+        # benchmark score, and the same id never alerts twice.
+        self._run(['groq-x-model'])
+        self.assertEqual(self._alerts(), [])
+        with sqlite3.connect(serve.DB_PATH) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO model_benchmark_scores (model_id, "
+                "benchmark, score, evaluator, checked_at) VALUES "
+                "('groq-new-model', 'intelligence_index', 42, "
+                "'artificial_analysis', ?)", (time.time(),))
+        self._run(['groq-x-model', 'groq-new-model'])
+        alerts = self._alerts()
+        self.assertTrue(alerts)
+        seen = json.loads(serve._get_setting('freepoolSeenModels'))
+        self.assertIn('groq-new-model', seen['groq'])
+        self._run(['groq-x-model', 'groq-new-model'])
+        self.assertEqual(len(self._alerts()), len(alerts))

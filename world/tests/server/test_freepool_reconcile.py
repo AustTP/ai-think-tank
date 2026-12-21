@@ -175,7 +175,11 @@ class Reconcile(unittest.TestCase):
             rows = conn.execute(
                 "SELECT COUNT(*) FROM health_alerts WHERE"
                 " category = 'free-pool'").fetchone()
-        self.assertEqual(rows[0], 1)
+        # Two alerts: the staleness transition AND the midnight reminder
+        # (2026-12-21: a stale endpoint must re-alert once per UTC day -- the
+        # 2026-12-14 nous flag fired once and sat silent for a week).
+        self.assertEqual(rows[0], 2)
+        self.assertEqual(rec['remind_day'], serve._utc_today())
 
     def test_unverified_leaves_streak_untouched(self):
         cfg = self._cfg([

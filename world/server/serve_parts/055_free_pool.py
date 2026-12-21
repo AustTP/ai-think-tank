@@ -1202,6 +1202,19 @@ def _freepool_status():
 # endpoints gather their models live per call and need no check. Fail-open
 # everywhere: a fetch or parse error is 'unverified this round', never a
 # removal -- the check must never redirect or break traffic.
+#
+# MIDNIGHT SCAN (operator, 2026-12-21): the listing check alone missed two
+# real deaths. Both Nous lanes sat dead from 2026-12-14 (one flagged once,
+# then silent for a week) until the operator found them BY HAND: Hy4 Flash
+# answers a 404 'free period has ended' AT DIAL TIME while still being
+# listable, and a stale flag that alerts once is invisible forever. The
+# reconcile therefore runs one midnight pass per UTC day that (1) dial-probes
+# every pinned endpoint with a 5-token POST (positive decommission evidence
+# marks the endpoint dead immediately), (2) re-alerts every still-stale
+# endpoint once per day until it is repaired, and (3) diffs each provider's
+# models listing against a persisted baseline so NEW free models surface in
+# health_alerts with their benchmark scores instead of waiting for a manual
+# probe to stumble on them.
 
 _FREEPOOL_HEALTH_KEY = 'freepoolEndpointHealth'
 _FREEPOOL_RECONCILE_TIMEOUT_S = 10
@@ -1255,13 +1268,152 @@ def _freepool_model_missing(ep, listing_ids):
     return True
 
 
+# The midnight dial probe body: tiny enough that a free endpoint spends
+# nothing (5 tokens), and answered by every OpenAI-compatible endpoint the
+# pool dials. A reasoning model that spends the budget on hidden thinking
+# still answers 2xx, which is all the probe needs: the question is whether
+# the MODEL SERVES, not whether it speaks.
+_FREEPOOL_PROBE_BODY = {
+    'messages': [{'role': 'user', 'content': 'Reply with the single word: ok'}],
+    'max_tokens': 5,
+}
+
+# A provider may retire a model but keep answering its dial with a plain
+# 200-less error text instead of a clean 404. These markers, seen live on
+# 2026-12-21 (nous: 'no longer available', 'free period has ended'), are
+# positive decommission evidence on any 4xx dial.
+_FREEPOOL_DECOMMISSION_MARKERS = (
+    'no longer available', 'free period', 'decommission',
+    'model_not_found', 'does not exist', 'has been removed')
+
+
+def _freepool_dial_probe(ep):
+    """One 5-token live POST against a pinned endpoint. The /models listing
+    cannot see a vendor that retires a model but leaves it listed; the dial
+    is the truth. Returns ('dead'|'ok'|'unverified', detail): 'dead' only on
+    POSITIVE decommission evidence (404, or a 4xx body naming the
+    retirement) so a busy day (429 RPM, exhausted credits 402, provider 5xx)
+    never counts against a healthy endpoint."""
+    key = (_load_env().get(ep.get('api_key_env') or '') or '').strip()
+    body = dict(_FREEPOOL_PROBE_BODY)
+    body['model'] = (ep.get('model') or '').strip()
+    req = urllib.request.Request(ep.get('base_url') or '', method='POST',
+                                 data=json.dumps(body).encode())
+    req.add_header('Content-Type', 'application/json')
+    # House identity on every probe (2026-12-14: groq's WAF 403s the default
+    # python-urllib UA -- same key 200 via the pool transport).
+    req.add_header('User-Agent', 'AIThinkTankAgent/1.0')
+    if key:
+        req.add_header('Authorization', f'Bearer {key}')
+    try:
+        with _safe_urlopen(req, timeout=_FREEPOOL_RECONCILE_TIMEOUT_S) as resp:
+            resp.read(65536)
+        return 'ok', 'dial 2xx'
+    except urllib.error.HTTPError as e:
+        detail = f'dial HTTP {e.code}'
+        try:
+            text = e.read(65536).decode(errors='replace')[:400].lower()
+        except Exception:
+            text = ''
+        if e.code == 404 or any(w in text
+                                for w in _FREEPOOL_DECOMMISSION_MARKERS):
+            return 'dead', detail + (': ' + text[:150] if text else '')
+        return 'unverified', detail
+    except Exception as e:
+        return 'unverified', f'{type(e).__name__}: {e}'
+
+
+# Non-chat ids that show up in provider listings (groq ships whisper, tts and
+# prompt-guard rows; nous ships :batch/:tee variants). The new-models scan
+# skips them so the nightly diff stays about chat-capable offerings.
+_FREEPOOL_SCAN_NOISE_MARKERS = (
+    'whisper', 'orpheus', 'prompt-guard', 'guard-2', 'embedding', 'tts',
+    'imagen', 'veo', 'aqa', ':batch', ':tee', 'moderation', 'safeguard')
+
+
+def _freepool_new_models_scan(listings, today):
+    """Diff each provider's live models listing against the persisted
+    baseline and surface NEW chat-capable ids with their benchmark scores in
+    a health_alert (the 2026-12-21 hand-probe found four live Nous
+    replacements the tank had never considered -- that discovery must not
+    depend on a manual dial). First sight records the baseline SILENTLY: a
+    fresh tank must not alert on its whole world. Never raises."""
+    try:
+        raw = _get_setting('freepoolSeenModels', None)
+        seen = json.loads(raw) if raw else None
+    except Exception:
+        seen = None
+    if not isinstance(seen, dict):
+        seen = {}
+    fresh = []
+    try:
+        for service in sorted(listings):
+            ids = listings[service]
+            cur = sorted({i for i in ids
+                          if i and not any(w in i.lower()
+                                           for w in _FREEPOOL_SCAN_NOISE_MARKERS)})
+            prev = seen.get(service)
+            seen[service] = cur
+            if prev is None:
+                continue
+            prev_set = set(prev)
+            new_ids = [i for i in cur if i not in prev_set]
+            if not new_ids:
+                continue
+            scored = []
+            try:
+                with _db() as conn:
+                    for mid in new_ids:
+                        rows = conn.execute(
+                            'SELECT score FROM model_benchmark_scores '
+                            "WHERE model_id = ? AND benchmark IN "
+                            "('intelligence_index', 'MMMU') "
+                            'ORDER BY score DESC LIMIT 1', (mid,)).fetchall()
+                        best = '%.0f' % float(rows[0][0]) if rows else None
+                        scored.append((mid, best))
+            except Exception:
+                scored = [(mid, None) for mid in new_ids]
+            scored.sort(key=lambda t: (t[1] is None, t[0]))
+            shown = scored[:10]
+            line = '; '.join('%s%s' % (mid, (' (score %s)' % best) if best else '')
+                             for mid, best in shown)
+            if len(scored) > len(shown):
+                line += '; +%d more' % (len(scored) - len(shown))
+            fresh.append('%s: %d new: %s' % (service, len(new_ids), line))
+            log_action(None, 'freepool_models_new',
+                       {'service': service, 'new': new_ids[:40]},
+                       authorized=False)
+        _set_setting('freepoolSeenModels',
+                     json.dumps(seen, sort_keys=True))
+    except Exception:
+        pass  # fail-open: the scan must never break the reconcile
+    if fresh:
+        try:
+            with _db() as conn:
+                conn.execute(
+                    'INSERT INTO health_alerts (category, severity, message, ts) '
+                    'VALUES (?, ?, ?, ?)',
+                    ('free-pool', 'info',
+                     ('New models on the free providers (midnight scan): '
+                      + ' | '.join(fresh))[:900], time.time()))
+        except Exception:
+            pass
+
+
 def _freepool_reconcile():
     """One reconcile pass over every pinned free endpoint. Returns a summary
-    dict; never raises, never redirects traffic."""
+    dict; never raises, never redirects traffic. On the first pass of each
+    UTC day it also runs the MIDNIGHT SCAN: a 5-token dial probe per pinned
+    endpoint (catches a model retired at dial time but still listed), a
+    once-per-day re-alert for every still-stale endpoint, and a new-models
+    diff per provider surfaced in health_alerts."""
     cfg = _free_pool_cfg() or {}
     _freepool_health_load()
     now = time.time()
+    today = _utc_today()
     results = {}
+    listings = {}  # service -> ids, captured for the midnight new-models scan
+    probe_dead = {}  # name -> probe detail, endpoints the dial probe killed
     for ep in (cfg.get('endpoints') or []):
         name = ep.get('name') or ''
         if ep.get('openrouter_free') or (ep['service'] == 'gemini'
@@ -1288,6 +1440,7 @@ def _freepool_reconcile():
                 body = json.loads(resp.read(4 * 1024 * 1024).decode(errors='replace'))
             ids = [str(m.get('id') or '') for m in (body.get('data') or [])
                    if isinstance(m, dict)]
+            listings.setdefault(ep['service'], ids)
             if _freepool_model_missing(ep, ids):
                 result = 'missing'
                 detail = f"pinned model {ep.get('model')!r} not in {len(ids)} listed ids"
@@ -1300,19 +1453,51 @@ def _freepool_reconcile():
             result = 'unverified'
             detail = f'{type(e).__name__}: {e}'
         results[name] = (result, detail)
+        # MIDNIGHT DIAL PROBE (2026-12-21, once per endpoint per UTC day): a
+        # 5-token POST; positive decommission evidence kills the endpoint
+        # immediately -- a vendor may retire a model and still list it, and
+        # the listing check would clear the stale flag in this same pass.
+        with _freepool_health_lock:
+            rec0 = _freepool_health_state['endpoints'].setdefault(name, {})
+            probe_due = rec0.get('probe_day') != today
+        if probe_due:
+            probe_result, probe_detail = _freepool_dial_probe(ep)
+            with _freepool_health_lock:
+                rec0 = _freepool_health_state['endpoints'].setdefault(name, {})
+                rec0['probe_day'] = today
+                rec0['probe_result'] = probe_result
+                rec0['probe_detail'] = (probe_detail or '')[:200]
+            if probe_result == 'dead':
+                probe_dead[name] = probe_detail
+                log_action(None, 'freepool_probe_dead',
+                           {'endpoint': name, 'service': ep.get('service'),
+                            'model': ep.get('model'),
+                            'detail': probe_detail[:160]},
+                           authorized=False)
         with _freepool_health_lock:
             rec = _freepool_health_state['endpoints'].setdefault(name, {})
             was_stale = bool(rec.get('stale'))
             rec['last_checked'] = now
-            rec['last_result'] = result
-            rec['detail'] = detail[:200]
-            if result == 'ok':
-                rec['missing_streak'] = 0
-                rec['stale'] = False
-            elif result == 'missing':
-                rec['missing_streak'] = int(rec.get('missing_streak') or 0) + 1
-                rec['stale'] = rec['missing_streak'] >= 2
-            # 'unverified' leaves the streak and stale flag untouched.
+            if name in probe_dead:
+                # A dead dial outranks a same-pass listing 'ok'.
+                rec['missing_streak'] = max(
+                    2, int(rec.get('missing_streak') or 0) + 1)
+                rec['stale'] = True
+                rec['last_result'] = 'dead'
+                rec['detail'] = probe_dead[name][:200]
+                detail = rec['detail']
+                result = 'dead'
+                results[name] = (result, detail)
+            else:
+                rec['last_result'] = result
+                rec['detail'] = detail[:200]
+                if result == 'ok':
+                    rec['missing_streak'] = 0
+                    rec['stale'] = False
+                elif result == 'missing':
+                    rec['missing_streak'] = int(rec.get('missing_streak') or 0) + 1
+                    rec['stale'] = rec['missing_streak'] >= 2
+                # 'unverified' leaves the streak and stale flag untouched.
             if not was_stale and rec.get('stale'):
                 log_action(None, 'freepool_model_stale',
                            {'endpoint': name, 'service': ep.get('service'),
@@ -1334,6 +1519,29 @@ def _freepool_reconcile():
                                  'the model returns. Update model_providers.json.', now))
                 except Exception:
                     pass
+            # Midnight reminder: an endpoint that is STILL stale re-alerts
+            # once per UTC day until it is repaired. The 2026-12-14 nous
+            # flag fired once and went silent for a week while the pool
+            # quietly shrank -- a stale endpoint must never fall silent
+            # forever.
+            if rec.get('stale') and rec.get('remind_day') != today:
+                rec['remind_day'] = today
+                try:
+                    with _db() as conn:
+                        conn.execute(
+                            'INSERT INTO health_alerts (category, severity, message, ts) '
+                            'VALUES (?, ?, ?, ?)',
+                            ('free-pool', 'warning',
+                             f'Free-pool endpoint {name} is STILL stale '
+                             f"(pinned model {ep.get('model')!r}, "
+                             f"last check: {rec.get('last_result')}: "
+                             f"{rec.get('detail', '')[:120]}); the endpoint is "
+                             'skipped from the pool. Update '
+                             'model_providers.json.', now))
+                except Exception:
+                    pass
+    if listings:
+        _freepool_new_models_scan(listings, today)
     _freepool_health_save()
     return results
 

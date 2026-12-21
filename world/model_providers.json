@@ -82,29 +82,30 @@
     "tpm": 0
    },
    {
-    "name": "groq2-qwen3.8-27b",
-    "service": "groq",
-    "base_url": "https://api.groq.com/openai/v1/chat/completions",
-    "model": "qwen/qwen3.8-27b",
-    "api_key_env": "GROQ_API_KEY_2",
-    "price_per_m": 0,
-    "pool_key": "groq",
-    "rpm": 30,
-    "rpd": 1000,
-    "tpm": 6000
-   },
+     "name": "groq2-qwen3.8-27b",
+     "service": "groq",
+     "base_url": "https://api.groq.com/openai/v1/chat/completions",
+     "model": "qwen/qwen3.8-27b",
+     "api_key_env": "GROQ_API_KEY_2",
+     "price_per_m": 0,
+     "pool_key": "groq2",
+     "rpm": 30,
+     "rpd": 1000,
+     "tpm": 6000,
+     "comment": "Key2 is a SEPARATE Groq org (verified 2026-12-21: both keys answer the models list; live x-ratelimit headers show independent buckets, g1 rem-tok 6041 vs g2 rem-tok 7981 after shared traffic) -- own pool_key so its RPM/TPM windows are counted separately from groq1's, roughly doubling groq throughput."
+    },
    {
-    "name": "groq2-gpt-oss-120b",
-    "service": "groq",
-    "base_url": "https://api.groq.com/openai/v1/chat/completions",
-    "model": "openai/gpt-oss-120b",
-    "api_key_env": "GROQ_API_KEY_2",
-    "price_per_m": 0,
-    "pool_key": "groq",
-    "rpm": 30,
-    "rpd": 1000,
-    "tpm": 12000
-   },
+     "name": "groq2-gpt-oss-120b",
+     "service": "groq",
+     "base_url": "https://api.groq.com/openai/v1/chat/completions",
+     "model": "openai/gpt-oss-120b",
+     "api_key_env": "GROQ_API_KEY_2",
+     "price_per_m": 0,
+     "pool_key": "groq2",
+     "rpm": 30,
+     "rpd": 1000,
+     "tpm": 12000
+    },
    {
     "name": "groq-gpt-oss-120b",
     "service": "groq",
@@ -181,17 +182,17 @@
     }
    },
    {
-    "name": "nous-longcat-2.5",
+    "name": "nous-mistral-5-nano",
     "service": "nous",
     "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
-    "model": "meituan/longcat-2.5:free",
+    "model": "mistralai/mistral-5-nano",
     "api_key_env": "NOUS_API_KEY",
     "price_per_m": 0,
     "pool_key": "nous",
     "rpm": 10,
     "rpd": 0,
     "tpm": 0,
-    "comment": "Nous Portal free lane (operator key 2026-11-24, pong-verified). Portal publishes no rate limits or evals for the free tier; conservative rpm cap, rpd 0 (untracked). Step 3.7 Flash and Solar Mini 4 rejected as nonstandard ('missing tags' 400).",
+    "comment": "Nous Portal lane (operator key 2026-11-24). Longcat-2.5 and Hy4 Flash were DECOMMISSIONED by the provider (dial 404 'model no longer available' / 'free period has ended', 2026-12-21) -- replaced with Mistral 5 Nano, which the key serves live (intel 36 >= low floor 30). NOTE: the portal now meters tiny per-call costs (~$4e-06 for a 5-token call, billed to the Nous marketplace account, not the OpenRouter/Straitly pool).",
     "extra": {
      "provider": {
       "data_collection": "deny"
@@ -199,17 +200,17 @@
     }
    },
    {
-    "name": "nous-hy4-flash",
+    "name": "nous-mistral-5-flash",
     "service": "nous",
     "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
-    "model": "tencent/hy4-flash:free",
+    "model": "mistralai/mistral-5-flash",
     "api_key_env": "NOUS_API_KEY",
     "price_per_m": 0,
     "pool_key": "nous",
     "rpm": 10,
     "rpd": 0,
     "tpm": 0,
-    "comment": "Nous Portal free lane #2. Parent Tencent Hy4 scored 35 on the AA Intelligence Index (#2 open weights); the flash variant is unbenchmarked but same family.",
+    "comment": "Nous Portal lane #2. Hy4 Flash decommissioned (dial 404, 2026-12-21); replaced with Mistral 5 Flash, which the key serves live (intel 40, the strongest Nous candidate above the low floor). Portal meters tiny per-call costs billed to the Nous marketplace account.",
     "extra": {
      "provider": {
       "data_collection": "deny"
