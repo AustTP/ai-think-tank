@@ -141,16 +141,13 @@
     "service": "numes",
     "base_url": "https://api.numes.ai/api/v1/chat/completions",
      "model": "deepseek/deepseek-v4.1-flash:free",
-    "bands": [
-     "coding"
-    ],
-    "api_key_env": "NUMES_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "numes",
-    "rpm": 10,
-    "rpd": 300,
-    "tpm": 0,
-     "comment": "Repointed 2026-12-21 (operator): numes repriced z-ai/glm-5.3 to paid and the account went dry (402s), so this coding-band leg now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). Was full-strength GLM 2026-11-14 to 2026-12-21. The GLM low-band widening directive (2026-12-21) is moot for this endpoint: it never served low. Serves coding only, via the declared route when the coding paid pick is unavailable.",
+     "api_key_env": "NUMES_API_KEY",
+     "price_per_m": 0,
+     "pool_key": "numes",
+     "rpm": 10,
+     "rpd": 300,
+     "tpm": 0,
+     "comment": "Repointed 2026-12-21 (operator): numes repriced z-ai/glm-5.3 to paid and the account went dry (402s), so this leg now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). Was full-strength GLM 2026-11-14 to 2026-12-21. bands scope lifted same day (operator directive: no free model is band-bounded while paid has funds). Now a duplicate leg of numes-deepseek-v4.1-flash; kept because rpd counters are per-endpoint (extra 300/day client-side headroom).",
     "extra": {
      "provider": {
       "data_collection": "deny"
@@ -162,16 +159,13 @@
     "service": "numes",
     "base_url": "https://api.numes.ai/api/v1/chat/completions",
      "model": "deepseek/deepseek-v4.1-flash:free",
-    "bands": [
-     "coding"
-    ],
-    "api_key_env": "NUMES_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "numes",
-    "rpm": 10,
-    "rpd": 300,
-    "tpm": 0,
-     "comment": "Repointed 2026-12-21 (operator): numes repriced dealignai/glm-5.3-flash-uncensored-fp8 to paid and the account went dry (402s), so this endpoint now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). SIDE EFFECT: the _freepool_aligned_route family match is GONE -- the deepseek family no longer aligns with the coding band's paid pick, so this endpoint serves only via its declared bands=['coding'] route (same as numes-glm-5.3). It is now a duplicate leg of numes-glm-5.3 on the same $0 slug; both are kept because rpd counters are per-endpoint. Coding is PAID-FIRST since 2026-12-03, so this serves only when the coding paid pick is unavailable.",
+     "api_key_env": "NUMES_API_KEY",
+     "price_per_m": 0,
+     "pool_key": "numes",
+     "rpm": 10,
+     "rpd": 300,
+     "tpm": 0,
+     "comment": "Repointed 2026-12-21 (operator): numes repriced dealignai/glm-5.3-flash-uncensored-fp8 to paid and the account went dry (402s), so this endpoint now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). SIDE EFFECT: the _freepool_aligned_route family match is GONE -- the deepseek family does not align with the coding band's paid pick, so the aligned relay no longer fires. bands scope lifted same day (operator directive: no free model is band-bounded while paid has funds). Now a duplicate leg of numes-deepseek-v4.1-flash; kept because rpd counters are per-endpoint (extra 300/day client-side headroom).",
     "extra": {
      "provider": {
       "data_collection": "deny"
