@@ -673,18 +673,25 @@ class CallLayerTests(_CallLayerBase):
 
 
 class PaidSwitchTests(_CallLayerBase):
-    """The 'paid' policy switch: blocks ONLY the low band's paid leg (the DB
-    pick or a @provider:low pin), scoped global/team like the free switches,
-    global overriding team."""
+    """The 'paid' policy switch: with it on, the LOW band's paid leg refuses
+    unless the pool serves, and every budget band's paid leg (mid/high/
+    vision/coding, operator directive 2026-12-21) either rides its OWN free
+    route or fails visibly -- it never silently spends. Scoped global/team
+    like the free switches, global overriding team."""
 
     def _policy_state(self, policy):
         return {'freePoolPolicy': policy}
 
     def test_global_paid_block_raises_for_low_leg_only(self):
+        # With no free endpoint ready (route patched to None) the switch
+        # fails visibly instead of spending. When a route IS ready the leg
+        # dials the pool -- covered by the budget-band tests below.
         with unittest.mock.patch.object(
                 serve, 'get_state_from_db',
                 return_value=self._policy_state({'globalDisabled': {'paid': True},
-                                                 'teams': {}})):
+                                                 'teams': {}})), \
+             unittest.mock.patch.object(serve, '_freepool_route_for_band',
+                                        return_value=None):
             serve._invalidate_free_pool_policy_cache()
             with self.assertRaisesRegex(RuntimeError,
                                         'paid low tier is switched off by the global'):
@@ -704,10 +711,14 @@ class PaidSwitchTests(_CallLayerBase):
             self.assertEqual(result['choices'][0]['message']['content'], 'ok')
 
     def test_team_paid_block_scoped_to_actor(self):
+        # No free endpoint ready: the switch's fail-visible path (the
+        # with-a-route dial is covered by the budget-band tests below).
         with unittest.mock.patch.object(
                 serve, 'get_state_from_db',
                 return_value=self._policy_state({'globalDisabled': {},
-                                                 'teams': {'t1': {'paid': True}}})):
+                                                 'teams': {'t1': {'paid': True}}})), \
+             unittest.mock.patch.object(serve, '_freepool_route_for_band',
+                                        return_value=None):
             serve._invalidate_free_pool_policy_cache()
             serve._FREE_POOL_ACTOR_TEAM.set('t1')
             with self.assertRaisesRegex(RuntimeError, 'team policy switch'):
@@ -727,7 +738,9 @@ class PaidSwitchTests(_CallLayerBase):
         with unittest.mock.patch.object(
                 serve, 'get_state_from_db',
                 return_value=self._policy_state({'globalDisabled': {'paid': True},
-                                                 'teams': {'t1': {'paid': False}}})):
+                                                 'teams': {'t1': {'paid': False}}})), \
+             unittest.mock.patch.object(serve, '_freepool_route_for_band',
+                                        return_value=None):
             serve._invalidate_free_pool_policy_cache()
             with self.assertRaisesRegex(RuntimeError, 'global policy switch'):
                 serve._call_openrouter_once_sync('paid/low-model',
@@ -738,6 +751,8 @@ class PaidSwitchTests(_CallLayerBase):
                 serve, 'get_state_from_db',
                 return_value=self._policy_state({'globalDisabled': {'paid': True},
                                                  'teams': {}})), \
+             unittest.mock.patch.object(serve, '_freepool_route_for_band',
+                                        return_value=None), \
              unittest.mock.patch.object(serve, 'MODEL_PROVIDER_OVERRIDES',
                                         {'tiers': {'low': {'provider': 'custom',
                                                            'base_url': 'https://x.example/v1',
@@ -773,6 +788,156 @@ class PaidSwitchTests(_CallLayerBase):
                 serve._call_openrouter_once_sync('@freepool:low:gemini-x',
                                                  [{'role': 'user', 'content': 'hi'}], 64)
         self.assertNotIn('paid/low-model', called)
+
+    # Budget bands ride the paid switch (operator directive 2026-12-21):
+    # a mid/high/vision/coding paid leg either dials the band's own free
+    # route or fails visibly.
+    _BUDGET_CONFIG = {
+        'enabled': True,
+        'bands': ['low', 'mid'],
+        'budget_bands': ['mid'],
+        'mode': 'free-first',
+        'endpoints': [
+            {'name': 'groq-x', 'service': 'groq', 'base_url': CFG_GROQ,
+             'model': 'groq-x-model', 'api_key_env': 'GROQ_API_KEY',
+             'price_per_m': 0, 'pool_key': 'groq', 'rpm': 3, 'rpd': 4,
+             'tpm': 0},
+        ],
+    }
+
+    def _policy_on(self):
+        return unittest.mock.patch.object(
+            serve, 'get_state_from_db',
+            return_value=self._policy_state({'globalDisabled': {'paid': True},
+                                             'teams': {}}))
+
+    def _seed_mid_leg(self):
+        import sqlite3
+        with sqlite3.connect(serve.DB_PATH) as conn:
+            conn.execute("INSERT OR REPLACE INTO model_tiers "
+                         "(band, slug, name, price_per_m, chosen_at) "
+                         "VALUES ('mid', 'paid/mid-model', 'Paid Mid', 3.6, 0)")
+
+    def test_paid_block_reroutes_a_budget_band_leg_to_its_own_route(self):
+        _write_pool_config(self._BUDGET_CONFIG)
+        self._seed_mid_leg()
+        seen = []
+
+        def fake_post(body, provider=None):
+            seen.append(body['model'])
+            return _GOOD_RESULT
+
+        with self._policy_on(), \
+             unittest.mock.patch.object(serve, '_freepool_route_for_band',
+                                        side_effect=lambda band, force=False:
+                                        '@freepool:mid:groq-x'
+                                        if band == 'mid' else None), \
+             unittest.mock.patch.object(serve, '_openrouter_chat_post',
+                                        side_effect=fake_post), \
+             unittest.mock.patch.object(serve, 'log_action'):
+            serve._invalidate_free_pool_policy_cache()
+            result = serve._call_openrouter_once_sync(
+                'paid/mid-model', [{'role': 'user', 'content': 'hi'}], 64)
+        self.assertEqual(result['choices'][0]['message']['content'], 'ok')
+        self.assertEqual(seen, ['@freepool:mid:groq-x'],
+                         'the mid paid leg must dial the mid free route')
+
+    def test_paid_block_fails_visibly_when_the_band_route_is_dead(self):
+        _write_pool_config(self._BUDGET_CONFIG)
+        self._seed_mid_leg()
+        with self._policy_on(), \
+             unittest.mock.patch.object(serve, '_freepool_route_for_band',
+                                        return_value=None), \
+             unittest.mock.patch.object(serve, 'log_action'):
+            serve._invalidate_free_pool_policy_cache()
+            with self.assertRaisesRegex(
+                    RuntimeError,
+                    'paid mid tier is switched off by the global'):
+                serve._call_openrouter_once_sync(
+                    'paid/mid-model', [{'role': 'user', 'content': 'hi'}], 64)
+
+    def test_paid_block_leaves_unknown_and_bounty_slugs_alone(self):
+        _write_pool_config(self._BUDGET_CONFIG)
+        import sqlite3
+        with sqlite3.connect(serve.DB_PATH) as conn:
+            conn.execute("INSERT OR REPLACE INTO model_tiers "
+                         "(band, slug, name, price_per_m, chosen_at) "
+                         "VALUES ('bounty', 'paid/bounty-model', 'Bounty', 1.0, 0)")
+        seen = []
+
+        def fake_post(body, provider=None):
+            seen.append(body['model'])
+            return _GOOD_RESULT
+
+        with self._policy_on(), \
+             unittest.mock.patch.object(serve, '_openrouter_chat_post',
+                                        side_effect=fake_post), \
+             unittest.mock.patch.object(serve, 'log_action'):
+            serve._invalidate_free_pool_policy_cache()
+            serve._call_openrouter_once_sync(
+                'some/jev-slug', [{'role': 'user', 'content': 'hi'}], 64)
+            serve._call_openrouter_once_sync(
+                'paid/bounty-model', [{'role': 'user', 'content': 'hi'}], 64)
+        self.assertEqual(
+            seen, ['some/jev-slug', 'paid/bounty-model'],
+            'an unknown slug and a non-budget pool band dial as before')
+
+    def test_provider_pin_mid_leg_rides_the_switch_route(self):
+        _write_pool_config(self._BUDGET_CONFIG)
+        seen = []
+        with self._policy_on(), \
+             unittest.mock.patch.object(
+                 serve, '_freepool_route_for_band',
+                 side_effect=lambda band, force=False:
+                 '@freepool:mid:groq-x' if band == 'mid' else None), \
+             unittest.mock.patch.object(serve, 'MODEL_PROVIDER_OVERRIDES',
+                                        {'tiers': {'mid': {'provider': 'custom',
+                                                           'base_url': 'https://x.example/v1',
+                                                           'model': 'pinned-mid',
+                                                           'api_key_env': 'X',
+                                                           'price_per_m': 3.0}}}), \
+             unittest.mock.patch.object(serve, '_load_env',
+                                        return_value={'X': 'k',
+                                                      'GROQ_API_KEY': 'g'}), \
+             unittest.mock.patch.object(
+                 serve, '_openrouter_chat_post',
+                 side_effect=lambda body, provider=None:
+                 seen.append(body['model']) or _GOOD_RESULT), \
+             unittest.mock.patch.object(serve, 'log_action'):
+            serve._invalidate_free_pool_policy_cache()
+            serve._call_openrouter_once_sync(
+                '@provider:mid', [{'role': 'user', 'content': 'hi'}], 64)
+        self.assertEqual(seen, ['@freepool:mid:groq-x'],
+                         'a mid pin is a mid paid leg under the switch')
+
+    def test_credits_pause_degrade_prefers_the_band_route(self):
+        _write_pool_config(self._BUDGET_CONFIG)
+        self._seed_mid_leg()
+        routes = []
+
+        def fake_route(band, force=False):
+            routes.append((band, force))
+            return '@freepool:mid:groq-x' if band == 'mid' else None
+
+        seen = []
+
+        def fake_post(body, provider=None):
+            seen.append(body['model'])
+            return _GOOD_RESULT
+
+        with unittest.mock.patch.object(serve, 'credits_pause_active',
+                                        return_value=True), \
+             unittest.mock.patch.object(serve, '_freepool_route_for_band',
+                                        side_effect=fake_route), \
+             unittest.mock.patch.object(serve, '_openrouter_chat_post',
+                                        side_effect=fake_post), \
+             unittest.mock.patch.object(serve, 'log_action'):
+            serve._call_openrouter_once_sync(
+                'paid/mid-model', [{'role': 'user', 'content': 'hi'}], 64)
+        self.assertEqual(seen, ['@freepool:mid:groq-x'],
+                         'a dry account degrades the call to its OWN band')
+        self.assertEqual(routes[0], ('mid', True),
+                         'the band route is tried before the low route')
 
 
 class PaidSwitchPickerTests(FreePoolPickerTests):

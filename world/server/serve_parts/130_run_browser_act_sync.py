@@ -1565,19 +1565,51 @@ def _openrouter_chat_post(body, provider=None):
             raise
 
 
-def _is_low_paid_leg(model):
-    """Whether `model` IS the low band's paid leg: the DB tier pick for
-    'low', or the operator's @provider:low pin of it. Freepool slugs and
-    every other band are not. Only consulted while the paid switch is on, so
-    the DB read costs nothing in normal operation."""
+def _paid_leg_band(model):
+    """The band whose PAID leg `model` dials, or None. '@provider:<band>'
+    pins name their band directly; every other slug resolves through the
+    tier table (the same read _free_pool_fallback_slugs already does).
+    Freepool slugs are never a paid leg. None for unknown slugs, so the
+    paid switch never guesses about a model it cannot place."""
     if not isinstance(model, str) or model.startswith('@freepool:'):
-        return False
-    if model == '@provider:low':
-        return True
+        return None
+    if model.startswith('@provider:'):
+        return model.split(':', 1)[1].strip().lower() or None
     try:
-        return model == _raw_model_tier_slug('low')
+        with _db() as conn:
+            row = conn.execute(
+                'SELECT band FROM model_tiers WHERE slug = ? LIMIT 1',
+                (model,)).fetchone()
+        return str(row[0]) if row else None
     except Exception:
-        return False
+        return None
+
+
+def _paid_switch_route(model, paid_block):
+    """With the paid policy switch on, a pool band's paid leg either rides
+    the band's OWN free route or fails visibly -- it never silently spends
+    (operator directive 2026-12-21: when paid is off, the mid/high/vision/
+    coding tiers use the free tiers; low keeps its original rule). Returns
+    the freepool slug to dial, None when the call is not the switch's
+    business (switch off, pool disabled, or the slug is not a pool band's
+    paid leg), and raises when the leg is in scope but no free endpoint is
+    ready. bounty is a pool band but not a budget band and stays untouched,
+    and the JEV decision chain dials through its own path, so both keep
+    their existing behavior."""
+    if not paid_block:
+        return None
+    band = _paid_leg_band(model)
+    if not band:
+        return None
+    cfg = _free_pool_cfg() or {}
+    if band != 'low' and band not in set(cfg.get('budget_bands') or []):
+        return None
+    free = _freepool_route_for_band(band)
+    if free:
+        return free
+    raise RuntimeError(
+        f'The paid {band} tier is switched off by the '
+        f'{paid_block} policy switch -- free pool could not serve this call')
 
 
 def _free_pool_fallback_slugs(model, _fallback_depth, _tried=None):
@@ -1754,7 +1786,16 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
         # call is never degraded by OpenRouter's state and vice versa.
         _paused_provider = 'openrouter' if not is_custom \
             else ((provider or {}).get('provider') or 'openrouter')
-        degraded = _freepool_route_for_band('low', force=True)
+        # Prefer the call's OWN band's free route (operator directive
+        # 2026-12-21: the mid/high/vision/coding tiers ride the free tiers
+        # when funding is gone), and drop to the low band's route only when
+        # the band has none of its own.
+        leg_band = _paid_leg_band(_pre_pivot_model or model)
+        degraded = None
+        if leg_band:
+            degraded = _freepool_route_for_band(leg_band, force=True)
+        if not degraded:
+            degraded = _freepool_route_for_band('low', force=True)
         if degraded:
             model = degraded
             provider = _model_provider_for(model)
@@ -1773,13 +1814,22 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     if not is_custom and _api_key_is_broken('openrouter'):
         raise RuntimeError('OpenRouter API key is blocked after repeated auth failures -- swap the key in .env and reload env')
     paid_block = None if free_route else _low_paid_blocked()
-    if paid_block and _is_low_paid_leg(model):
-        # The paid switch is a test/emergency lever scoped to the LOW band's
-        # paid leg only: with it on, a low call either succeeds through the
-        # free pool or fails visibly here -- it never silently spends.
-        raise RuntimeError(f'The paid low tier is switched off by the '
-                           f'{paid_block} policy switch -- free pool could '
-                           f'not serve this call')
+    if paid_block and not free_route:
+        # Paid switch ON: a pool band's paid leg rides the band's OWN free
+        # route (operator directive 2026-12-21: with paid off, the
+        # mid/high/vision/coding tiers use the free tiers), and fails
+        # visibly -- never silently spends -- when no free endpoint is
+        # ready. The low band keeps its original fail-visible rule.
+        free = _paid_switch_route(model, paid_block)
+        if free:
+            log_action(None, 'free_pool_fallback',
+                       {'from': _pre_pivot_model or model, 'to': free,
+                        'depth': _fallback_depth, 'reason': 'paid_switch'},
+                       authorized=False)
+            model = free
+            provider = _model_provider_for(model)
+            free_route = True
+            messages = _degrade_fit_free_pool(messages)
     if is_model_circuit_broken(model):
         # A circuit-broken pick must not bypass the free pool (live 2026-12-08:
         # the low band's nous slug opened its circuit on repeated 402s, and
@@ -2036,7 +2086,16 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
         # while the CALL'S OWN provider is dry.
         _paused_provider = 'openrouter' if not is_custom \
             else ((provider or {}).get('provider') or 'openrouter')
-        degraded = _freepool_route_for_band('low', force=True)
+        # Prefer the call's OWN band's free route (operator directive
+        # 2026-12-21: the mid/high/vision/coding tiers ride the free tiers
+        # when funding is gone), and drop to the low band's route only when
+        # the band has none of its own.
+        leg_band = _paid_leg_band(model)
+        degraded = None
+        if leg_band:
+            degraded = _freepool_route_for_band(leg_band, force=True)
+        if not degraded:
+            degraded = _freepool_route_for_band('low', force=True)
         if degraded:
             model = degraded
             provider = _model_provider_for(model)
@@ -2051,13 +2110,22 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
     if not is_custom and _api_key_is_broken('openrouter'):
         raise RuntimeError('OpenRouter API key is blocked after repeated auth failures -- swap the key in .env and reload env')
     paid_block = None if free_route else _low_paid_blocked()
-    if paid_block and _is_low_paid_leg(model):
-        # The paid switch is a test/emergency lever scoped to the LOW band's
-        # paid leg only: with it on, a low call either succeeds through the
-        # free pool or fails visibly here -- it never silently spends.
-        raise RuntimeError(f'The paid low tier is switched off by the '
-                           f'{paid_block} policy switch -- free pool could '
-                           f'not serve this call')
+    if paid_block and not free_route:
+        # Paid switch ON: a pool band's paid leg rides the band's OWN free
+        # route (operator directive 2026-12-21: with paid off, the
+        # mid/high/vision/coding tiers use the free tiers), and fails
+        # visibly -- never silently spends -- when no free endpoint is
+        # ready. The low band keeps its original fail-visible rule.
+        free = _paid_switch_route(model, paid_block)
+        if free:
+            log_action(None, 'free_pool_fallback',
+                       {'from': model, 'to': free,
+                        'depth': _fallback_depth, 'reason': 'paid_switch'},
+                       authorized=False)
+            model = free
+            provider = _model_provider_for(model)
+            free_route = True
+            messages = _degrade_fit_free_pool(messages)
     if is_model_circuit_broken(model):
         if free_route and _fallback_depth < TIER_FALLBACK_MAX_DEPTH:
             # 2026-10-30 Tier-1: a breaker-open PRIMARY used to refuse the

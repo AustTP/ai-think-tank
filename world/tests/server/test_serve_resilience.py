@@ -1060,7 +1060,6 @@ class CreditsPauseTest(unittest.TestCase):
              mock.patch.object(serve, '_openrouter_budget_below_pivot_floor',
                                return_value=False), \
              mock.patch.object(serve, '_low_paid_blocked', return_value=None), \
-             mock.patch.object(serve, '_is_low_paid_leg', return_value=False), \
              mock.patch.object(serve, 'log_action'), \
              mock.patch.object(serve, '_free_pool_fallback_slugs',
                                return_value=['@freepool:low:groq-x']) as slugs, \
