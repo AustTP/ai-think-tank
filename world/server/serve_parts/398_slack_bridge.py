@@ -745,43 +745,71 @@ def _slack_mint_supervisor_request(book, ch, msg, team_id=None):
     return key
 
 
-def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
-    """Mint a DIRECTED card for an agent who cannot be reached through
+@app.post('/api/slack/directed-card')
+async def slack_directed_card(request: Request):
+    """Mint one DIRECTED card for an agent who cannot be reached through
     team-scoped filing (a VP with no filing team: nora leads nobody, so
     'team: nora' is not a valid team). queue_work is the same mechanism
-    the scheduled items use for the VP's audit cards. The response posts
-    under the operator's message when the card completes, keyed by title."""
-    text = (msg.get('text') or '').strip()[:1200]
+    the scheduled items use for the VP's audit cards. Runs INSIDE the tank
+    process under the state lock: a mint from a foreign process loses the
+    last-writer-wins race with the sim's own state saves (live 2026-12-21:
+    the card never landed)."""
+    authed, actor = _operator_gate(request)
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    assignee = (body.get('assignee') or '').strip()
+    text = (body.get('text') or '').strip()[:1200]
+    if not assignee or not text:
+        return JSONResponse({'error': 'assignee and text required'}, status_code=400)
     title = f'[SLACK] {text.splitlines()[0][:80]}'
     state = _state_begin()
     if not state:
-        return None
+        return JSONResponse({'error': 'state unavailable'}, status_code=503)
     try:
         from sim import queue_work as _queue_work
-    except Exception:
-        _queue_work = None
-    if not _queue_work:
+        _queue_work(state, [{
+            'title': title,
+            'assignedTo': assignee,
+            'feature': 'slack-operator-request',
+            'deliverable': 'report',
+            'instructions': (
+                'An operator Slack message addressed to you needs a response.\n'
+                f'Message: {text}\n'
+                'Respond with a short report (this card) that either answers it '
+                'directly or names the follow-up card you filed. The response is '
+                'mirrored into the Slack thread under the operator message.'),
+        }])
+        save_state_to_db(state)
+    except Exception as exc:
+        try:
+            _state_abort()
+        except Exception:
+            pass
+        return JSONResponse({'error': f'mint failed: {exc}'}, status_code=500)
+    log_action('player', 'slack_request_minted_direct',
+               {'assignee': assignee, 'title': title}, authorized=True)
+    return JSONResponse({'ok': True, 'title': title})
+
+
+def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
+    """Mint the VP request card through the tank's own endpoint (inside
+    its state lock), then track it for the response mirror."""
+    text = (msg.get('text') or '').strip()[:1200]
+    title = f'[SLACK] {text.splitlines()[0][:80]}'
+    out = _slack_loopback('POST', '/api/slack/directed-card',
+                          {'assignee': assignee, 'text': text})
+    if not out.get('ok'):
         try:
             log_action('system', 'slack_request_mint_failed',
-                       {'assignee': assignee, 'error': 'queue_work unavailable'},
+                       {'assignee': assignee, 'error': out.get('error')},
                        authorized=True)
         except Exception:
             pass
         return None
-    _queue_work(state, [{
-        'title': title,
-        'assignedTo': assignee,
-        'feature': 'slack-operator-request',
-        'deliverable': 'report',
-        'instructions': (
-            f'An operator Slack message addressed to you needs a response.\n'
-            f'Slack channel: {ch.get("name")}\n'
-            f'Message ({msg.get("user") or "operator"}): {text}\n'
-            'Respond with a short report (this card) that either answers it '
-            'directly or names the follow-up card you filed. The response is '
-            'mirrored into the Slack thread under the operator message.'),
-    }])
-    save_state_to_db(state)
     book.setdefault('slack_requests_by_title', {})[title] = {
         'channelId': ch['id'], 'msgTs': msg.get('ts'), 'at': _slack_time.time()}
     if len(book.get('slack_requests_by_title') or {}) > 200:
