@@ -756,7 +756,19 @@ def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
     state = _state_begin()
     if not state:
         return None
-    queue_work(state, [{
+    try:
+        from sim import queue_work as _queue_work
+    except Exception:
+        _queue_work = None
+    if not _queue_work:
+        try:
+            log_action('system', 'slack_request_mint_failed',
+                       {'assignee': assignee, 'error': 'queue_work unavailable'},
+                       authorized=True)
+        except Exception:
+            pass
+        return None
+    _queue_work(state, [{
         'title': title,
         'assignedTo': assignee,
         'feature': 'slack-operator-request',
