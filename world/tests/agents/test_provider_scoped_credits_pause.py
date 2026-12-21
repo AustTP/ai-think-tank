@@ -52,6 +52,29 @@ class ProviderScopedCreditsPause(unittest.TestCase):
         finally:
             _set_provider_leg('straitly', False)
 
+    def test_repeat_pause_of_latched_provider_never_flips_global(self):
+        # Live 2026-12-21: the per-provider return sat inside the
+        # transition-only branch, so a repeat 402 of an already-latched
+        # freepool provider fell through to the legacy global leg and
+        # cycled the OpenRouter pause (the balance probe resumed it five
+        # minutes later, resetting every model circuit each cycle).
+        _set_provider_leg('straitly', True)
+        was = serve.credits_pause_active()
+        before = dict(serve._CREDITS_PAUSE)
+        with unittest.mock.patch.object(serve, 'send_player_telegram_sync'), \
+             unittest.mock.patch.object(serve, 'log_action'), \
+             unittest.mock.patch.object(serve, '_get_setting', return_value=''), \
+             unittest.mock.patch.object(serve, '_set_setting'):
+            self.assertEqual(serve._set_credits_pause(
+                True, provider_name='straitly', source='straitly_402'),
+                'paused')
+            self.assertEqual(serve._set_credits_pause(
+                False, provider_name='straitly', source='straitly_402'),
+                'resumed')
+        self.assertEqual(serve.credits_pause_active(), was)
+        self.assertEqual(serve._CREDITS_PAUSE.get('active'),
+                         before.get('active'))
+
     def test_clear_provider_leg_on_success(self):
         _set_provider_leg('straitly', True)
         with unittest.mock.patch.object(serve, '_get_setting',

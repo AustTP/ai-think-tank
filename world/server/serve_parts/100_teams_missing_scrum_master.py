@@ -661,7 +661,13 @@ def _set_credits_pause(active, credits=None, source='probe', failed_model=None,
                 send_player_telegram_sync(subject, body)
             except Exception:
                 pass
-            return 'paused' if active else 'resumed'
+        # A repeat call for an already-latched provider (active == was) must
+        # still return HERE: falling through would flip the legacy global
+        # latch (live 2026-12-21: every freepool-nous/numes 402 re-opened the
+        # OpenRouter pause for 5 minutes until the balance probe resumed it,
+        # cycling the "out of credits"/"work resumed" Telegram pair and
+        # resetting every model circuit each cycle).
+        return 'paused' if active else 'resumed'
     active = bool(active)
     if active and not credits_pause_active() or failed_model:
         try:
