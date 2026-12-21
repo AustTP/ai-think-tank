@@ -370,11 +370,38 @@ def _slack_apply_command(task_id, command, user):
     return out
 
 
+def _slack_poll_reactions(book, task_id, messages):
+    """Apply status commands carried by emoji reactions on a card thread's
+    messages (operator, 2026-12-21). The bot's own reactions are ignored;
+    one application per (message, emoji, user), tracked in the book."""
+    me = _slack_api('auth.test')
+    bot_id = me.get('user_id')
+    reacted = book.setdefault('reacted', {})
+    for msg in messages:
+        for rx in msg.get('reactions') or []:
+            emoji = rx.get('name')
+            command = _SLACK_REACTIONS.get(emoji)
+            if not command:
+                continue
+            for user in rx.get('users') or []:
+                if user == bot_id:
+                    continue
+                key = f'{task_id}:{msg.get("ts")}:{emoji}:{user}'
+                if key in reacted:
+                    continue
+                reacted[key] = True
+                if len(reacted) > 500:
+                    for old in list(reacted)[:len(reacted) - 500]:
+                        reacted.pop(old, None)
+                _slack_apply_command(task_id, command, user)
+
+
 def _slack_poll_thread_commands(book):
     """Read each tracked thread's replies newer than the last poll. A human
     reply is EITHER a status command (done/reopen/cancelled/duplicate,
-    first keyword wins) OR a comment on the card (everything else). Bot and
-    user-app messages never command or comment."""
+    first keyword wins) OR a comment on the card (everything else); emoji
+    reactions on any thread message carry the same commands (the green
+    checkbox). Bot and user-app messages never command or comment."""
     token = _load_env().get('SLACK_BOT_TOKEN')
     if not token:
         return
@@ -393,6 +420,8 @@ def _slack_poll_thread_commands(book):
             ts = float(msg.get('ts') or 0)
             if ts > latest:
                 latest = ts
+            if msg.get('reactions'):
+                _slack_poll_reactions(book, task_id, [msg])
             if msg.get('subtype') or msg.get('bot_id') or msg.get('app_id'):
                 continue  # the tank's own mirrored replies never re-enter
             text = (msg.get('text') or '').lower()
@@ -531,6 +560,18 @@ _SLACK_COMMANDS = (
     ('done', 'done'), ('reopen', 'reopen'), ('cancel', 'cancelled'),
     ('duplicate', 'duplicate'),
 )
+
+# Reaction commands (operator, 2026-12-21: "completed should just be the
+# use of the green checkbox"): reacting to any message in a card's thread
+# applies the status, no typing. One application per (message, emoji,
+# user); the undo arrow after a checkmark is how you revise. The green
+# checkbox in Slack's picker is white_check_mark.
+_SLACK_REACTIONS = {
+    'white_check_mark': 'done',
+    'x': 'cancelled',
+    'repeat': 'duplicate',
+    'arrows_counterclockwise': 'reopen',
+}
 
 
 async def _slack_bridge_loop():
