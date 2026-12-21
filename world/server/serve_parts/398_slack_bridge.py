@@ -260,6 +260,33 @@ def _slack_ensure_channel(book, team_id):
     return None
 
 
+def _slack_all_team_ids():
+    """Every team the tank knows: the roster's directors (any agent someone
+    reports to) plus every task's teamId. One state read per call."""
+    try:
+        state = get_state_from_db() or {}
+    except Exception:
+        return set()
+    teams = set()
+    for row in (state.get('agentRoster') or []):
+        if isinstance(row, dict) and isinstance(row.get('director'), str):
+            teams.add(row['director'])
+    for task in (state.get('tasks') or {}).values():
+        if isinstance(task, dict) and task.get('teamId'):
+            teams.add(task['teamId'])
+    return teams
+
+
+def _slack_ensure_all_team_channels(book):
+    """One channel per team, created up front (operator, 2026-12-21: a
+    completion on a channel-less team silently skipped its Slack thread
+    AND its closing reaction). The book caches; unknown teams cost one
+    state read per sweep."""
+    for team_id in sorted(_slack_all_team_ids()):
+        if team_id not in book['channels']:
+            _slack_ensure_channel(book, team_id)
+
+
 def _slack_task_issue_key(task_id):
     try:
         state = get_state_from_db() or {}
@@ -699,6 +726,7 @@ async def _slack_bridge_loop():
 
 def _slack_bridge_tick():
     book = _slack_bridge_book()
+    _slack_ensure_all_team_channels(book)
     seen = book['seen_action_ts']
     placeholders = ','.join('?' for _ in _SLACK_MIRROR_ACTIONS)
     try:
