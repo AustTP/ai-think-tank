@@ -683,10 +683,9 @@ async def comment_task_card(task_id: str, request: Request):
     task, parent_id = _find_task(state, task_id)
     if not task:
         return JSONResponse({'error': f'unknown task: {task_id}'}, status_code=404)
-    if (task.get('status') or '') in _CARD_TERMINAL:
-        return JSONResponse(
-            {'error': f'task {task_id} is terminal ({task.get("status")}); reopen it first'},
-            status_code=409)
+    # Comments are notes, not status changes: a terminal card accepts them
+    # (they append to history and mirror into the Slack thread), unlike
+    # done/cancel/reopen which refuse terminal cards.
     if agent_note:
         note = f'{text[:600]}'
         _append_card_event(task, 'worker_comment', note, actor)
