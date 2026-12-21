@@ -40,6 +40,7 @@ import re as _slack_re
 _SLACK_BRIDGE_INTERVAL_S = int(_load_env().get('SLACK_BRIDGE_INTERVAL_S') or 120)
 _SLACK_MIRROR_ACTIONS = (
     'task_assigned', 'task_completed', 'task_card_cancel', 'task_card_done',
+    'task_card_reopen', 'task_card_comment',
     'quality_gate_reject', 'task_review_requeued', 'work_item_abandoned',
     'specialist_task_escalated', 'task_parked_gate_refused',
 )
@@ -301,6 +302,8 @@ _SLACK_ACTION_TEXT = {
     'work_item_abandoned': 'abandoned after repeated failed assignments',
     'specialist_task_escalated': 'escalated to the configured model tiers',
     'task_parked_gate_refused': 'park: gate refused (deliverable gap)',
+    'task_card_comment': 'commented on the card',
+    'task_card_reopen': 'reopened by the operator',
 }
 
 _SLACK_COMMANDS = (
@@ -557,18 +560,23 @@ def _slack_bridge_tick():
     for ts, action, agent_id, details_json in rows:
         seen = max(seen, ts)
         tid = None
+        detail = None
         try:
             blob = _slack_json.loads(details_json) if details_json else {}
             for key in ('taskId', 'task'):
                 if isinstance(blob.get(key), str):
                     tid = blob[key]
                     break
+            if action == 'task_card_comment':
+                # Worker comments carry their own text: the thread shows the
+                # note itself, not just that a note happened.
+                detail = (blob.get('text') or '')[:400] or None
         except Exception:
             tid = None
         if not tid:
             continue
-        _slack_post_card_update(book, tid, action,
-                                _SLACK_ACTION_TEXT.get(action, action), agent_id)
+        _slack_post_card_update(book, tid, action, detail
+                                or _SLACK_ACTION_TEXT.get(action, action), agent_id)
         if action == 'task_completed':
             issue_key = _slack_task_issue_key(tid)
             if issue_key and issue_key in book.get('slack_requests', {}):
@@ -582,12 +590,32 @@ def _slack_bridge_tick():
 @app.post('/api/tasks/{task_id}/comment')
 @_state_writer
 async def comment_task_card(task_id: str, request: Request):
-    """Append the operator's comment to a live card. Rides the instructions
-    (prefixed, so the worker actually sees it on its next step read) plus a
-    card-history event and the operator-outcome ledger, exactly like the
-    other operator surfaces (operator, 2026-12-21: Slack thread replies
-    that are not status commands are comments)."""
+    """Append a comment to a live card. Two tiers:
+    * the OPERATOR (session or director key): the comment rides the card's
+      instructions (prefixed, so the worker actually sees it on its next
+      step read) plus a card-history event;
+    * the card's ASSIGNED WORKER (valid agent key, owner = task's
+      assignedTo, 2026-12-21): a progress note -- history event only, it
+      must never rewrite its own instructions. Worker comments mirror into
+      the card's Slack thread by the bridge (the operator's standing
+      request: any worker update on a card shows up as a thread comment).
+    """
     authed, actor = _operator_gate(request)
+    agent_note = False
+    if not authed:
+        # ELI-40 pattern: a valid agent key files as ITSELF. Only the
+        # card's assignee (or the card's own team director) may comment.
+        requester = _resolve_requester(request)
+        state = _state_begin()
+        if requester and state:
+            task, parent_id = _find_task(state, task_id)
+            if task and (requester == task.get('assignedTo')
+                         or requester == task.get('teamId')):
+                authed, actor, agent_note = True, requester, True
+            elif task:
+                return JSONResponse(
+                    {'error': 'only the assigned worker or the card\'s team '
+                              'director may comment on it'}, status_code=403)
     if not authed:
         return JSONResponse({'error': 'Unauthorized'}, status_code=401)
     try:
@@ -607,6 +635,16 @@ async def comment_task_card(task_id: str, request: Request):
         return JSONResponse(
             {'error': f'task {task_id} is terminal ({task.get("status")}); reopen it first'},
             status_code=409)
+    if agent_note:
+        note = f'{text[:600]}'
+        _append_card_event(task, 'worker_comment', note, actor)
+        task['updatedAt'] = int(_time.time() * 1000)
+        save_state_to_db(state)
+        log_action(actor, 'task_card_comment',
+                   {'taskId': task_id, 'parentTaskId': parent_id,
+                    'text': text[:300], 'source': 'worker'}, authorized=True)
+        return JSONResponse({'ok': True, 'taskId': task_id,
+                             'status': task.get('status')})
     note = f'Operator (Slack) comment: {text[:600]}'
     task['instructions'] = ((task.get('instructions') or '') + '\n' + note).strip()
     task['updatedAt'] = int(_time.time() * 1000)
