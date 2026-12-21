@@ -46,6 +46,71 @@ _SLACK_MIRROR_ACTIONS = (
 )
 _SLACK_TEXT_LIMIT = 2900
 _SLACK_THREAD_CAP = 500
+_SLACK_COS_CHANNEL = 'chief-of-staff'
+
+
+def _slack_ensure_cos_channel(book):
+    """The operator's management rollup channel (not team-scoped): every
+    Telegram alert mirrors here while the two run in parallel (operator,
+    2026-12-21). Created once, cached in the book, humans auto-invited."""
+    if book.get('cos'):
+        return book['cos']
+    name = _SLACK_COS_CHANNEL
+    resp = _slack_api('conversations.create', {'name': name})
+    if not resp.get('ok') and resp.get('error') == 'name_taken':
+        listing = _slack_api('conversations.list',
+                             {'types': 'public_channel', 'limit': 200})
+        for ch in listing.get('channels') or []:
+            if ch.get('name') == name and not ch.get('is_archived'):
+                resp = {'ok': True, 'channel': ch}
+                break
+    if not resp.get('ok'):
+        return None
+    ch = resp['channel']
+    book['cos'] = {'id': ch['id'], 'name': name}
+    for uid in (_slack_invite_users(book) or []):
+        invite = _slack_api('conversations.invite',
+                            {'channel': ch['id'], 'users': uid})
+        if not invite.get('ok') and invite.get('error') != 'already_in_channel':
+            try:
+                log_action('system', 'slack_invite_failed',
+                           {'teamId': name, 'channelId': ch['id'],
+                            'user': uid, 'error': invite.get('error')},
+                           authorized=True)
+            except Exception:
+                pass
+    _slack_set_setting('slack_bridge_book', book)
+    return book['cos']
+
+
+def _slack_cos_mirror(text):
+    """The hook _telegram_send_text_sync calls after every alert: the same
+    text lands in #chief-of-staff. Telegram caps at 4000 chars, Slack at
+    2900 per message: long digests are chunked. No-ops when the bridge is
+    dormant; never raises into the Telegram send path."""
+    if not _load_env().get('SLACK_BOT_TOKEN', '').strip():
+        return
+    book = _slack_bridge_book()
+    ch = _slack_ensure_cos_channel(book)
+    if not ch:
+        return
+    body = (text or '').strip()
+    if not body:
+        return
+    while body:
+        chunk, body = body[:_SLACK_TEXT_LIMIT], body[_SLACK_TEXT_LIMIT:]
+        resp = _slack_api('chat.postMessage', {'channel': ch['id'],
+                                               'text': chunk})
+        if not resp.get('ok'):
+            try:
+                log_action('system', 'slack_cos_post_failed',
+                           {'channelId': ch['id'], 'error': resp.get('error')},
+                           authorized=True)
+            except Exception:
+                pass
+            return
+    # Persist the cached cos channel id once the first successful post.
+    _slack_set_setting('slack_bridge_book', book)
 
 
 def _slack_api(method, payload=None, token=None):

@@ -212,6 +212,18 @@ def _telegram_send_text_sync(text):
                 sent += 1
         except _TelegramConflictError:
             break
+    if sent:
+        # Chief-of-staff mirror (operator, 2026-12-21): every Telegram alert
+        # also lands in the Slack #chief-of-staff channel while the two
+        # run in parallel (the operator retires Telegram only after parity).
+        # Late-bound: 398_slack_bridge execs after this part; the hook
+        # resolves at call time, and a missing/dormant bridge is a no-op.
+        try:
+            mirror = globals().get('_slack_cos_mirror')
+            if mirror:
+                mirror(text)
+        except Exception:
+            pass
     return sent
 
 
