@@ -39,11 +39,16 @@ def tearDownModule():
 
 class AttentionAge(unittest.TestCase):
     def test_uses_the_latest_anchor(self):
+        # The function recomputes now internally; a millisecond may tick
+        # between building the anchors and reading them back, so assert on
+        # the anchor the function must have used (closedAt, the latest)
+        # instead of a literal that a tick can miss by 1.
         now = int(time.time() * 1000)
         task = {'createdAt': now - 5000, 'closedAt': now - 1000,
                 'blockedAt': now - 9000}
         age = serve._task_attention_age_ms(task)
-        self.assertEqual(age, 1000)
+        self.assertGreaterEqual(age, 1000)
+        self.assertLessEqual(age, 1002)
 
     def test_no_anchor_is_fail_safe_zero(self):
         self.assertEqual(serve._task_attention_age_ms({}), 0)
