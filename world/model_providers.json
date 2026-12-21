@@ -11,7 +11,7 @@
   }
  },
  "free_pool": {
-  "enabled": false,
+  "enabled": true,
   "bands": [
    "low",
    "sublow",
