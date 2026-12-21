@@ -23,21 +23,25 @@
   ],
   "mode": "free-first",
   "endpoints": [
-   {
-    "name": "gemini-free",
-    "service": "gemini",
-    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    "model": "auto",
-    "api_key_env": "GEMINI_API_KEY",
-    "price_per_m": 0,
-    "rpm": 10,
-    "rpd": 0,
-    "model_rpd": {
-     "flash-lite": 1000,
-     "flash": 250
+    {
+     "name": "gemini-free",
+     "service": "gemini",
+     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+     "model": "auto",
+     "bands": [
+      "vision"
+     ],
+     "api_key_env": "GEMINI_API_KEY",
+     "price_per_m": 0,
+     "rpm": 10,
+     "rpd": 0,
+     "model_rpd": {
+      "flash-lite": 1000,
+      "flash": 250
+     },
+     "tpm": 250000,
+     "comment": "OPERATOR DIRECTIVE 2026-12-21: Gemini is the pool's only MMMU-scored vision family, and its per-model daily allowance (055's shared rpd counter) is spent by whoever dials the key first. The main key is reserved for the vision band so low/sublow traffic can never spend vision's daily tokens. The ask-lane keys (key3/key4) keep their own 'ask' kind scope."
     },
-    "tpm": 250000
-   },
    {
     "name": "gemini-free-key3",
     "service": "gemini",

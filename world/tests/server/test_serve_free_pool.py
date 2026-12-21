@@ -371,6 +371,14 @@ class FreePoolPickerTests(unittest.TestCase):
                                'model_providers.json'), encoding='utf-8') as fh:
             pool = (_json.load(fh) or {}).get('free_pool') or {}
         self.assertEqual(pool.get('mode'), 'free-first')
+        # Operator directive (2026-12-21): Gemini is the pool's only
+        # MMMU-scored vision family, and its per-model daily allowance is
+        # shared across every band that rides the key. The main key is
+        # reserved for the vision band so low/sublow traffic can never spend
+        # vision's daily tokens.
+        main = [e for e in (pool.get('endpoints') or [])
+                if e.get('name') == 'gemini-free'][0]
+        self.assertEqual(main.get('bands'), ['vision'])
 
     def test_openrouter_free_model_picked_from_catalog(self):
         _seed_db()
