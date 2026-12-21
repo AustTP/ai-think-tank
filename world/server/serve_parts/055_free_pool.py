@@ -260,6 +260,11 @@ _FREE_POOL_ACTOR_TEAM: contextvars.ContextVar = contextvars.ContextVar(
     'free_pool_actor_team', default=None)
 _FREE_POOL_ACTOR_AGENT: contextvars.ContextVar = contextvars.ContextVar(
     'free_pool_actor_agent', default=None)
+# The task whose work the thread is running (2026-12-21): specialist-flash
+# routing (096) needs task-level identity so an ESCALATED task rides the
+# configured tiers while its team's other tasks stay on the flash override.
+_FREE_POOL_ACTOR_TASK: contextvars.ContextVar = contextvars.ContextVar(
+    'free_pool_actor_task', default=None)
 _FREE_POOL_TEAM_MAP = {'at': 0.0, 'map': {}}
 _FREE_POOL_TEAM_MAP_TTL_S = 60.0
 _FREE_POOL_POLICY_CACHE = {'at': 0.0, 'policy': None}
@@ -355,11 +360,14 @@ def _free_pool_team_of(agent_id):
         return _FREE_POOL_TEAM_MAP['map'].get(agent_id)
 
 
-def _set_free_pool_actor(agent_id):
-    """Stamp the acting agent's identity and team into the ambient slots.
-    Called at the top of a work-dispatch worker thread (sim 030) so every
-    free-pool pick made while that agent's work runs is attributed to the
-    agent's team, and scale-tier decisions (070) can see WHO is acting."""
+def _set_free_pool_actor(agent_id, task_id=None):
+    """Stamp the acting agent's identity, team, and (2026-12-21) task into
+    the ambient slots. Called at the top of a work-dispatch worker thread
+    (sim 030) so every free-pool pick made while that agent's work runs is
+    attributed to the agent's team, scale-tier decisions (070) can see WHO
+    is acting, and the specialist-flash routing (096) can see WHICH task --
+    an escalated task must ride the configured tiers even while its team
+    stays flash-only."""
     try:
         _FREE_POOL_ACTOR_TEAM.set(_free_pool_team_of(agent_id))
     except Exception:
@@ -368,6 +376,11 @@ def _set_free_pool_actor(agent_id):
         _FREE_POOL_ACTOR_AGENT.set(agent_id)
     except Exception:
         pass
+    if task_id:
+        try:
+            _FREE_POOL_ACTOR_TASK.set(str(task_id))
+        except Exception:
+            pass
 
 
 def _free_pool_policy():

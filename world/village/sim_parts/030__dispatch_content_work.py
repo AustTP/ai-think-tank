@@ -199,9 +199,12 @@ def _dispatch_content_work(executor, state, agent_id, task, now):
         try:
             # Stamp whose work this thread is doing so free-pool picks honor
             # the team's switches (the ContextVar does not cross a raw
-            # Thread boundary -- it must be set HERE, in the worker).
+            # Thread boundary -- it must be set HERE, in the worker). The
+            # task id rides too (2026-12-21): specialist-flash routing (096)
+            # routes an escalated task to the configured tiers while its
+            # team's other tasks stay on the flash override.
             import serve
-            serve._set_free_pool_actor(agent_id)
+            serve._set_free_pool_actor(agent_id, task_id)
         except Exception:
             pass
         try:

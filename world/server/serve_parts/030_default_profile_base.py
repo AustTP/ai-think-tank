@@ -680,6 +680,16 @@ def log_action(agent_id, action, details=None, authorized=None, trace_id=None):
         # An outbound webhook can never break the action log either; the
         # emit itself guards against re-emitting its own delivery records.
         pass
+    # Specialist-flash escalation observer (2026-12-21): one dict-membership
+    # check per call; only trigger actions do JSON work. A missing observer
+    # (part removed) is a no-op, never a logging failure.
+    _specialist_observer = globals().get('_specialist_observe_action')
+    if _specialist_observer:
+        try:
+            _specialist_observer(agent_id, action, details)
+        except Exception:
+            # An escalation can never break the action log either.
+            pass
 
 
 # Heuristic: map each decision prompt's instruction text to a coarse kind label.

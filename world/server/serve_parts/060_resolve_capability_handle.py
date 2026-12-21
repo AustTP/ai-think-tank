@@ -367,7 +367,9 @@ def _mid_tier_slug():
     # corrupting the live app's actual mid-tier pick (a nonexistent
     # model slug, confirmed as a real 400 from OpenRouter) until it
     # was caught and the tier had to be genuinely re-researched to fix.
-    return _model_tier_slug('mid')
+    # Specialist-flash override consulted first (096): a flash-only team's
+    # non-escalated task dials GLM 5.3 Flash instead of the band's pick.
+    return _specialist_flash_pick('mid') or _model_tier_slug('mid')
 
 
 def _low_tier_slug():
@@ -380,6 +382,13 @@ def _low_tier_slug():
     # and it is the paid leg of the conjunction.
     # Kept as its own accessor (like _mid_tier_slug) so tests can mock it and
     # the JEV tier gate can fail closed to it.
+    # Specialist-flash override first (096): a flash-only team's
+    # non-escalated task dials GLM 5.3 Flash, skipping the free-pool
+    # roulette and the DB pick alike. Everything else keeps the free-first
+    # conjunction below.
+    override = _specialist_flash_pick('low')
+    if override:
+        return override
     free = _freepool_route_for_band('low')
     if free:
         return free
@@ -426,7 +435,11 @@ def _sublow_tier_slug():
 def _high_tier_slug():
     # The high tier for genuinely hard, high-stakes planning work.
     # Used by the JEV tier gate; kept as an accessor so tests can mock it.
-    return _model_tier_slug('high')
+    # NOTE (2026-12-21): the JEV gate rides this wrapper, so a flash-only
+    # team's gate runs on the flash override too -- the operator's
+    # "non-specialist teams get GLM Flash" applies to the gate's own
+    # model calls; the gate's spend lane (its own cap) is unchanged.
+    return _specialist_flash_pick('high') or _model_tier_slug('high')
 
 
 def _coding_tier_slug():
@@ -446,6 +459,12 @@ def _coding_tier_slug():
     # leg exactly as paid-first left them. Generic gemini/groq endpoints can
     # never degrade real coding work: they only reach this band through
     # _mid_tier_slug's own ladder, never the pool.
+    # Specialist-flash override first (096): a flash-only team's
+    # non-escalated task dials GLM 5.3 Flash instead of the aligned relay
+    # and the ladder below.
+    override = _specialist_flash_pick('coding')
+    if override:
+        return override
     return _freepool_aligned_route('coding') \
         or _model_tier_slug('coding') \
         or _freepool_declared_route('coding') \
@@ -456,13 +475,13 @@ def _vision_tier_slug():
     # The MMMU-scored band for reading real screenshots. Falls back to the
     # mid tier so reviewScreenshot still degrades (to a plain text review,
     # not a failure) on a machine that refreshed tiers before vision existed.
-    return _model_tier_slug('vision') or _mid_tier_slug()
+    return _specialist_flash_pick('vision') or _model_tier_slug('vision') or _mid_tier_slug()
 
 
 def _3d_tier_slug():
     # The 3D modeling band. Until a dedicated model or provider override is
     # configured, the band aliases to coding so 3D work still produces code.
-    return _model_tier_slug('3d') or _coding_tier_slug()
+    return _specialist_flash_pick('3d') or _model_tier_slug('3d') or _coding_tier_slug()
 
 
 def _safe_design_reference_name(name):

@@ -1,0 +1,8 @@
+{
+ "comment": "Specialist-team model routing (operator, 2026-12-21). Teams listed here get the CONFIGURED model tiers. Every other team dials flash_model (GLM 5.3 Flash) for every spend band (sublow exempt: it never spends). A task that trips an escalation trigger -- gate reject, abandoned, parked-gate-refused, completion refused, failed-work requeue, content-run abandoned (one strike each), or two review requeues -- rides the configured tiers to completion. Edit the arrays as the specialist set changes; the file hot-reloads within 1s, no restart. Manual operator escalation: add a task id to escalate_tasks (e.g. a taste-level miss the gates cannot see); deescalate_tasks removes a flag. A malformed file or missing flash_model disables the feature (configured tiers serve everyone) rather than guessing.",
+ "enabled": true,
+ "specialist_teams": ["theo", "layla", "lydia", "cairo", "harold", "maya", "eli"],
+ "flash_model": "z-ai/glm-5.3-flash",
+ "escalate_tasks": [],
+ "deescalate_tasks": []
+}
