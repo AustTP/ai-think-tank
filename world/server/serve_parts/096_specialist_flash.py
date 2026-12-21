@@ -138,12 +138,35 @@ def _specialist_seed_from_action_log():
                 f'SELECT action, details FROM action_log '  # nosec B608 -- placeholders are parameterized '?'
                 f'WHERE action IN ({placeholders}) AND ts > ?',
                 tuple(actions) + (now - _ESCALATION_SEED_WINDOW_S,)).fetchall()
+            # Seed idempotence (operator, 2026-12-21: the same card's
+            # escalation thread was re-posted on every restart): a task
+            # that ALREADY has a specialist_task_escalated row inside the
+            # window is already escalated in the record -- seeding it
+            # again only mints a duplicate row. Restore it to the
+            # in-memory set silently instead.
+            already = set()
+            erows = conn.execute(
+                "SELECT details FROM action_log WHERE action = "
+                "'specialist_task_escalated' AND ts > ?",
+                (now - _ESCALATION_SEED_WINDOW_S,)).fetchall()
+            for edet, in erows:
+                etid = _specialist_task_id_from_json(edet)
+                if etid:
+                    already.add(etid)
     except Exception:
         return
     strikes = {}
     for action, details_json in rows:
         tid = _specialist_task_id_from_json(details_json)
         if not tid:
+            continue
+        if tid in already:
+            # Restore the flag to memory WITHOUT a new record row (the
+            # existing specialist_task_escalated row is the record).
+            with _specialist_lock:
+                _specialist_escalated.setdefault(tid, {
+                    'action': action, 'reason': 'seed-restore',
+                    'at': now})
             continue
         if action in _ESCALATION_ONE_STRIKE:
             _specialist_mark_escalated(tid, action, 'seed')

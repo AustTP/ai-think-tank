@@ -244,6 +244,17 @@ def _slack_post_card_update(book, task_id, action, detail, agent_id):
     ch = _slack_ensure_channel(book, team_id)
     if not ch:
         return
+    # Duplicate-reply guard (operator, 2026-12-21: the same escalation text
+    # was re-posted into one thread 8 times): one update per
+    # (task, action, detail) per thread, ever. The seed's repeated rows
+    # and any replay hit this and are skipped.
+    seen_key = f'{action}:{detail or ""}'
+    seen = book.setdefault('posted', {}).setdefault(task_id, [])
+    if seen_key in seen:
+        return
+    seen.append(seen_key)
+    if len(seen) > 40:
+        del seen[:-40]
     thread = book['threads'].get(task_id)
     if not thread:
         # Duplicate guard: only ONE root per card, ever.
