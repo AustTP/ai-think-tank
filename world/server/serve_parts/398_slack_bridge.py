@@ -312,6 +312,20 @@ def _slack_find_thread_root(ch_id, task_id):
     return None
 
 
+# Status transitions speak in REACTIONS, not text (operator, 2026-12-21:
+# "no reason for 'maya: completed' if we use emoticons to close threads").
+# The bridge reacts to the thread root; text replies stay for updates that
+# carry information (gate rejects, escalations, comments, supervisor
+# responses). If the reaction fails (reactions:write not granted yet), the
+# text reply is the fallback so the transition is never invisible.
+_SLACK_REACTION_ACTIONS = {
+    'task_completed': 'white_check_mark',
+    'task_card_done': 'white_check_mark',
+    'task_card_cancel': 'x',
+    'task_card_reopen': 'arrows_counterclockwise',
+}
+
+
 def _slack_post_card_update(book, task_id, action, detail, agent_id):
     team_id, title = _slack_task_ref(task_id)
     if not team_id:
@@ -339,6 +353,13 @@ def _slack_post_card_update(book, task_id, action, detail, agent_id):
                       'title': title, 'teamId': team_id,
                       'openedAt': _slack_time.time()}
             book['threads'][task_id] = thread
+    if thread and action in _SLACK_REACTION_ACTIONS:
+        resp = _slack_api('reactions.add',
+                          {'channel': ch['id'], 'timestamp': thread['ts'],
+                           'name': _SLACK_REACTION_ACTIONS[action]})
+        if resp.get('ok'):
+            return
+        # Fall through to the text reply when reactions are not granted.
     who = f'{agent_id}: ' if agent_id and agent_id != 'system' else ''
     detail_text = _SLACK_ACTION_TEXT.get(action, action)
     if thread:
