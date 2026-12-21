@@ -715,9 +715,12 @@ async def comment_task_card(task_id: str, request: Request):
     task['updatedAt'] = int(_time.time() * 1000)
     _append_card_event(task, 'operator_comment', note, actor)
     save_state_to_db(state)
-    log_action('player', 'task_card_comment', {'taskId': task_id,
-                                              'parentTaskId': parent_id,
-                                              'chars': len(text)}, authorized=True)
+    # Log under the ACTOR (a director-worker commenting via the operator
+    # gate is maya, not 'player') and carry the text so the Slack mirror
+    # shows the comment itself with the right name.
+    log_action(actor or 'player', 'task_card_comment',
+               {'taskId': task_id, 'parentTaskId': parent_id,
+                'text': text[:300], 'source': 'operator'}, authorized=True)
     return JSONResponse({'ok': True, 'taskId': task_id, 'status': task.get('status')})
 
 
