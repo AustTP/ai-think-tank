@@ -178,6 +178,13 @@ async def _lifespan(app):
     if TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_CHAT_IDS and not VILLAGE_MODE:
         telegram_task = asyncio.create_task(_telegram_poll_loop())
         print(f'[telegram] bridge active for {len(TELEGRAM_ALLOWED_CHAT_IDS)} allowlisted chat(s)', flush=True)
+    # Slack team-channel bridge (operator, 2026-12-21): one channel per team,
+    # one thread per card, thread replies mark cards done/cancelled/
+    # duplicate. Org-exclusive like Telegram (the operator's Slack workspace
+    # is not a village concern); dormant without SLACK_BOT_TOKEN.
+    slack_task = None
+    if _load_env().get('SLACK_BOT_TOKEN', '').strip() and not VILLAGE_MODE:
+        slack_task = asyncio.create_task(_slack_bridge_loop())
     # Discussion queue (operator, 2026-12-09): Telegram is the intake path,
     # so this sweep is org-level like the bridge -- it schedules the queued
     # documents into meeting cards and clears discussed items.
@@ -293,6 +300,8 @@ async def _lifespan(app):
         github_watch_task.cancel()
     if owner_calendar_task is not None:
         owner_calendar_task.cancel()
+    if slack_task is not None:
+        slack_task.cancel()
     if telegram_task is not None:
         telegram_task.cancel()
     if discussion_queue_task is not None:
