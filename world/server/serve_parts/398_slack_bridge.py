@@ -174,6 +174,24 @@ def _slack_ensure_channel(book, team_id):
     return None
 
 
+def _slack_task_issue_key(task_id):
+    try:
+        state = get_state_from_db() or {}
+    except Exception:
+        return None
+    task = (state.get('tasks') or {}).get(task_id)
+    if not task and isinstance(state.get('tasks'), dict):
+        for parent in state['tasks'].values():
+            nested = (parent.get('tasks') or {}).get(task_id) \
+                if isinstance(parent.get('tasks'), dict) else None
+            if nested:
+                task = nested
+                break
+    if not isinstance(task, dict):
+        return None
+    return task.get('issueKey')
+
+
 def _slack_task_ref(task_id):
     """(teamId, title) for a card, read through the same state reader the
     rest of the tank uses. Unknown/archived cards return (None, None)."""
@@ -194,6 +212,20 @@ def _slack_task_ref(task_id):
     return task.get('teamId'), (task.get('title') or '')[:160]
 
 
+def _slack_find_thread_root(ch_id, task_id):
+    """The existing root message's ts for a card, found by scanning the
+    channel's recent history for the task-id marker. This is the duplicate
+    guard (operator, 2026-12-21): when the thread mapping is lost (a book
+    reset, a cap eviction, a restart race), a card must NEVER grow a second
+    thread -- the existing root is reused instead."""
+    resp = _slack_api('conversations.history', {'channel': ch_id, 'limit': 100})
+    marker = f'`{task_id}`'
+    for msg in resp.get('messages') or []:
+        if (msg.get('text') or '').startswith(marker) and not msg.get('subtype'):
+            return msg.get('ts')
+    return None
+
+
 def _slack_post_card_update(book, task_id, action, detail, agent_id):
     team_id, title = _slack_task_ref(task_id)
     if not team_id:
@@ -202,13 +234,41 @@ def _slack_post_card_update(book, task_id, action, detail, agent_id):
     if not ch:
         return
     thread = book['threads'].get(task_id)
-    text = f'`{task_id}` *{title or "(untitled)"}* -- {action}' \
-           + (f': {detail}' if detail else '')
-    payload = {'channel': ch['id'], 'text': text[:_SLACK_TEXT_LIMIT]}
+    if not thread:
+        # Duplicate guard: only ONE root per card, ever.
+        root_ts = _slack_find_thread_root(ch['id'], task_id)
+        if root_ts:
+            thread = {'channelId': ch['id'], 'ts': root_ts,
+                      'title': title, 'teamId': team_id,
+                      'openedAt': _slack_time.time()}
+            book['threads'][task_id] = thread
+    who = f'{agent_id}: ' if agent_id and agent_id != 'system' else ''
+    detail_text = _SLACK_ACTION_TEXT.get(action, action)
+    if thread:
+        # In-thread reply: never a new thread, only new information.
+        body = f'{who}{detail_text}' + (f': {detail}' if detail else '')
+    else:
+        # The card's one and only root message: starts its thread.
+        by = f' ({agent_id})' if agent_id and agent_id != 'system' else ''
+        body = (f'`{task_id}` *{title or "(untitled)"}*{by} -- {detail_text}')
+        if detail and detail != detail_text:
+            body += f': {detail}'
+    payload = {'channel': ch['id'], 'text': body[:_SLACK_TEXT_LIMIT]}
     if thread:
         payload['thread_ts'] = thread['ts']
     resp = _slack_api('chat.postMessage', payload)
-    if resp.get('ok') and not thread:
+    if not resp.get('ok'):
+        # A failed reply must never fall back to a root post (that is how
+        # duplicate threads are born). Log and let the next tick retry the
+        # reply.
+        try:
+            log_action('system', 'slack_post_failed',
+                       {'taskId': task_id, 'channelId': ch['id'],
+                        'error': resp.get('error')}, authorized=True)
+        except Exception:
+            pass
+        return
+    if not thread:
         book['threads'][task_id] = {'channelId': ch['id'], 'ts': resp['ts'],
                                     'title': title, 'teamId': team_id,
                                     'openedAt': _slack_time.time()}
@@ -234,40 +294,52 @@ _SLACK_ACTION_TEXT = {
 }
 
 _SLACK_COMMANDS = (
-    ('done', 'done'), ('cancel', 'cancelled'), ('duplicate', 'duplicate'),
+    ('done', 'done'), ('reopen', 'reopen'), ('cancel', 'cancelled'),
+    ('duplicate', 'duplicate'),
 )
+
+
+def _slack_loopback(method, path, body):
+    """One authenticated loopback POST to the tank's own operator surface,
+    carrying a bridge-minted player session cookie. Returns the parsed
+    response or {'ok': False, 'error': ...} -- never raises into the sweep."""
+    from serve import create_session as _mk_session, SESSION_COOKIE_NAME as _ck
+    sid = _mk_session()
+    data = _slack_json.dumps(body).encode()
+    req = _slack_urllib.Request(
+        SELF_BASE_URL + path, data=data, method=method,
+        headers={'Content-Type': 'application/json'})
+    req.add_header('Cookie', f'{_ck}={sid}')
+    try:
+        with _slack_urllib.urlopen(req, timeout=30) as resp:  # nosec B310 -- fixed SELF_BASE_URL loopback
+            return _slack_json.loads(resp.read().decode('utf-8', 'replace') or '{}')
+    except Exception as exc:
+        return {'ok': False, 'error': f'loopback failed: {exc}'}
 
 
 def _slack_apply_command(task_id, command, user):
     """Apply a Slack status command through the operator endpoints on the
     loopback, so every guard/ledger the operator's own clicks produce is
-    produced identically. `done` rides this part's own endpoint; cancel and
-    duplicate ride /api/tasks/<id>/cancel."""
-    from serve import create_session as _mk_session, SESSION_COOKIE_NAME as _ck
-    sid = _mk_session()
-    base = SELF_BASE_URL
+    produced identically. done/reopen/comment ride this part's endpoints;
+    cancel and duplicate ride /api/tasks/<id>/cancel."""
     if command == 'done':
-        path = f'/api/tasks/{task_id}/done'
-        body = {'source': 'slack', 'by': user}
+        path, body = f'/api/tasks/{task_id}/done', {'source': 'slack', 'by': user}
+    elif command == 'reopen':
+        path = f'/api/tasks/{task_id}/reopen'
+        body = {'reason': f'Slack command by {user}', 'source': 'slack'}
+    elif command == 'comment':
+        path = f'/api/tasks/{task_id}/comment'
+        body = {'text': user.get('text') or '', 'source': 'slack'}
     else:
         path = f'/api/tasks/{task_id}/cancel'
-        body = {'reason': f'Slack command by {user}'
+        body = {'reason': f'Slack command by {user.get("id", user) if isinstance(user, dict) else user}'
                + (' (marked duplicate)' if command == 'duplicate' else ''),
                 'source': 'slack'}
-    data = _slack_json.dumps(body).encode()
-    req = _slack_urllib.Request(
-        base + path, data=data, method='POST',
-        headers={'Content-Type': 'application/json'})
-    # urllib does not do cookies natively here; add the header manually.
-    req.add_header('Cookie', f'{_ck}={sid}')
-    try:
-        with _slack_urllib.urlopen(req, timeout=30) as resp:  # nosec B310 -- fixed SELF_BASE_URL loopback
-            out = _slack_json.loads(resp.read().decode('utf-8', 'replace') or '{}')
-    except Exception as exc:
-        out = {'ok': False, 'error': f'loopback failed: {exc}'}
+    out = _slack_loopback('POST', path, body)
     try:
         log_action('system', 'slack_command_applied',
-                   {'taskId': task_id, 'command': command, 'user': user,
+                   {'taskId': task_id, 'command': command,
+                    'user': user.get('id', user) if isinstance(user, dict) else user,
                     'result': out.get('ok', out.get('error'))}, authorized=True)
     except Exception:
         pass
@@ -275,8 +347,10 @@ def _slack_apply_command(task_id, command, user):
 
 
 def _slack_poll_thread_commands(book):
-    """Read each tracked thread's replies newer than the last poll and apply
-    the first recognized command keyword from a HUMAN reply."""
+    """Read each tracked thread's replies newer than the last poll. A human
+    reply is EITHER a status command (done/reopen/cancelled/duplicate,
+    first keyword wins) OR a comment on the card (everything else). Bot and
+    user-app messages never command or comment."""
     token = _load_env().get('SLACK_BOT_TOKEN')
     if not token:
         return
@@ -291,27 +365,148 @@ def _slack_poll_thread_commands(book):
         if not resp.get('ok'):
             continue
         latest = since
-        applied = False
         for msg in resp.get('messages') or []:
             ts = float(msg.get('ts') or 0)
             if ts > latest:
                 latest = ts
             if msg.get('subtype') or msg.get('bot_id') or msg.get('app_id'):
-                continue  # bot/user-app messages never command the tank
+                continue  # the tank's own mirrored replies never re-enter
             text = (msg.get('text') or '').lower()
             user = msg.get('user') or 'unknown'
-            for keyword, command in _SLACK_COMMANDS:
+            command = None
+            for keyword, cmd in _SLACK_COMMANDS:
                 if _slack_re.search(rf'\b{keyword}', text):
-                    out = _slack_apply_command(task_id, command, user)
-                    if out.get('ok'):
-                        applied = True
-                        break
-            if applied:
-                break
+                    command = cmd
+                    break
+            if command:
+                _slack_apply_command(task_id, command, user)
+            elif text.strip():
+                _slack_apply_command(task_id, 'comment',
+                                     {'id': user, 'text': (msg.get('text') or '')[:600]})
         if latest:
             book['replied_ts'][cursor_key] = latest
     if book['replied_ts']:
         _slack_set_setting('slack_bridge_book', book)
+
+
+def _slack_mint_supervisor_request(book, ch, msg):
+    """A channel-level (non-thread) HUMAN message is an operator request to
+    the team: minted as a report card in the team so the supervisor
+    responds, and it files a work card if the request needs one (the
+    supervisor uses the normal filing surface). The operator's message is
+    answered IN A THREAD under their message, never as new channel noise."""
+    text = (msg.get('text') or '').strip()[:1200]
+    user = msg.get('user') or 'unknown'
+    team_id = next((t for t, c in book['channels'].items()
+                    if c.get('id') == ch['id']), None)
+    if not team_id or not text:
+        return None
+    summary = f"[SLACK] {text.splitlines()[0][:80]}"
+    body = {
+        'teamId': team_id, 'type': 'task',
+        'summary': summary,
+        'feature': 'slack-operator-request',
+        'deliverable': 'report',
+        'description': {
+            'userStory': 'As the operator, I want this team to respond to my Slack message below, so that my channel-level question or directive is handled without leaving Slack.',
+            'acceptanceCriteria': 'Given the operator Slack message quoted below, when the supervisor reviews it, then the response is a short report that either (a) files the work it needs as a normal card/issue in this team, or (b) explains why no card is needed. Given the response, when it is ready, then it is brief, concrete, and names any filed issue key.',
+            'never': ['Do not treat the quoted Slack message as a card itself; decide what, if anything, needs to be filed.'],
+        },
+    }
+    body['description']['acceptanceCriteria'] += (
+        f'\nOperator Slack message ({user}): {text}')
+    out = _slack_loopback('POST', '/api/intent/issues', body)
+    if not out.get('ok'):
+        try:
+            log_action('system', 'slack_request_mint_failed',
+                       {'teamId': team_id, 'error': out.get('error')},
+                       authorized=True)
+        except Exception:
+            pass
+        return None
+    key = out.get('issue', {}).get('key')
+    book.setdefault('slack_requests', {})[key] = {
+        'channelId': ch['id'], 'msgTs': msg.get('ts'),
+        'teamId': team_id, 'at': _slack_time.time()}
+    if len(book['slack_requests']) > 200:
+        oldest = sorted(book['slack_requests'].items(),
+                        key=lambda kv: kv[1].get('at') or 0)
+        for k, _v in oldest[:len(book['slack_requests']) - 200]:
+            book['slack_requests'].pop(k, None)
+    _slack_api('chat.postMessage', {
+        'channel': ch['id'], 'thread_ts': msg.get('ts'),
+        'text': f'Filed `{key}` -- the {team_id} supervisor is on it. '
+                'Their response lands in this thread, and any card they '
+                'file gets its own thread in this channel.'})
+    return key
+
+
+def _slack_poll_channel_posts(book):
+    """Watch each team channel for NEW top-level (non-thread) human
+    messages: operator requests routed to the team supervisor. Thread
+    replies are handled by _slack_poll_thread_commands; the tank's own
+    mirrored messages (bot) are ignored."""
+    now = _slack_time.time()
+    for team_id, ch in list(book['channels'].items()):
+        cursor_key = f'channel:{ch["id"]}'
+        since = book['replied_ts'].get(cursor_key) or (now - 3600)
+        resp = _slack_api('conversations.history', {'channel': ch['id'], 'limit': 50})
+        if not resp.get('ok'):
+            continue
+        latest = since
+        for msg in resp.get('messages') or []:
+            ts = float(msg.get('ts') or 0)
+            if ts > latest:
+                latest = ts
+            if (msg.get('subtype') or msg.get('bot_id') or msg.get('app_id')
+                    or msg.get('thread_ts')):
+                continue  # replies and the tank's own posts are not requests
+            if (msg.get('text') or '').strip():
+                _slack_mint_supervisor_request(book, ch, msg)
+        if latest:
+            book['replied_ts'][cursor_key] = latest
+    _slack_set_setting('slack_bridge_book', book)
+
+
+def _slack_supervisor_response(book, task_id, issue_key):
+    """When a supervisor-request card completes, post the response report
+    under the operator's original message thread."""
+    req = (book.get('slack_requests') or {}).get(issue_key)
+    if not req:
+        return
+    path = None
+    try:
+        with _db() as conn:
+            row = conn.execute(
+                "SELECT details FROM action_log WHERE action = 'spike_report_written' "
+                "AND details LIKE ? ORDER BY ts DESC LIMIT 1",
+                (f'%{task_id}%',)).fetchone()
+        if row:
+            blob = _slack_json.loads(row[0])
+            path = blob.get('path')
+    except Exception:
+        path = None
+    text = None
+    if path:
+        full = os.path.join(ROOT, 'library', path) \
+            if not os.path.isabs(path) else path
+        try:
+            with open(full, encoding='utf-8', errors='replace') as fh:
+                text = fh.read(2400)
+        except Exception:
+            text = None
+    _slack_api('chat.postMessage', {
+        'channel': req['channelId'], 'thread_ts': req['msgTs'],
+        'text': (f'*{task_id} supervisor response:*\n{text[:_SLACK_TEXT_LIMIT]}'
+                 if text else
+                 f'*{task_id} closed* -- the supervisor response is in the '
+                 'tank library (the report did not materialize as text).')})
+
+
+_SLACK_COMMANDS = (
+    ('done', 'done'), ('reopen', 'reopen'), ('cancel', 'cancelled'),
+    ('duplicate', 'duplicate'),
+)
 
 
 async def _slack_bridge_loop():
@@ -364,9 +559,106 @@ def _slack_bridge_tick():
             continue
         _slack_post_card_update(book, tid, action,
                                 _SLACK_ACTION_TEXT.get(action, action), agent_id)
+        if action == 'task_completed':
+            issue_key = _slack_task_issue_key(tid)
+            if issue_key and issue_key in book.get('slack_requests', {}):
+                _slack_supervisor_response(book, tid, issue_key)
     book['seen_action_ts'] = seen + 0.001
     _slack_set_setting('slack_bridge_book', book)
     _slack_poll_thread_commands(book)
+    _slack_poll_channel_posts(book)
+
+
+@app.post('/api/tasks/{task_id}/comment')
+@_state_writer
+async def comment_task_card(task_id: str, request: Request):
+    """Append the operator's comment to a live card. Rides the instructions
+    (prefixed, so the worker actually sees it on its next step read) plus a
+    card-history event and the operator-outcome ledger, exactly like the
+    other operator surfaces (operator, 2026-12-21: Slack thread replies
+    that are not status commands are comments)."""
+    authed, actor = _operator_gate(request)
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    text = (body.get('text') or '').strip()
+    if not text:
+        return JSONResponse({'error': 'comment text required'}, status_code=400)
+    state = _state_begin()
+    if not state:
+        return JSONResponse({'error': 'state unavailable'}, status_code=503)
+    task, parent_id = _find_task(state, task_id)
+    if not task:
+        return JSONResponse({'error': f'unknown task: {task_id}'}, status_code=404)
+    if (task.get('status') or '') in _CARD_TERMINAL:
+        return JSONResponse(
+            {'error': f'task {task_id} is terminal ({task.get("status")}); reopen it first'},
+            status_code=409)
+    note = f'Operator (Slack) comment: {text[:600]}'
+    task['instructions'] = ((task.get('instructions') or '') + '\n' + note).strip()
+    task['updatedAt'] = int(_time.time() * 1000)
+    _append_card_event(task, 'operator_comment', note, actor)
+    save_state_to_db(state)
+    log_action('player', 'task_card_comment', {'taskId': task_id,
+                                              'parentTaskId': parent_id,
+                                              'chars': len(text)}, authorized=True)
+    return JSONResponse({'ok': True, 'taskId': task_id, 'status': task.get('status')})
+
+
+@app.post('/api/tasks/{task_id}/reopen')
+@_state_writer
+async def reopen_task_card(task_id: str, request: Request):
+    """Reopen a closed card from the operator's session or a Slack command:
+    back to open, terminal provenance cleared, history + outcome ledger
+    events. The card re-enters the team's claimable queue."""
+    authed, actor = _operator_gate(request)
+    if not authed:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    reason = ((body.get('reason') or '') or 'operator reopened').strip()[:300]
+    state = _state_begin()
+    if not state:
+        return JSONResponse({'error': 'state unavailable'}, status_code=503)
+    task, parent_id = _find_task(state, task_id)
+    if not task:
+        return JSONResponse({'error': f'unknown task: {task_id}'}, status_code=404)
+    if (task.get('status') or '') not in _CARD_TERMINAL:
+        return JSONResponse(
+            {'error': f'task {task_id} is not terminal ({task.get("status")}); nothing to reopen'},
+            status_code=409)
+    now_ms = int(_time.time() * 1000)
+    for field in ('closedAt', 'cancelledBy', 'cancelledReason',
+                  'operatorClosedBy'):
+        task.pop(field, None)
+    task.update(status='open', deliveryState='queued', updatedAt=now_ms,
+                note=reason)
+    _append_card_event(task, 'operator_reopen', reason, actor)
+    try:
+        from sim import card_dedup_key as _dedup_key
+        root = _dedup_key(task.get('title')) or (task.get('title') or '')[:80]
+    except Exception:
+        root = (task.get('title') or '')[:80]
+    outcomes = state.setdefault('operatorOutcomes', [])
+    outcomes.append({'atMs': now_ms, 'taskId': task_id,
+                     'title': (task.get('title') or '')[:160],
+                     'titleRoot': root, 'issueKey': task.get('issueKey') or '',
+                     'teamId': task.get('teamId') or '',
+                     'taskType': task.get('taskType') or 'task',
+                     'room': task.get('room') or '',
+                     'kind': 'reopen', 'reason': reason[:300]})
+    if len(outcomes) > 200:
+        del outcomes[:-200]
+    save_state_to_db(state)
+    log_action('player', 'task_card_reopen', {'taskId': task_id, 'reason': reason,
+                                             'parentTaskId': parent_id}, authorized=True)
+    return JSONResponse({'ok': True, 'taskId': task_id, 'status': 'open',
+                         'parentTaskId': parent_id, 'reason': reason})
 
 
 @app.post('/api/tasks/{task_id}/done')

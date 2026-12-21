@@ -44,8 +44,9 @@ class SlackTeamChannelNames(unittest.TestCase):
 
     def test_commands_parse_in_order(self):
         self.assertEqual(serve._SLACK_COMMANDS[0], ('done', 'done'))
-        self.assertEqual(serve._SLACK_COMMANDS[1], ('cancel', 'cancelled'))
-        self.assertEqual(serve._SLACK_COMMANDS[2], ('duplicate', 'duplicate'))
+        self.assertEqual(serve._SLACK_COMMANDS[1], ('reopen', 'reopen'))
+        self.assertEqual(serve._SLACK_COMMANDS[2], ('cancel', 'cancelled'))
+        self.assertEqual(serve._SLACK_COMMANDS[3], ('duplicate', 'duplicate'))
 
     def test_book_defaults(self):
         with unittest.mock.patch.object(serve, '_get_setting',
