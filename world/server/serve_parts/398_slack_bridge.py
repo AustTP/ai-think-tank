@@ -114,9 +114,16 @@ def _slack_invite_users(book):
         users = [u.strip() for u in configured.split(',') if u.strip()]
     else:
         listing = _slack_api('users.list', {'limit': 200})
+        # USLACKBOT (the slackbot user) reports is_bot=False and poisons the
+        # whole conversations.invite batch with cant_invite (live
+        # 2026-12-21); the bridge's own bot id is likewise never invited.
+        skip = {'USLACKBOT'}
+        me = _slack_api('auth.test')
+        if me.get('user_id'):
+            skip.add(me['user_id'])
         humans = [m['id'] for m in (listing.get('members') or [])
                   if not m.get('is_bot') and not m.get('deleted')
-                  and not m.get('is_app_user')]
+                  and not m.get('is_app_user') and m['id'] not in skip]
         # Exactly one human = the operator; two or more = ambiguous, invite
         # them all so nobody's sidebar misses a team (opt-out: set
         # SLACK_INVITE_USERS to a single id).
@@ -151,18 +158,21 @@ def _slack_ensure_channel(book, team_id):
         book['channels'][team_id] = {'id': ch['id'], 'name': name}
         invitees = _slack_invite_users(book)
         if invitees:
-            invite = _slack_api('conversations.invite',
-                                {'channel': ch['id'], 'users': ','.join(invitees)})
-            if not invite.get('ok'):
-                # A failed invite never blocks the channel: the operator can
-                # always Browse channels -> Join. Log it so the failure is
-                # visible rather than silent.
-                try:
-                    log_action('system', 'slack_invite_failed',
-                               {'teamId': team_id, 'channelId': ch['id'],
-                                'error': invite.get('error')}, authorized=True)
-                except Exception:
-                    pass
+            # Invite ONE PER CALL: Slack fails the whole batch when any
+            # single invite errors (already_in_channel included), so a
+            # batch would never converge. A per-user failure (e.g.
+            # already a member) is success for our purposes.
+            for uid in invitees:
+                invite = _slack_api('conversations.invite',
+                                    {'channel': ch['id'], 'users': uid})
+                if not invite.get('ok') and invite.get('error') != 'already_in_channel':
+                    try:
+                        log_action('system', 'slack_invite_failed',
+                                   {'teamId': team_id, 'channelId': ch['id'],
+                                    'user': uid, 'error': invite.get('error')},
+                                   authorized=True)
+                    except Exception:
+                        pass
         _slack_set_setting('slack_bridge_book', book)
         try:
             log_action('system', 'slack_channel_created',
