@@ -691,16 +691,18 @@ def _slack_poll_thread_commands(book):
         _slack_set_setting('slack_bridge_book', book)
 
 
-def _slack_mint_supervisor_request(book, ch, msg):
-    """A channel-level (non-thread) HUMAN message is an operator request to
-    the team: minted as a report card in the team so the supervisor
-    responds, and it files a work card if the request needs one (the
-    supervisor uses the normal filing surface). The operator's message is
-    answered IN A THREAD under their message, never as new channel noise."""
+def _slack_mint_supervisor_request(book, ch, msg, team_id=None):
+    """A channel-level (non-thread) HUMAN message is an operator request:
+    in a team channel it goes to the team's supervisor; in a VP channel
+    (operator, 2026-12-21: messages there were ignored -- the channels
+    were rollup-only) it is minted as a card for the VP's own team, so
+    the VP responds and files follow-ups through the normal surface. The
+    operator's message is answered IN A THREAD under their message."""
     text = (msg.get('text') or '').strip()[:1200]
     user = msg.get('user') or 'unknown'
-    team_id = next((t for t, c in book['channels'].items()
-                    if c.get('id') == ch['id']), None)
+    if not team_id:
+        team_id = next((t for t, c in book['channels'].items()
+                        if c.get('id') == ch['id']), None)
     if not team_id or not text:
         return None
     summary = f"[SLACK] {text.splitlines()[0][:80]}"
@@ -744,18 +746,22 @@ def _slack_mint_supervisor_request(book, ch, msg):
 
 
 def _slack_poll_channel_posts(book):
-    """Watch each team channel for NEW top-level (non-thread) human
-    messages: operator requests routed to the team supervisor. Thread
-    replies are handled by _slack_poll_thread_commands; the tank's own
-    mirrored messages (bot) are ignored."""
+    """Watch each team AND VP channel for NEW top-level (non-thread) human
+    messages: operator requests. A team channel routes to its supervisor;
+    a VP channel routes to the VP's own team. Thread replies are handled
+    by _slack_poll_thread_commands; the tank's own mirrored messages (bot)
+    are ignored."""
     now = _slack_time.time()
-    for team_id, ch in list(book['channels'].items()):
+    watched = list(book['channels'].items()) + [
+        (f'vp:{agent}', ch) for agent, ch in (book.get('vps') or {}).items()]
+    for team_id, ch in watched:
         cursor_key = f'channel:{ch["id"]}'
         since = book['replied_ts'].get(cursor_key) or (now - 3600)
         resp = _slack_api('conversations.history', {'channel': ch['id'], 'limit': 50})
         if not resp.get('ok'):
             continue
         latest = since
+        mint_team = (team_id[3:] if team_id.startswith('vp:') else team_id)
         for msg in resp.get('messages') or []:
             ts = float(msg.get('ts') or 0)
             if ts > latest:
@@ -764,7 +770,7 @@ def _slack_poll_channel_posts(book):
                     or msg.get('thread_ts')):
                 continue  # replies and the tank's own posts are not requests
             if (msg.get('text') or '').strip():
-                _slack_mint_supervisor_request(book, ch, msg)
+                _slack_mint_supervisor_request(book, ch, msg, team_id=mint_team)
         if latest:
             book['replied_ts'][cursor_key] = latest
     _slack_set_setting('slack_bridge_book', book)
