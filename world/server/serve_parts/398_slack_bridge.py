@@ -121,8 +121,13 @@ def _slack_invite_users(book):
         # them all so nobody's sidebar misses a team (opt-out: set
         # SLACK_INVITE_USERS to a single id).
         users = humans or None
-    book['invite_users'] = users
-    _slack_set_setting('slack_bridge_book', book)
+    # Cache ONLY a configured list. A failed auto-detect (the bot token
+    # lacking users:read, live 2026-12-21) must retry on a later sweep:
+    # the operator adds the scope and the very next channel creation
+    # invites without a restart.
+    if configured.strip():
+        book['invite_users'] = users
+        _slack_set_setting('slack_bridge_book', book)
     return users
 
 
