@@ -160,10 +160,21 @@ def _slack_api(method, payload=None, token=None):
     token = token or _load_env().get('SLACK_BOT_TOKEN')
     if not token:
         return {'ok': False, 'error': 'no_token'}
-    data = _slack_json.dumps(payload or {}).encode()
+    payload = payload or {}
+    # Some methods (conversations.replies, live 2026-12-22) reject a JSON
+    # body with invalid_arguments and want form-encoded params, so flat
+    # payloads ride the form encoder and only nested structures stay JSON.
+    if all(isinstance(v, (str, int, float, bool)) or v is None
+           for v in payload.values()):
+        data = _slack_urllib.parse.urlencode(
+            {k: v for k, v in payload.items() if v is not None}).encode()
+        ctype = 'application/x-www-form-urlencoded'
+    else:
+        data = _slack_json.dumps(payload).encode()
+        ctype = 'application/json; charset=utf-8'
     req = _slack_urllib.Request(
         f'https://slack.com/api/{method}', data=data, method='POST',
-        headers={'Content-Type': 'application/json; charset=utf-8',
+        headers={'Content-Type': ctype,
                  'Authorization': f'Bearer {token}'})
     try:
         with _slack_urllib.urlopen(req, timeout=20) as resp:
