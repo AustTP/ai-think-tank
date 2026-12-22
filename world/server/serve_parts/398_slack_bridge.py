@@ -655,43 +655,13 @@ def _slack_poll_thread_commands(book):
     if not token:
         return
     now = _slack_time.time()
-    for task_id, thread in list(book['threads'].items()):
-        cursor_key = f"replies:{task_id}"
-        since = book['replied_ts'].get(cursor_key) or (now - 86400)
-        resp = _slack_api('conversations.replies',
-                          {'channel': thread['channelId'],
-                           'ts': thread['ts'], 'oldest': since,
-                           'limit': 50}, token=token)
-        if not resp.get('ok'):
-            continue
-        latest = since
-        for msg in resp.get('messages') or []:
-            ts = float(msg.get('ts') or 0)
-            if ts > latest:
-                latest = ts
-            if msg.get('reactions'):
-                _slack_poll_reactions(book, task_id, [msg])
-            if msg.get('subtype') or msg.get('bot_id') or msg.get('app_id'):
-                continue  # the tank's own mirrored replies never re-enter
-            text = (msg.get('text') or '').lower()
-            user = msg.get('user') or 'unknown'
-            command = None
-            for keyword, cmd in _SLACK_COMMANDS:
-                if _slack_re.search(rf'\b{keyword}', text):
-                    command = cmd
-                    break
-            if command:
-                _slack_apply_command(task_id, command, user)
-            elif text.strip():
-                _slack_apply_command(task_id, 'comment',
-                                     {'id': user, 'text': (msg.get('text') or '')[:600]})
-        if latest:
-            book['replied_ts'][cursor_key] = latest
-    # Conversation threads: a human reply in a thread the bridge started
-    # as a conversation continues that conversation with the same agent
-    # and the same memory session (operator, 2026-12-22: replies to a
-    # conversation response went nowhere). Commands do not apply here --
-    # there is no card behind the thread.
+    # Conversation threads FIRST: the card-thread loop below issues one
+    # conversations.replies call per tracked card thread (~65+ per sweep),
+    # which burns Slack's rate budget -- a conversation call that runs
+    # after it gets rate-limited every sweep and the operator's follow-up
+    # is starved forever (live 2026-12-22: a vp-nora thread reply sat
+    # unanswered for 17 minutes). Commands do not apply to conversations
+    # -- there is no card behind the thread.
     for conv_key, conv in list((book.get('conversations') or {}).items()):
         cursor_key = f"replies:conv:{conv_key}"
         since = book['replied_ts'].get(cursor_key) or (now - 86400)
@@ -717,6 +687,40 @@ def _slack_poll_thread_commands(book):
                 book, {'id': conv['channelId']},
                 {'ts': msg.get('ts'), 'text': text},
                 conv['agentId'], conv['session'])
+        if latest:
+            book['replied_ts'][cursor_key] = latest
+    for task_id, thread in list(book['threads'].items()):
+        cursor_key = f"replies:{task_id}"
+        since = book['replied_ts'].get(cursor_key) or (now - 86400)
+        resp = _slack_api('conversations.replies',
+                          {'channel': thread['channelId'],
+                           'ts': thread['ts'], 'oldest': since,
+                           'limit': 50}, token=token)
+        if not resp.get('ok'):
+            if resp.get('error') == 'rate_limited':
+                break  # cursors unchanged; remaining threads resume next sweep
+            continue
+        latest = since
+        for msg in resp.get('messages') or []:
+            ts = float(msg.get('ts') or 0)
+            if ts > latest:
+                latest = ts
+            if msg.get('reactions'):
+                _slack_poll_reactions(book, task_id, [msg])
+            if msg.get('subtype') or msg.get('bot_id') or msg.get('app_id'):
+                continue  # the tank's own mirrored replies never re-enter
+            text = (msg.get('text') or '').lower()
+            user = msg.get('user') or 'unknown'
+            command = None
+            for keyword, cmd in _SLACK_COMMANDS:
+                if _slack_re.search(rf'\b{keyword}', text):
+                    command = cmd
+                    break
+            if command:
+                _slack_apply_command(task_id, command, user)
+            elif text.strip():
+                _slack_apply_command(task_id, 'comment',
+                                     {'id': user, 'text': (msg.get('text') or '')[:600]})
         if latest:
             book['replied_ts'][cursor_key] = latest
     if book['replied_ts']:
