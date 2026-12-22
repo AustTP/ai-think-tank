@@ -76,6 +76,18 @@ def test_live_read_regional_vp_falls_back_to_village_registry(monkeypatch):
     assert 'ruth' in ids
 
 
+def test_ask_offers_live_read_to_regional_vp_seat(monkeypatch):
+    # The ask lane offers _SUPERVISOR_LIVE_READ_TOOL on
+    # `_ask_is_director(pick) or pick in _regional_vp_ids()`: a VP seat
+    # must be offered the tool even though she is not a structural
+    # _ask_is_director (nora claimed the tool did not exist for her,
+    # 2026-12-22). The gate value it must read is this helper.
+    _patch_state(monkeypatch, _state())
+    monkeypatch.setattr(serve, '_regional_vp_ids', lambda: {'ruth'})
+    assert 'ruth' in serve._regional_vp_ids()
+    assert 'quinn' not in serve._regional_vp_ids()
+
+
 def test_live_read_lists_and_greps_the_live_project(monkeypatch):
     _patch_state(monkeypatch, _state())
     listed = serve.supervisor_live_read('nora', {'op': 'ls', 'path': 'world'})

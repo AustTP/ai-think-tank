@@ -629,7 +629,7 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
     try:
         import content as _content
         tools = tools + [_content._PROJECT_BOARD_TOOL]
-        if _ask_is_director(pick):
+        if _ask_is_director(pick) or pick in _regional_vp_ids():
             tools = tools + [_content._SUPERVISOR_LIVE_READ_TOOL]
         if BROWSING_ENABLED:
             tools = tools + [_content._BROWSER_STEP_TOOL, _content._BROWSER_ACT_TOOL,
