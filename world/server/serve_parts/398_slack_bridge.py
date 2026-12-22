@@ -687,6 +687,38 @@ def _slack_poll_thread_commands(book):
                                      {'id': user, 'text': (msg.get('text') or '')[:600]})
         if latest:
             book['replied_ts'][cursor_key] = latest
+    # Conversation threads: a human reply in a thread the bridge started
+    # as a conversation continues that conversation with the same agent
+    # and the same memory session (operator, 2026-12-22: replies to a
+    # conversation response went nowhere). Commands do not apply here --
+    # there is no card behind the thread.
+    for conv_key, conv in list((book.get('conversations') or {}).items()):
+        cursor_key = f"replies:conv:{conv_key}"
+        since = book['replied_ts'].get(cursor_key) or (now - 86400)
+        resp = _slack_api('conversations.replies',
+                          {'channel': conv['channelId'],
+                           'ts': conv['rootTs'], 'oldest': since,
+                           'limit': 50}, token=token)
+        if not resp.get('ok'):
+            continue
+        latest = since
+        for msg in resp.get('messages') or []:
+            ts = float(msg.get('ts') or 0)
+            if ts > latest:
+                latest = ts
+            if msg.get('subtype') or msg.get('bot_id') or msg.get('app_id'):
+                continue  # the tank's own replies never re-enter
+            if abs(ts - float(conv['rootTs'])) < 0.001:
+                continue  # the operator's root message, already answered
+            text = (msg.get('text') or '').strip()
+            if not text:
+                continue
+            _slack_start_conversation(
+                book, {'id': conv['channelId']},
+                {'ts': msg.get('ts'), 'text': text},
+                conv['agentId'], conv['session'])
+        if latest:
+            book['replied_ts'][cursor_key] = latest
     if book['replied_ts']:
         _slack_set_setting('slack_bridge_book', book)
 
@@ -836,6 +868,19 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
         oldest = sorted(book['asked'].items(), key=lambda kv: kv[1])
         for k, _v in oldest[:len(book['asked']) - 400]:
             book['asked'].pop(k, None)
+    # Track the thread as a conversation so the operator's follow-up
+    # replies in it continue the SAME session (registered before the ask
+    # so a failed turn still leaves the thread routable).
+    conv_key = f"{ch['id']}:{msg.get('ts')}"
+    book.setdefault('conversations', {})[conv_key] = {
+        'agentId': agent_id, 'session': session_id,
+        'channelId': ch['id'], 'rootTs': msg.get('ts'),
+        'at': _slack_time.time()}
+    if len(book['conversations']) > 200:
+        oldest = sorted(book['conversations'].items(),
+                        key=lambda kv: (kv[1].get('at') or 0))
+        for k, _v in oldest[:len(book['conversations']) - 200]:
+            book['conversations'].pop(k, None)
     _slack_set_setting('slack_bridge_book', book)
     try:
         state = get_state_from_db()

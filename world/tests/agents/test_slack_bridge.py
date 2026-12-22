@@ -79,7 +79,7 @@ class CardMarkerParsing(unittest.TestCase):
 
 def _book_with(vp=False):
     book = {'channels': ({'june': {'id': 'CTEAM'}} if not vp else {}),
-            'replied_ts': {}, 'asked': {}}
+            'threads': {}, 'replied_ts': {}, 'asked': {}}
     if vp:
         book['vps'] = {'nora': {'id': 'CVP'}}
     return book
@@ -150,6 +150,58 @@ class ChannelRouting(unittest.TestCase):
             serve._slack_poll_channel_posts(book)
         mocks['_slack_start_conversation'].assert_not_called()
         mocks['_slack_mint_direct_card'].assert_not_called()
+
+
+class ConversationFollowUp(unittest.TestCase):
+    def _poll_replies(self, book, replies):
+        with unittest.mock.patch.object(
+                serve, '_slack_api',
+                return_value={'ok': True, 'messages': replies}), \
+             unittest.mock.patch.object(
+                serve, '_slack_start_conversation') as ask, \
+             unittest.mock.patch.object(
+                serve, '_load_env',
+                return_value={'SLACK_BOT_TOKEN': 'xoxb-test'}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_poll_thread_commands(book)
+        return ask
+
+    def test_reply_in_conversation_thread_continues_session(self):
+        book = _book_with(vp=True)
+        book['conversations'] = {'CVP:1797900000.1': {
+            'agentId': 'nora', 'session': 'slack-vp:nora',
+            'channelId': 'CVP', 'rootTs': '1797900000.1', 'at': 1.0}}
+        ask = self._poll_replies(book, [
+            {'ts': '1797900000.1', 'user': 'U0', 'text': 'root'},
+            {'ts': '1797900005.0', 'bot_id': 'B1', 'text': 'tank reply'},
+            {'ts': '1797900010.0', 'user': 'U0',
+             'text': 'and what about the cost?'}])
+        ask.assert_called_once()
+        args = ask.call_args[0]
+        self.assertEqual(args[2]['ts'], '1797900010.0')
+        self.assertEqual(args[2]['text'], 'and what about the cost?')
+        self.assertEqual(args[3], 'nora')
+        self.assertEqual(args[4], 'slack-vp:nora')
+
+    def test_untracked_thread_replies_stay_ignored(self):
+        book = _book_with(vp=True)
+        ask = self._poll_replies(book, [
+            {'ts': '1797900010.0', 'user': 'U0', 'text': 'hello?'}])
+        ask.assert_not_called()
+
+    def test_conversation_registration_happens_on_ask(self):
+        book = _book_with(vp=True)
+        with unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}), \
+             unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value=None), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_conversation_ask(
+                book, {'id': 'CVP'}, {'ts': '1797900000.1'}, 'nora',
+                'hi', 'slack-vp:nora')
+        conv = book['conversations']['CVP:1797900000.1']
+        self.assertEqual(conv['agentId'], 'nora')
+        self.assertEqual(conv['session'], 'slack-vp:nora')
 
 
 if __name__ == '__main__':
