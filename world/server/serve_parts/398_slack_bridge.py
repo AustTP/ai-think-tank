@@ -36,6 +36,7 @@ import os
 import time as _slack_time
 import time as _time
 import urllib.request as _slack_urllib
+import urllib.parse as _slack_urllib_parse
 import re as _slack_re
 
 _SLACK_BRIDGE_INTERVAL_S = int(_load_env().get('SLACK_BRIDGE_INTERVAL_S') or 120)
@@ -166,7 +167,7 @@ def _slack_api(method, payload=None, token=None):
     # payloads ride the form encoder and only nested structures stay JSON.
     if all(isinstance(v, (str, int, float, bool)) or v is None
            for v in payload.values()):
-        data = _slack_urllib.parse.urlencode(
+        data = _slack_urllib_parse.urlencode(
             {k: v for k, v in payload.items() if v is not None}).encode()
         ctype = 'application/x-www-form-urlencoded'
     else:
@@ -678,7 +679,8 @@ def _slack_poll_thread_commands(book):
         since = book['replied_ts'].get(cursor_key) or (now - 86400)
         resp = _slack_api('conversations.replies',
                           {'channel': conv['channelId'],
-                           'ts': conv['rootTs'], 'oldest': since,
+                           'ts': conv['rootTs'],
+                           'oldest': f'{since:.6f}',
                            'limit': 50}, token=token)
         if not resp.get('ok'):
             continue
@@ -705,7 +707,7 @@ def _slack_poll_thread_commands(book):
         since = book['replied_ts'].get(cursor_key) or (now - 86400)
         resp = _slack_api('conversations.replies',
                           {'channel': thread['channelId'],
-                           'ts': thread['ts'], 'oldest': since,
+                           'ts': thread['ts'], 'oldest': f'{since:.6f}',
                            'limit': 50}, token=token)
         if not resp.get('ok'):
             if resp.get('error') == 'rate_limited':
