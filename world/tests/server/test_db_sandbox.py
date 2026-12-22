@@ -52,6 +52,21 @@ def test_force_sqlite_flag_is_respected_without_pytest_module():
             os.environ[env_flag] = old
 
 
+def test_boolean_sum_does_not_double_wrap_a_case_body():
+    # Live 2026-12-22 (nora's team_digest readout): the Postgres translator
+    # wrapped an already-CASE'd SUM body again -- SUM(CASE WHEN ok=1 ...)
+    # became SUM(CASE WHEN CASE WHEN ok=1 ...), and Postgres rejected the
+    # integer CASE body ("argument of CASE/WHEN must be type boolean"). The
+    # translation only fires on the bare SQLite idiom SUM(col = x).
+    import db_backend
+    already = ('SELECT COUNT(*), COALESCE(SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END), 0) '
+               'FROM decision_tape WHERE ts > ?')
+    assert db_backend._translate_boolean_sum(already) == already
+    bare = 'SELECT SUM(ok = 1) FROM decision_tape'
+    out = db_backend._translate_boolean_sum(bare)
+    assert 'CASE WHEN ok = 1 THEN 1 ELSE 0 END' in out
+
+
 def test_compat_row_slice_semantics_match_sqlite3_row():
     """sqlite3.Row supports slices (row[1:] -> tuple of values). CompatRow
     promised the same semantics but raised KeyError on any slice -- so

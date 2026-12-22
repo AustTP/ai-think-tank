@@ -378,7 +378,13 @@ def _translate_boolean_sum(s):
     contains a comparison operator."""
     def repl(m):
         inner = m.group(1)
-        if re.search(r'[=!<>]', inner):
+        # A body that is already a CASE expression came from the source
+        # itself (SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END), the digest query)
+        # and must pass through: wrapping it again yields
+        # `CASE WHEN CASE WHEN ok=1 ...` and Postgres rejects the integer
+        # CASE body -- live 2026-12-22, nora's team_digest readout.
+        if re.search(r'[=!<>]', inner) \
+                and not re.match(r'\s*CASE\b', inner, re.I):
             return f'SUM(CASE WHEN {inner} THEN 1 ELSE 0 END)'
         return m.group(0)
     return re.sub(r'\bSUM\(\s*([^()]+?)\s*\)', repl, s, flags=re.I)
