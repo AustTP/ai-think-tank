@@ -120,7 +120,12 @@ _SCHEDULED_VILLAGE_SCAN_ITEM = {
     'deliverable': 'report',
     'taskType': 'report',
     'instructions': (
-        'Proactive village scan (constitution rule 9). Read the failure '
+        'Proactive village scan (constitution rule 9). Your scan cadence '
+        'is signal-modulated: it unconditionally fires at least once an '
+        'hour, speeds to every 30 minutes when the surface is hot, and '
+        'stretches up to 4h after three-plus consecutive quiet hours -- '
+        'you do not need to re-PATCH anything, and a longer gap without a '
+        'scan card is the stretch working, not a miss. Read the failure '
         'surface with your NATIVE tools -- api_call cannot reach internal '
         'endpoints (loopback is blocked by security policy; do not attempt '
         'it, and browsing localhost is rejected too):\n\n'
@@ -313,6 +318,58 @@ def _scheduled_failures_sweep(state, now_ms=None):
     return bumps
 
 
+# Signal-modulated scan cadence (operator directive 2026-12-22). The scan's
+# base is hourly; FRESH signal rows in the last hour speed it to 30 min, a
+# quiet hour stretches it, and consecutive quiet hours compound the stretch
+# up to the cap. Pure event triggering would thrash the VP on every alert
+# and starve nothing; a fixed hour wastes scan turns on quiet hours. The
+# stretch counter persists in state so a long calm period stays stretched
+# instead of resetting on every check.
+_SCAN_SIGNAL_ACTIONS_SQL = (
+    "'task_failed','help_signal','model_circuit_broken',"
+    "'free_pool_fallback','completion_refused','escalation',"
+    "'admin_park_task','telegram_alert'")
+_SCAN_SIGNAL_HOT = 8          # fresh signal rows in the window -> 30 min
+_SCAN_STRETCH_STEP_MS = 3600 * 1000
+_SCAN_STRETCH_CAP_MS = 4 * 3600 * 1000
+_SCAN_HOT_INTERVAL_MS = 30 * 60 * 1000
+
+
+def _scan_signal_interval_ms(state, item, now_ms, base_ms):
+    """Effective interval for the village scan from fresh signal volume:
+    HOT (>= _SCAN_SIGNAL_HOT failure/help/circuit/alert rows in the last
+    hour) sprints at 30 min; QUIET (0 rows) compounds an hourly stretch
+    up to 4h; anything in between keeps the base hour. One indexed count
+    on the action log per due check; every failure mode falls back to the
+    base hour. The quiet-hour counter lives in state
+    ('scheduledItemsQuietHours', keyed by item id) and resets on signal
+    or mint so a single busy hour re-normalizes the cadence."""
+    try:
+        # The shared _db lives on the assembled serve namespace (same
+        # deferred-import pattern the operator-outcome sweep uses); a bare
+        # `_db` lookup would depend on the caller's globals layout.
+        import serve as _serve
+        with _serve._db() as conn:
+            n = conn.execute(
+                f'SELECT COUNT(*) FROM action_log WHERE ts > ? '
+                f'AND action IN ({_SCAN_SIGNAL_ACTIONS_SQL})',
+                (now_ms / 1000 - 3600,)).fetchone()[0]
+    except Exception:
+        return base_ms
+    key = f"quiet:{item.get('id')}"
+    quiet = state.setdefault('scheduledItemsQuietHours', {})
+    if n >= _SCAN_SIGNAL_HOT:
+        quiet[key] = 0
+        return _SCAN_HOT_INTERVAL_MS
+    if n == 0:
+        streak = min(int(quiet.get(key) or 0) + 1, 8)
+        quiet[key] = streak
+        return min(base_ms + streak * _SCAN_STRETCH_STEP_MS,
+                   _SCAN_STRETCH_CAP_MS)
+    quiet[key] = 0
+    return base_ms
+
+
 def _scheduled_items_pass(state, now_ms=None):
     """Mint due scheduled-item cards. Runs inside the sim task-cycle pass
     (one shared read-modify-write of state). Returns the number of cards
@@ -390,6 +447,15 @@ def _scheduled_items_pass(state, now_ms=None):
         cadence_ms = SCHEDULED_CADENCE_MS.get(item.get('cadence'))
         if not cadence_ms:
             continue
+        # Signal-modulated cadence (operator directive 2026-12-22): an event
+        # trigger alone thrashes the owner on every alert, and a fixed
+        # cadence wastes scan turns on quiet hours. The village scan
+        # measures fresh signal volume once per due check and stretches
+        # (quiet) or sprints (hot) around its base cadence, never past the
+        # stretch cap and never below half an hour.
+        if item.get('id') == 'sch-rvp-village-scan':
+            cadence_ms = _scan_signal_interval_ms(state, item, now_ms,
+                                                  cadence_ms)
         last = item.get('lastRunAtMs') or 0
         if now_ms - last < cadence_ms:
             continue

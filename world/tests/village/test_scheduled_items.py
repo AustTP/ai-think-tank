@@ -799,3 +799,69 @@ class DigestOnlyAlerts(unittest.TestCase):
                          'suppression must not ping Telegram directly')
         self.assertIn('telegram_digest_only', block,
                       'suppression logs a digest-only row instead')
+
+class ScanSignalCadence(unittest.TestCase):
+    """Operator directive 2026-12-22: the village scan modulates its cadence
+    on fresh signal volume -- quiet hours stretch (capped), a hot sprint
+    shortens, and one busy hour re-normalizes. Every evaluation failure
+    falls back to the fixed hour."""
+
+    def _item(self):
+        import sim as _sim
+        return dict(_sim._SCHEDULED_VILLAGE_SCAN_ITEM)
+
+    def test_hot_surface_sprints_to_thirty_minutes(self):
+        import sim as _sim
+        import serve
+        with unittest.mock.patch.object(serve, '_db', self._db_with_rows(9)):
+            got = _sim._scan_signal_interval_ms(self._state(), self._item(),
+                                                _now_ms(), 3600 * 1000)
+        assert got == _sim._SCAN_HOT_INTERVAL_MS
+
+    def test_quiet_hours_stretch_and_compound_to_the_cap(self):
+        import sim as _sim
+        import serve
+        st = self._state()
+        with unittest.mock.patch.object(serve, '_db', self._db_with_rows(0)):
+            first = _sim._scan_signal_interval_ms(st, self._item(),
+                                                  _now_ms(), 3600 * 1000)
+            second = _sim._scan_signal_interval_ms(st, self._item(),
+                                                   _now_ms(), 3600 * 1000)
+        assert first == 7200 * 1000
+        assert second == 3 * 3600 * 1000
+        st['scheduledItemsQuietHours']['quiet:sch-rvp-village-scan'] = 99
+        with unittest.mock.patch.object(serve, '_db', self._db_with_rows(0)):
+            capped = _sim._scan_signal_interval_ms(st, self._item(),
+                                                   _now_ms(), 3600 * 1000)
+        assert capped == _sim._SCAN_STRETCH_CAP_MS
+
+    def test_one_busy_hour_renormalizes_and_db_failure_falls_back(self):
+        import sim as _sim
+        st = self._state()
+        st['scheduledItemsQuietHours'] = {'quiet:sch-rvp-village-scan': 5}
+        with unittest.mock.patch.object(serve, '_db', self._db_with_rows(2)):
+            got = _sim._scan_signal_interval_ms(st, self._item(),
+                                                _now_ms(), 3600 * 1000)
+        assert got == 3600 * 1000
+        assert st['scheduledItemsQuietHours']['quiet:sch-rvp-village-scan'] == 0
+        with unittest.mock.patch.object(serve, '_db',
+                                        unittest.mock.MagicMock(side_effect=RuntimeError)):
+            back = _sim._scan_signal_interval_ms(st, self._item(),
+                                                 _now_ms(), 3600 * 1000)
+        assert back == 3600 * 1000
+
+    def _state(self):
+        return {}
+
+    def _db_with_rows(self, n):
+        ctx = unittest.mock.MagicMock()
+        ctx.__enter__ = unittest.mock.MagicMock(return_value=unittest.mock.MagicMock(
+            execute=unittest.mock.MagicMock(
+                return_value=unittest.mock.MagicMock(
+                    fetchone=unittest.mock.MagicMock(return_value=(n,))))))
+        return lambda *a, **k: ctx
+
+
+def _now_ms():
+    import time
+    return int(time.time() * 1000)
