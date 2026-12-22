@@ -40,6 +40,11 @@ import urllib.parse as _slack_urllib_parse
 import re as _slack_re
 
 _SLACK_BRIDGE_INTERVAL_S = int(_load_env().get('SLACK_BRIDGE_INTERVAL_S') or 120)
+# One conversation turn: one question plus at most a few tool rounds. Past
+# this the turn is cut and the thread gets an explicit failure note instead
+# of hanging forever (live 2026-12-22: a turn sat unanswered ~30 min).
+_SLACK_ASK_TURN_TIMEOUT_S = int(_load_env().get('SLACK_ASK_TURN_TIMEOUT_S')
+                                or 600)
 _SLACK_MIRROR_ACTIONS = (
     'task_assigned', 'task_completed', 'task_card_cancel', 'task_card_done',
     'task_card_reopen', 'task_card_comment',
@@ -899,14 +904,24 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
         for k, _v in oldest[:len(book['conversations']) - 200]:
             book['conversations'].pop(k, None)
     _slack_set_setting('slack_bridge_book', book)
+    # Hard deadline: without a bound a wedged provider call hangs the turn
+    # forever, silently -- no reply, no error, nothing in the memory store.
+    started = _slack_time.time()
     try:
+        print(f'[slack-ask] {agent_id} turn start ts={msg.get("ts")}',
+              flush=True)
         state = get_state_from_db()
         if not state:
             raise RuntimeError('state unavailable')
-        result = asyncio.run(_ask_core(
-            state, text, agent_id, max_tokens=500,
-            allow_admin_pin=True, allow_park=False,
-            session_id=session_id))
+
+        async def _bounded_turn():
+            return await asyncio.wait_for(
+                _ask_core(state, text, agent_id, max_tokens=500,
+                          allow_admin_pin=True, allow_park=False,
+                          session_id=session_id),
+                timeout=_SLACK_ASK_TURN_TIMEOUT_S)
+
+        result = asyncio.run(_bounded_turn())
         if result.get('error'):
             if result.get('status') == 409:
                 answer = (f'{agent_id} is mid-task right now. Send the '
@@ -917,16 +932,22 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
         else:
             answer = (result.get('reply') or '').strip() \
                 or 'I have nothing to report just now.'
-        _slack_api('chat.postMessage', {
+    except Exception as exc:
+        answer = (f'Ask failed after {round(_slack_time.time() - started)}s: '
+                  f'{exc}'[:400])
+    print(f'[slack-ask] {agent_id} turn end ts={msg.get("ts")} '
+          f'dur={round(_slack_time.time() - started)}s', flush=True)
+    posted = _slack_api('chat.postMessage', {
+        'channel': ch['id'], 'thread_ts': msg.get('ts'),
+        'text': answer[:2900]})
+    if not posted.get('ok'):
+        # Never silent: a failed post is retried once, then logged.
+        posted = _slack_api('chat.postMessage', {
             'channel': ch['id'], 'thread_ts': msg.get('ts'),
             'text': answer[:2900]})
-    except Exception as exc:
-        try:
-            _slack_api('chat.postMessage', {
-                'channel': ch['id'], 'thread_ts': msg.get('ts'),
-                'text': f'Ask failed: {exc}'[:400]})
-        except Exception:
-            pass
+        if not posted.get('ok'):
+            print(f'[slack-ask] {agent_id} reply post failed: '
+                  f'{posted.get("error")}', flush=True)
 
 
 def _slack_start_conversation(book, ch, msg, agent_id, session_id):
