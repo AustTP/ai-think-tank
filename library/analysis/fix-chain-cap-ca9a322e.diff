@@ -1,0 +1,163 @@
+diff --git a/world/js/task_coding.js b/world/js/task_coding.js
+index dbc959c8..2cd1b570 100644
+--- a/world/js/task_coding.js
++++ b/world/js/task_coding.js
+@@ -502,6 +502,21 @@ async function _findDanglingSelectorRefs(agentId, sandboxId) {
+ // iterative building, so there's less reason for a long back-and-forth.
+ const MAX_REVIEW_PROBE_ROUNDS = 2;
+ 
++// A review of a fix card can itself find something actionable, and that fix
++// card's review can again -- every hop wraps the title one level deeper
++// ("Fix issues found in review of \"Fix issues found in ...\""). Unbounded,
++// the machinery talks to itself faster than it produces: a trivial operator
++// card once spawned 20+ review/fix cards (nora's board read + operator,
++// 2026-12-22). Cap the chain: past this many fix-from-review hops the
++// verdict is still recorded in the review text, but no new fix card is
++// minted and a human judges whether the chain is worth continuing.
++const MAX_FIX_CHAIN_DEPTH = 3;
++
++function _fixChainDepth(title) {
++  return (String(title || '')
++    .match(/Fix issues found in (?:QA testing|review) of/g) || []).length;
++}
++
+ async function runReviewTask(agentId, task, projectLabel) {
+   const a = AGENTS[agentId];
+   const isQA = task.taskType === 'qa';
+@@ -535,6 +550,10 @@ async function runReviewTask(agentId, task, projectLabel) {
+       ]
+     ))?.choice;
+     if (verdict === 'actionable') {
++      const fixDepth = _fixChainDepth(task.title);
++      if (fixDepth >= MAX_FIX_CHAIN_DEPTH) {
++        return { ok: true, note: `Filed a ${isQA ? 'QA pass' : 'review'} on "${task.title}" -- actionable, but the fix chain is already ${fixDepth} deep (cap ${MAX_FIX_CHAIN_DEPTH}); escalate to a human instead of minting another fix card.` };
++      }
+       queueWork([{
+         title: `Fix issues found in ${isQA ? 'QA testing' : 'review'} of "${task.title}"`,
+         room: 'pressoffice',
+diff --git a/world/village/sim_parts/020_work_request_room_thin.py b/world/village/sim_parts/020_work_request_room_thin.py
+index 5a8a4811..85f593ee 100644
+--- a/world/village/sim_parts/020_work_request_room_thin.py
++++ b/world/village/sim_parts/020_work_request_room_thin.py
+@@ -882,6 +882,79 @@ def _review_evidence_ok(parent, result):
+         for check in assessment.get('checks') or [])
+ 
+ 
++# A review of a fix card can itself find something actionable, and that fix
++# card's review can again -- the executor titles nest one level per hop
++# ("Fix issues found in review testing of \"Fix issues found in ...\"");
++# phrasing varies by model ('review of', 'review testing of', 'QA testing
++# of'), so the depth counts any variant. Unbounded, the machinery talks to
++# itself faster than it produces: a trivial operator card once spawned 20+
++# review/fix cards and 243 of the board's 290 open cards sat blocked in the
++# unassigned bucket (nora's board read + operator, 2026-12-22). Cap: at most
++# three fix cards per chain (markers 1..3 queue; a 4th-generation fix card
++# is suppressed and the chain escalates to a human through the review text).
++_FIX_CHAIN_MARKER_RE = re.compile(
++    r'fix issues found in (?:review|qa)(?:\s+(?:testing|pass|round))?\s+of',
++    re.IGNORECASE)
++_FIX_CHAIN_MAX_DEPTH = 3
++
++
++def _fix_chain_depth(title):
++    return len(_FIX_CHAIN_MARKER_RE.findall(str(title or '')))
++
++
++def _apply_queue_fix(state, task, qf, now_ms=None):
++    """Enqueue one executor-requested fix card under the review-fix guards:
++    one open fix per gate parent, the pattern freeze, the repair-loop stop,
++    and the fix-chain depth cap."""
++    if not now_ms:
++        now_ms = int(time.time() * 1000)
++    # A gate review that must go BACK to the same author + the same gate
++    # carries the parent id; a free-form pressoffice fix does not.
++    # Two reviewers rejecting the same parent in one cycle must not queue
++    # two identical fix cards (the task-671 cycle spawned four). One open
++    # fix per parent is enough; the gate re-arms when that fix lands.
++    parent_id = qf.get('reviewOf')
++    duplicate = False
++    if parent_id:
++        duplicate = any(
++            q.get('reviewOf') == parent_id
++            and q.get('taskType') not in ('review', 'qa')
++            for q in (state.get('workQueue') or []))
++        if not duplicate:
++            duplicate = any(
++                t.get('reviewOf') == parent_id
++                and t.get('taskType') not in ('review', 'qa')
++                and t.get('status') not in ('done', 'cancelled', 'failed',
++                                            'quarantined')
++                for t in (state.get('tasks') or {}).values())
++    if not duplicate:
++        # Fix-chain depth: the executor titles the NEW card by quoting the
++        # reviewed card, so one marker per ancestor fix. A 4th-generation
++        # fix card is machinery talking to itself -- suppress it; the
++        # review text already recorded the finding for a human to judge.
++        chain_depth = _fix_chain_depth(qf.get('title'))
++        if chain_depth > _FIX_CHAIN_MAX_DEPTH:
++            _log_governance(state, qf.get('assignedTo') or None,
++                            'review_fix_suppressed',
++                            {'parent': parent_id,
++                             'title': (qf.get('title') or '')[:120],
++                             'depth': chain_depth})
++            return
++        pattern = _card_pattern_suppressed(
++            state, {'title': qf.get('title'),
++                    'issueKey': qf.get('issueKey'),
++                    'reviewOf': parent_id}, now_ms)
++        loop = _repair_loop_should_stop(state, qf.get('title') or '', now_ms)
++        if pattern or loop:
++            _log_governance(state, qf.get('assignedTo') or None,
++                            'review_fix_suppressed',
++                            {'parent': parent_id,
++                             'title': (qf.get('title') or '')[:120],
++                             'pattern': bool(pattern), 'loop': bool(loop)})
++        else:
++            queue_work(state, [qf])
++
++
+ def _apply_content_result(state, task, result, now_ms=None):
+     """Merge a completed content-executor result into the durable state, inside
+     the task_cycle's single read-modify-write. Writes the research topic's
+@@ -1055,40 +1128,7 @@ def _apply_content_result(state, task, result, now_ms=None):
+     # direct DB write, so queue it here from the executor's result.
+     qf = result.get('queueFix')
+     if qf:
+-        # A gate review that must go BACK to the same author + the same gate
+-        # carries the parent id; a free-form pressoffice fix does not.
+-        # Two reviewers rejecting the same parent in one cycle must not queue
+-        # two identical fix cards (the task-671 cycle spawned four). One open
+-        # fix per parent is enough; the gate re-arms when that fix lands.
+-        parent_id = qf.get('reviewOf')
+-        duplicate = False
+-        if parent_id:
+-            duplicate = any(
+-                q.get('reviewOf') == parent_id
+-                and q.get('taskType') not in ('review', 'qa')
+-                for q in (state.get('workQueue') or []))
+-            if not duplicate:
+-                duplicate = any(
+-                    t.get('reviewOf') == parent_id
+-                    and t.get('taskType') not in ('review', 'qa')
+-                    and t.get('status') not in ('done', 'cancelled', 'failed',
+-                                                'quarantined')
+-                    for t in (state.get('tasks') or {}).values())
+-        if not duplicate:
+-            now_ms = int(time.time() * 1000)
+-            pattern = _card_pattern_suppressed(
+-                state, {'title': qf.get('title'),
+-                        'issueKey': qf.get('issueKey'),
+-                        'reviewOf': parent_id}, now_ms)
+-            loop = _repair_loop_should_stop(state, qf.get('title') or '', now_ms)
+-            if pattern or loop:
+-                _log_governance(state, qf.get('assignedTo') or None,
+-                                'review_fix_suppressed',
+-                                {'parent': parent_id,
+-                                 'title': (qf.get('title') or '')[:120],
+-                                 'pattern': bool(pattern), 'loop': bool(loop)})
+-            else:
+-                queue_work(state, [qf])
++        _apply_queue_fix(state, task, qf, now_ms)
+     # W3: a worker's spike can PROPOSE an issue (a Jev verdict that the spike's
+     # finding names a real, actionable gap). The executor reports a WISH -- the
+     # same safe indirection as queueFix/notifyPlayer: it runs off-thread against
