@@ -388,6 +388,27 @@ def _live_find_artifact(state, args):
     return {'query': query, 'files': files, 'archivedTasks': archived}
 
 
+def _regional_vp_config_ids():
+    """Regional VP seats named in the CONFIG FILE only (world/regional_vps.json,
+    no village-registry fallback): the tier-lock bypass (operator directive
+    2026-12-22) must be a deliberate operator seating, not something a state
+    quirk sweeps whole villages into. Cheap enough for the task-dispatch hot
+    path: one stat + parse, no state read."""
+    out = set()
+    try:
+        import json as _json
+        with open(os.path.join(ROOT, 'regional_vps.json'),
+                  encoding='utf-8') as fh:
+            cfg = _json.load(fh)
+        for row in cfg.get('regional_vps') or []:
+            agent = (row.get('agent') or '').strip()
+            if agent:
+                out.add(agent)
+    except Exception:
+        pass
+    return out
+
+
 def _regional_vp_ids():
     """Agents holding a regional VP seat: the same config the Slack bridge
     uses (world/regional_vps.json, hot-reloadable), falling back to the

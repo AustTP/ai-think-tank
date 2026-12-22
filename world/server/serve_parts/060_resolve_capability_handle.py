@@ -202,6 +202,14 @@ _OVERRIDE_BANDS = ('low', 'mid', 'high', 'coding', 'bounty', 'vision')
 _JEV_ESCALATION_FLAG = contextvars.ContextVar('jev_escalation_bypass',
                                               default=False)
 
+# Regional VP ask lanes outrank the per-band lock too (operator directive
+# 2026-12-22): the ask lane sets this when the picked agent holds a
+# regional VP seat, so VP conversations resolve through each band's real
+# pick instead of the lock's pin. Same isolation rules as the JEV flag:
+# a VP ask's tool loop runs in a thread that inherits this context, and
+# other threads' locks stay untouched.
+_VP_TIER_BYPASS = contextvars.ContextVar('vp_tier_bypass', default=False)
+
 _TIER_OVERRIDE_LOG_STATE = {}
 
 
@@ -222,8 +230,8 @@ def _tier_override_spec(band):
     import time
     if band not in _OVERRIDE_BANDS:
         return None
-    if _JEV_ESCALATION_FLAG.get():
-        return None  # a JEV-escalated call gets the band's real pick
+    if _JEV_ESCALATION_FLAG.get() or _VP_TIER_BYPASS.get():
+        return None  # a JEV-escalated call or a VP ask gets the band's real pick
     # Key names built in locals, not inline in env.get('...'): the env
     # template guard scans quoted env.get literals, and a trailing-underscore
     # prefix would read as an undocumented key.

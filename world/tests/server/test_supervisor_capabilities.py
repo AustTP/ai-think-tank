@@ -91,6 +91,32 @@ def test_ask_offers_live_read_to_regional_vp_seat(monkeypatch):
     from tests.server.test_ask_live_read import _tools_for as _tools  # noqa
 
 
+def test_tier_lock_bypass_follows_the_regional_vp_seat(monkeypatch):
+    # Operator directive 2026-12-22: the per-band tier lock pins every band
+    # to one cheap slug tank-wide; a regional VP seat must not inherit that
+    # pin. _tier_override_spec consults the bypass contextvar, and the task
+    # actor stamp sets it per dispatch (nora raises it, the next non-VP
+    # stamp clears it -- a contextvar set persists until reset).
+    _patch_state(monkeypatch, _state())
+    monkeypatch.setattr(serve, '_regional_vp_config_ids', lambda: {'ruth'})
+    serve._set_free_pool_actor('ruth', 'task-1', 'june')
+    assert serve._VP_TIER_BYPASS.get() is True
+    serve._set_free_pool_actor('quinn', 'task-2', 'ben')
+    assert serve._VP_TIER_BYPASS.get() is False
+
+
+def test_tier_lock_override_spec_inert_under_vp_bypass(monkeypatch):
+    _patch_state(monkeypatch, _state())
+    monkeypatch.setattr(serve, '_load_env',
+                        lambda: {'MODEL_TIER_OVERRIDE_LOW': 'z-ai/glm-5.3-flash@straitly'})
+    token = serve._VP_TIER_BYPASS.set(True)
+    try:
+        assert serve._tier_override_spec('low') is None
+    finally:
+        serve._VP_TIER_BYPASS.reset(token)
+    assert serve._tier_override_spec('low')  # lock applies again
+
+
 def test_live_read_lists_and_greps_the_live_project(monkeypatch):
     _patch_state(monkeypatch, _state())
     listed = serve.supervisor_live_read('nora', {'op': 'ls', 'path': 'world'})

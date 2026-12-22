@@ -170,6 +170,17 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
                 'reply': 'Every agent is busy right now, so your question has been queued -- the first one to free up will answer it in your inbox shortly.'}
     else:
         pick = candidates[0]
+    # Regional VP seats outrank the per-band tier lock (operator directive
+    # 2026-12-22): the lock pins every band to one cheap slug tank-wide, and
+    # a VP conversation must resolve through each band's real pick instead.
+    # The contextvar is task-local; the tool loop's asyncio.to_thread copies
+    # it into the loop thread (same isolation as the JEV flag). Set AFTER
+    # pick resolution so even a non-director VP pin gets the bypass, and
+    # skipped for worker-role agents that merely share a name with a VP.
+    if pick in _regional_vp_ids():
+        _vp_role = str((agents.get(pick) or {}).get('role') or '')
+        if _vp_role and _vp_role not in ('worker', 'contractor'):
+            _VP_TIER_BYPASS.set(True)
     # The live agents dict (not _agent_record_for, which checks the roster
     # FIRST -- a roster entry never carries `profile`, so mission is always
     # empty here).

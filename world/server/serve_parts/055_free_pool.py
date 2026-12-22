@@ -379,6 +379,23 @@ def _set_free_pool_actor(agent_id, task_id=None, task_team=None):
         _FREE_POOL_ACTOR_TEAM.set(_free_pool_team_of(agent_id))
     except Exception:
         pass
+    # Regional VP seats outrank the per-band tier lock (operator directive
+    # 2026-12-22): the lock pins every band to one cheap slug tank-wide, so
+    # VP work (task turns like the hourly village-scan audits) rides the
+    # band's real pick instead. Consulted against the CONFIG FILE only --
+    # the operator-owned world/regional_vps.json is deliberate seating, no
+    # registry fallback here (a fallback would sweep whole villages into
+    # the bypass on a state quirk). The contextvar is thread-local to this
+    # worker's dispatch, same isolation as the team/task stamps above.
+    try:
+        import serve as _serve
+        # Explicit set for BOTH branches: a contextvar set in this thread by
+        # a previous stamp persists until reset, so a non-VP actor must
+        # clear it or one VP stamp would leak into the next dispatch.
+        _serve._VP_TIER_BYPASS.set(
+            agent_id in _serve._regional_vp_config_ids())
+    except Exception:
+        pass
     try:
         _FREE_POOL_ACTOR_AGENT.set(agent_id)
     except Exception:
