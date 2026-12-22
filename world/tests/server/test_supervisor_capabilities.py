@@ -117,6 +117,27 @@ def test_tier_lock_override_spec_inert_under_vp_bypass(monkeypatch):
     assert serve._tier_override_spec('low')  # lock applies again
 
 
+def test_specialist_flash_pick_inert_for_vp_seat(monkeypatch):
+    # Second override path closed (operator directive 2026-12-22): a VP's
+    # card often carries a NON-specialist teamId (an audit card minted to
+    # the failing team), and 096 dialed flash for it before the tier lock
+    # was even consulted. With the per-dispatch bypass set, the flash pick
+    # stands down and the configured tiers serve.
+    import types
+    cfg = {'specialist_teams': {'theo'}, 'flash_model': 'z-ai/glm-5.3-flash',
+           'escalate_tasks': [], 'deescalate_tasks': []}
+    var = types.SimpleNamespace(get=lambda: 'dev', set=lambda v: None)
+    monkeypatch.setattr(serve, '_specialist_config', lambda: cfg)
+    monkeypatch.setattr(serve, '_specialist_servable', lambda slug: True)
+    monkeypatch.setattr(serve, '_FREE_POOL_TASK_TEAM', var)
+    monkeypatch.setattr(serve, '_FREE_POOL_ACTOR_TEAM', var)
+    monkeypatch.setattr(serve, '_regional_vp_config_ids', lambda: {'ruth'})
+    serve._set_free_pool_actor('ruth', 'task-1', 'dev')
+    assert serve._specialist_flash_pick('low') is None
+    serve._set_free_pool_actor('quinn', 'task-1', 'dev')
+    assert serve._specialist_flash_pick('low') == 'z-ai/glm-5.3-flash'
+
+
 def test_live_read_lists_and_greps_the_live_project(monkeypatch):
     _patch_state(monkeypatch, _state())
     listed = serve.supervisor_live_read('nora', {'op': 'ls', 'path': 'world'})

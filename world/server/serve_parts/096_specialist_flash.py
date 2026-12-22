@@ -286,6 +286,18 @@ def _specialist_flash_pick(band):
         return None
     if str(band) == 'sublow':
         return None
+    # Regional VP seats ride the configured tiers (operator directive
+    # 2026-12-22): the bypass contextvar is set per dispatch by
+    # _set_free_pool_actor when the acting agent holds a config-file VP
+    # seat. Without this a VP's card carrying a non-specialist teamId
+    # (e.g. an audit card minted to the failing team) would still dial
+    # flash here before the tier lock was even consulted.
+    try:
+        import serve as _serve
+        if _serve._VP_TIER_BYPASS.get():
+            return None
+    except Exception:
+        pass
     cfg = _specialist_config()
     if not cfg:
         return None
