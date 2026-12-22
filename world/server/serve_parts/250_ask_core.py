@@ -629,7 +629,14 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
     try:
         import content as _content
         tools = tools + [_content._PROJECT_BOARD_TOOL]
-        if _ask_is_director(pick) or pick in _regional_vp_ids():
+        # A regional VP seat gets live_read like a director -- but only when
+        # the agent's live role agrees. The test suite runs role variants of
+        # the SAME agent id (worker-nora vs director-nora), and a plain
+        # worker must never inherit the seat's read grants off a name match.
+        _vp_role = str((state.get('agents') or {}).get(pick, {}).get('role') or '')
+        if _ask_is_director(pick) or (
+                pick in _regional_vp_ids()
+                and _vp_role and _vp_role not in ('worker', 'contractor')):
             tools = tools + [_content._SUPERVISOR_LIVE_READ_TOOL]
         if BROWSING_ENABLED:
             tools = tools + [_content._BROWSER_STEP_TOOL, _content._BROWSER_ACT_TOOL,
