@@ -45,8 +45,13 @@ Last checked: 2026-12-15.
 
 - Player sessions: cookie name `ai_think_tank_session` (world/core/auth.py:30).
   Sessions persist in a `sessions` table with `expires_at`; a server restart
-  does not invalidate them. The current session id is kept operator-side
-  outside this repo. `POST /login` mints one
+  does not invalidate them. Lifetime is 7 days (`SESSION_LIFETIME_S`,
+  world/core/auth.py:31) -- a 401 right after a restart is the session hitting
+  its 7-day expiry (or a stale cookie value), not restart invalidation;
+  re-mint with `POST /login`. A 401 on a state read must be checked BEFORE the
+  response is parsed: an empty-JSON fallback turns a dead session into a false
+  "everything is empty" readout (observed 2026-12-22). The current session id
+  is kept operator-side outside this repo. `POST /login` mints one
   (world/server/serve_parts/430_jev_model_get.py:279).
 - Agent auth: `X-Agent-Key` header against the `agent_keys` table.
 - Agent-tier issue filing (ELI-40, world/server/serve_parts/220_create_issue.py):
@@ -719,3 +724,53 @@ the backup set plus the fact that the tank's own stack (docker containers, uv-ma
 repo) is OS-independent and re-hosting it on the new release is the path of least resistance.
 The operator's own laptop: the full-window hands-on fallback is running post-upgrade.sh's venv
 steps from a console if the tank health gate fails.
+
+## 2026-12-22
+
+- Free-tier revert: the 2026-12-17 "free tier off" note is stale. `model_providers.json`
+  `free_pool.enabled` is back to `true` (re-enabled since 2026-12-17); free-pool lanes
+  serve again, and the per-band `MODEL_TIER_OVERRIDE_<BAND>` pins in `.env` remain live
+  tank-wide except where the VP bypass applies (below).
+- Regional VP seating (config-not-code): regional VP agents live in
+  `world/regional_vps.json` (village "main" currently: nora) and are flagged on the
+  roster as role `regional_vp`. Their model tier follows config seating, not the
+  specialist-team flash dial. Two hardening commits: `fb25dff7` (the ask lane offers the
+  `_SUPERVISOR_LIVE_READ_TOOL` to a seat whose role agrees with a VP/director pick;
+  `world/server/serve_parts/250_ask_core.py`) and `bad82e59` (live role must not be
+  `worker`/`contractor` -- id equality alone was the hole). Tests:
+  `world/tests/server/test_supervisor_capabilities.py`.
+- VP tier bypass (commit `98eb00f5`): `_VP_TIER_BYPASS` contextvar in
+  `world/server/serve_parts/060_resolve_capability_handle.py` makes `_tier_override_spec`
+  return None for a regional VP seat, so `MODEL_TIER_OVERRIDE_*` pins go inert there and
+  the normal tier ladder applies. The contextvar is set by the ask lane after pick
+  resolution and by `_set_free_pool_actor` per dispatch
+  (`055_free_pool.py`, seating read from `070_is_latency_sensitive.py`), and cleared for
+  non-VP stamps. `096_specialist_flash.py`'s flash pick also stands down under the bypass
+  (commit `10598480`). Verified live: nora's ask turn rode `qwen/qwen3.8-27b` via the
+  free pool, not the flash pin.
+- team_digest SQL bug (commit `1bd51d9b`): `_translate_boolean_sum` in
+  `world/db_backend.py` double-wrapped an already-CASE body into
+  `CASE WHEN CASE WHEN ok=1...`, which Postgres rejects ("argument of CASE/WHEN must be
+  type boolean"). Bodies starting with CASE now pass through unchanged. Regression test
+  in `world/tests/server/test_db_sandbox.py`. Symptom: team digest panels 500/empty for
+  boolean SUM expressions.
+- Adaptive scan cadence (commit `a3dda57f`): village scan items keep the hourly base but
+  sprint to 30 min when signal rows (task_failed, help_signal, model_circuit_broken,
+  free_pool_fallback, completion_refused, escalation, admin_park_task, telegram_alert)
+  exceed 8/hr, and stretch +1h per consecutive quiet hour to a 4h cap. State counter:
+  `scheduledItemsQuietHours`. Implementation: `_scan_signal_interval_ms` in
+  `world/village/sim_parts/165__scheduled_items.py`. The cadence is the operator's
+  observability dial by proxy: a stuck-at-4h board means a quiet tank, a pinned 30-min
+  scan means an incident.
+- Slack chain hardening, two facts worth keeping: the ask-turn deadline is bounded by
+  `_SLACK_ASK_TURN_TIMEOUT_S` (env `SLACK_ASK_TURN_TIMEOUT_S`, default 600,
+  `398_slack_bridge.py`); a dedupe that swallows a reply is unblocked by deleting
+  `conv:<channel>:<ts>` and `replies:conv:<channel>:<rootTs>` from the
+  `slack_bridge_book` setting. Chain cap ships via commit `ca9a322e`.
+- Lesson (verification discipline, learned the hard way): an agent's review VERDICT is
+  decoration until its receipts check out. Nora's chain-cap review cited "PR #93" --
+  no such PR exists (this repo pushes directly to main) -- and her earlier board read
+  reported a sync metric that does not exist anywhere in any tank surface. Receipts
+  (verbatim tool results, digests matching live state) count; tool-naming narrations and
+  verdict prose do not. Ground-truth board readout lives in
+  `library/analysis/board-readout-2026-12-22-utc.md` (commit `41424020`).
