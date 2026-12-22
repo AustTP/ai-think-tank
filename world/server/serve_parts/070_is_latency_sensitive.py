@@ -388,13 +388,48 @@ def _live_find_artifact(state, args):
     return {'query': query, 'files': files, 'archivedTasks': archived}
 
 
+def _regional_vp_ids():
+    """Agents holding a regional VP seat: the same config the Slack bridge
+    uses (world/regional_vps.json, hot-reloadable), falling back to the
+    village registry (one VP per village). Read-only live inspection is
+    exactly a regional VP's oversight job, but the director gate is derived
+    structurally (has direct reports) and a regional VP leads nobody, so
+    the seat must be honored here explicitly."""
+    out = set()
+    try:
+        import json as _json
+        with open(os.path.join(ROOT, 'regional_vps.json'),
+                  encoding='utf-8') as fh:
+            cfg = _json.load(fh)
+        for row in cfg.get('regional_vps') or []:
+            agent = (row.get('agent') or '').strip()
+            if agent:
+                out.add(agent)
+    except Exception:
+        pass
+    if not out:
+        try:
+            state = get_state_from_db() or {}
+            for vil in (state.get('villages') or []):
+                if not isinstance(vil, dict):
+                    continue
+                vp = (vil.get('directorId') or vil.get('owner') or '').strip()
+                if vp:
+                    out.add(vp)
+        except Exception:
+            pass
+    return out
+
+
 def supervisor_live_read(agent_id, args):
-    """Read-only live inspection for a director: list, read, grep the project,
-    or read the team's recent action log. Never writes, never leaves an
-    allowlisted project path, and never exposes secrets or .git."""
+    """Read-only live inspection for a director or regional VP: list, read,
+    grep the project, or read the team's recent action log. Never writes,
+    never leaves an allowlisted project path, and never exposes secrets or
+    .git."""
     state = get_state_from_db() or {}
-    if not _is_director_or_admin(state, agent_id):
-        return {'error': 'only a director or the chief of staff may read the live project'}
+    if not (_is_director_or_admin(state, agent_id)
+            or agent_id in _regional_vp_ids()):
+        return {'error': 'only a director, the chief of staff, or a regional VP may read the live project'}
     op = (args.get('op') or 'ls').strip().lower()
     if op in ('git_status', 'git_diff', 'git_log'):
         return _live_git_read(op, args)

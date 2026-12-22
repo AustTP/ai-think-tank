@@ -50,6 +50,32 @@ def test_live_read_denies_workers(monkeypatch):
     assert 'error' in out
 
 
+def test_live_read_admits_regional_vp_seat_without_reports(monkeypatch):
+    # The director gate is structural (has direct reports); a regional VP
+    # leads nobody but still holds the oversight seat (world/regional_vps.json
+    # or the village registry). ruth here has a director but no reports, so
+    # structurally she is not a director -- a VP seat admits her read-only.
+    _patch_state(monkeypatch, _state())
+    monkeypatch.setattr(serve, '_regional_vp_ids', lambda: {'ruth'})
+    out = serve.supervisor_live_read('ruth', {'op': 'ls', 'path': 'world'})
+    assert 'error' not in out
+
+
+def test_live_read_regional_vp_falls_back_to_village_registry(monkeypatch):
+    # No config file: the village registry supplies one VP per village
+    # (its directorId/owner field), so a new village is covered without
+    # an edit.
+    _patch_state(monkeypatch, _state())
+    state = _state()
+    state['villages'] = [{'id': 'main', 'directorId': 'ruth'}]
+    monkeypatch.setattr(serve, 'get_state_from_db', lambda: state)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setattr(serve, 'ROOT', tmp)  # no regional_vps.json here
+        ids = serve._regional_vp_ids()
+    assert 'ruth' in ids
+
+
 def test_live_read_lists_and_greps_the_live_project(monkeypatch):
     _patch_state(monkeypatch, _state())
     listed = serve.supervisor_live_read('nora', {'op': 'ls', 'path': 'world'})
