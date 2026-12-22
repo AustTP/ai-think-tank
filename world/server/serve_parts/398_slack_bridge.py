@@ -45,6 +45,11 @@ _SLACK_BRIDGE_INTERVAL_S = int(_load_env().get('SLACK_BRIDGE_INTERVAL_S') or 120
 # of hanging forever (live 2026-12-22: a turn sat unanswered ~30 min).
 _SLACK_ASK_TURN_TIMEOUT_S = int(_load_env().get('SLACK_ASK_TURN_TIMEOUT_S')
                                 or 600)
+# Reply budget for one conversation turn. A 500-token cap truncated a full
+# code review mid-table (live 2026-12-22: nora's review cut at 1661 chars);
+# reviews and board reads need room to finish their sections.
+_SLACK_ASK_REPLY_TOKENS = int(_load_env().get('SLACK_ASK_REPLY_TOKENS')
+                              or 2000)
 _SLACK_MIRROR_ACTIONS = (
     'task_assigned', 'task_completed', 'task_card_cancel', 'task_card_done',
     'task_card_reopen', 'task_card_comment',
@@ -916,12 +921,14 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
 
         async def _bounded_turn():
             return await asyncio.wait_for(
-                _ask_core(state, text, agent_id, max_tokens=500,
+                _ask_core(state, text, agent_id,
+                          max_tokens=_SLACK_ASK_REPLY_TOKENS,
                           allow_admin_pin=True, allow_park=False,
                           session_id=session_id),
                 timeout=_SLACK_ASK_TURN_TIMEOUT_S)
 
         result = asyncio.run(_bounded_turn())
+        # note: the token budget lives in _bounded_turn's _ask_core call
         if result.get('error'):
             if result.get('status') == 409:
                 answer = (f'{agent_id} is mid-task right now. Send the '
@@ -937,17 +944,38 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
                   f'{exc}'[:400])
     print(f'[slack-ask] {agent_id} turn end ts={msg.get("ts")} '
           f'dur={round(_slack_time.time() - started)}s', flush=True)
-    posted = _slack_api('chat.postMessage', {
-        'channel': ch['id'], 'thread_ts': msg.get('ts'),
-        'text': answer[:2900]})
-    if not posted.get('ok'):
-        # Never silent: a failed post is retried once, then logged.
-        posted = _slack_api('chat.postMessage', {
-            'channel': ch['id'], 'thread_ts': msg.get('ts'),
-            'text': answer[:2900]})
+    _slack_post_thread_reply(ch['id'], msg.get('ts'), answer)
+    print(f'[slack-ask] {agent_id} reply posted ts={msg.get("ts")} '
+          f'chars={len(answer)}', flush=True)
+
+
+_SLACK_REPLY_CHUNK_CHARS = 3500
+
+
+def _slack_post_thread_reply(channel_id, thread_ts, text):
+    """Post one conversation reply, chunked so a long review never truncates:
+    paragraphs (then hard-wrapped lines) are packed into <=3500-char posts,
+    each under Slack's message limit, posted in order. Retries a failed
+    post once and logs instead of dropping silently."""
+    text = (text or '').strip() or 'I have nothing to report just now.'
+    chunks = []
+    while len(text) > _SLACK_REPLY_CHUNK_CHARS:
+        cut = text.rfind('\n', 0, _SLACK_REPLY_CHUNK_CHARS)
+        if cut < 200:
+            cut = _SLACK_REPLY_CHUNK_CHARS
+        chunks.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    chunks.append(text)
+    for i, chunk in enumerate(chunks):
+        payload = {'channel': channel_id, 'thread_ts': thread_ts,
+                   'text': chunk if i == 0
+                   else f'(part {i + 1}/{len(chunks)})\n{chunk}'}
+        posted = _slack_api('chat.postMessage', payload)
         if not posted.get('ok'):
-            print(f'[slack-ask] {agent_id} reply post failed: '
-                  f'{posted.get("error")}', flush=True)
+            posted = _slack_api('chat.postMessage', payload)
+            if not posted.get('ok'):
+                print(f'[slack-ask] reply post part {i + 1} failed: '
+                      f'{posted.get("error")}', flush=True)
 
 
 def _slack_start_conversation(book, ch, msg, agent_id, session_id):

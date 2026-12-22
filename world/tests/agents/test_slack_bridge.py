@@ -152,6 +152,40 @@ class ChannelRouting(unittest.TestCase):
         mocks['_slack_mint_direct_card'].assert_not_called()
 
 
+class TestReplyChunking(unittest.TestCase):
+    def test_short_reply_is_one_post(self):
+        with unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}) as api:
+            serve._slack_post_thread_reply('C1', '1.1', 'short answer')
+        assert api.call_count == 1
+        assert api.call_args[0][1]['text'] == 'short answer'
+
+    def test_long_reply_chunks_on_paragraph_edges(self):
+        text = ('\n'.join('para' * 30 for _ in range(400)))
+        with unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}) as api:
+            serve._slack_post_thread_reply('C1', '1.1', text)
+        assert api.call_count > 1
+        for call in api.call_args_list:
+            payload = call[0][1]
+            assert len(payload['text']) < 3800
+        assert 'part 2/' in api.call_args_list[1][0][1]['text']
+
+    def test_empty_reply_gets_the_fallback(self):
+        with unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}) as api:
+            serve._slack_post_thread_reply('C1', '1.1', '   ')
+        assert api.call_args[0][1]['text'] == 'I have nothing to report just now.'
+
+    def test_failed_post_retries_then_logs(self):
+        with unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': False,
+                                                      'error': 'x'}), \
+             unittest.mock.patch('builtins.print') as pr:
+            serve._slack_post_thread_reply('C1', '1.1', 'hello')
+        assert pr.call_count == 1
+
+
 class ConversationFollowUp(unittest.TestCase):
     def _poll_replies(self, book, replies):
         with unittest.mock.patch.object(
