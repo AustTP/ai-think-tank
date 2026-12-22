@@ -433,8 +433,14 @@ def _prune_sandboxes():
     # Stray legacy .git mirrors inside agent prototypes.
     agents_dir = os.path.join(THINK_TANK_DIR, 'agents')
     try:
-        roster = {r[0] for r in _db().__enter__().execute(
-            'SELECT id FROM roster_agent').fetchall()}
+        # _db() is a @contextlib.contextmanager: a bare _db().__enter__()
+        # lets the generator finalize before execute(), closing the
+        # connection. Enter it properly so the roster read works; a None
+        # roster here would make the mirror loop below treat every agent
+        # as unknown and delete rostered agents' prototype .git mirrors.
+        with _db() as conn:
+            roster = {r[0] for r in conn.execute(
+                'SELECT id FROM roster_agent').fetchall()}
     except Exception:
         roster = None
     try:
@@ -480,6 +486,28 @@ def _refresh_sandbox_liveness():
     now = time.time()
     for name in names:
         if not name.startswith('stage-'):
+            continue
+        marker_suffix = None
+        for suffix in ('.runtime.json', '.repair.json'):
+            if name.endswith(suffix):
+                marker_suffix = suffix
+                break
+        if marker_suffix:
+            # The name itself is a provision marker ('stage-X' +
+            # 'stage-X.runtime.json'); nothing ever unlinks the marker, so
+            # once the workspace dir is gone the marker is litter that pins
+            # nothing. Reap it after the grace window (its mtime is the last
+            # provision or activity). A live workspace is vouched through
+            # the workspace-dir entry below, which sees the same marker.
+            if not os.path.isdir(os.path.join(
+                    sandboxes_dir, name[:-len(marker_suffix)])):
+                try:
+                    if now - os.path.getmtime(
+                            os.path.join(sandboxes_dir, name)) \
+                            > _SANDBOX_GRACE_S:
+                        os.remove(os.path.join(sandboxes_dir, name))
+                except OSError:
+                    pass
             continue
         base = os.path.join(sandboxes_dir, name)
         for suffix in ('.runtime.json', '.repair.json'):
