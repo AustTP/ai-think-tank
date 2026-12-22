@@ -59,5 +59,98 @@ class SlackTeamChannelNames(unittest.TestCase):
         self.assertIsInstance(book['seen_action_ts'], float)
 
 
+class CardMarkerParsing(unittest.TestCase):
+    def test_marker_variants(self):
+        self.assertEqual(serve._slack_card_request_text('Card: ship it'),
+                         'ship it')
+        self.assertEqual(
+            serve._slack_card_request_text('task: fix the gate\nwith detail'),
+            'fix the gate\nwith detail')
+        self.assertEqual(serve._slack_card_request_text('  CARD: now '),
+                         'now')
+
+    def test_plain_messages_are_conversation(self):
+        self.assertIsNone(serve._slack_card_request_text('hi nora, how is it'))
+        self.assertIsNone(serve._slack_card_request_text('cards are nice'))
+        self.assertIsNone(serve._slack_card_request_text(''))
+        self.assertIsNone(serve._slack_card_request_text('card:'))
+        self.assertIsNone(serve._slack_card_request_text(None))
+
+
+def _book_with(vp=False):
+    book = {'channels': ({'june': {'id': 'CTEAM'}} if not vp else {}),
+            'replied_ts': {}, 'asked': {}}
+    if vp:
+        book['vps'] = {'nora': {'id': 'CVP'}}
+    return book
+
+
+def _poll_with_message(book, text):
+    history = {'ok': True, 'messages': [
+        {'ts': '1797900000.1', 'user': 'U0CUPP87BD2', 'text': text}]}
+    return unittest.mock.patch.multiple(
+        serve,
+        _slack_api=unittest.mock.DEFAULT,
+        _slack_mint_direct_card=unittest.mock.DEFAULT,
+        _slack_mint_supervisor_request=unittest.mock.DEFAULT,
+        _slack_start_conversation=unittest.mock.DEFAULT,
+        _slack_set_setting=unittest.mock.DEFAULT,
+    ), history
+
+
+class ChannelRouting(unittest.TestCase):
+    def _run(self, book, text):
+        patcher, history = _poll_with_message(book, text)
+        with patcher as mocks:
+            mocks['_slack_api'].return_value = history
+            serve._slack_poll_channel_posts(book)
+        return mocks
+
+    def test_vp_channel_conversation_by_default(self):
+        book = _book_with(vp=True)
+        mocks = self._run(book, 'hi nora, how did the audit go')
+        mocks['_slack_mint_direct_card'].assert_not_called()
+        mocks['_slack_mint_supervisor_request'].assert_not_called()
+        args = mocks['_slack_start_conversation'].call_args[0]
+        self.assertEqual(args[3], 'nora')
+        self.assertEqual(args[4], 'slack-vp:nora')
+
+    def test_vp_channel_card_marker_mints_directed(self):
+        book = _book_with(vp=True)
+        mocks = self._run(book, 'card: file the audit findings')
+        mocks['_slack_start_conversation'].assert_not_called()
+        args = mocks['_slack_mint_direct_card'].call_args[0]
+        self.assertEqual(args[3], 'nora')
+        self.assertEqual(args[2]['text'], 'file the audit findings')
+
+    def test_team_channel_conversation_by_default(self):
+        book = _book_with()
+        mocks = self._run(book, 'june, status on the puzzle lane?')
+        mocks['_slack_mint_direct_card'].assert_not_called()
+        mocks['_slack_mint_supervisor_request'].assert_not_called()
+        args = mocks['_slack_start_conversation'].call_args[0]
+        self.assertEqual(args[3], 'june')
+        self.assertEqual(args[4], 'slack-team:june')
+
+    def test_team_channel_card_marker_files_supervisor_request(self):
+        book = _book_with()
+        mocks = self._run(book, 'task: rebuild the digest template')
+        mocks['_slack_start_conversation'].assert_not_called()
+        kwargs = mocks['_slack_mint_supervisor_request'].call_args[1]
+        self.assertEqual(kwargs['team_id'], 'june')
+
+    def test_bot_and_thread_messages_are_ignored(self):
+        book = _book_with(vp=True)
+        patcher, _history = _poll_with_message(book, 'x')
+        with patcher as mocks:
+            mocks['_slack_api'].return_value = {'ok': True, 'messages': [
+                {'ts': '1797900000.1', 'bot_id': 'B1', 'text': 'bot'},
+                {'ts': '1797900000.2', 'user': 'U0', 'text': 'reply',
+                 'thread_ts': '1797900000.1'}]}
+            serve._slack_poll_channel_posts(book)
+        mocks['_slack_start_conversation'].assert_not_called()
+        mocks['_slack_mint_direct_card'].assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -801,6 +801,82 @@ async def slack_directed_card(request: Request):
     return JSONResponse({'ok': True, 'title': title})
 
 
+_SLACK_CARD_PREFIXES = ('card:', 'task:')
+
+
+def _slack_card_request_text(text):
+    """An explicit 'card:' / 'task:' first-line marker asks the bridge to
+    FILE the message as work. Everything else in a watched channel is
+    conversation (an ask-lane reply), not a card -- not every operator
+    message should create a card (operator, 2026-12-22). Returns the
+    message body without the marker, or None when it is not a card
+    request."""
+    m = re.match(r'^\s*(?:card|task)\s*:\s*(.*)$', (text or ''),
+                 re.IGNORECASE | re.DOTALL)
+    if not m:
+        return None
+    body = (m.group(1) or '').strip()
+    return body or None
+
+
+def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
+    """One operator conversation turn through the ask lane (_ask_core).
+    Runs in its own thread (the model call can take a minute) and posts
+    the reply as a thread response under the operator's message, with
+    per-channel-session conversation memory (STM/LTM). A busy pinned
+    agent is NOT parked to a random substitute -- the thread gets a clear
+    retry hint instead, because the operator addressed THIS agent.
+    Deduped per message ts in the bridge book so a sweep overlap never
+    asks twice."""
+    ts_key = f"conv:{ch['id']}:{msg.get('ts')}"
+    if book.get('asked', {}).get(ts_key):
+        return
+    book.setdefault('asked', {})[ts_key] = _slack_time.time()
+    if len(book['asked']) > 400:
+        oldest = sorted(book['asked'].items(), key=lambda kv: kv[1])
+        for k, _v in oldest[:len(book['asked']) - 400]:
+            book['asked'].pop(k, None)
+    _slack_set_setting('slack_bridge_book', book)
+    try:
+        state = get_state_from_db()
+        if not state:
+            raise RuntimeError('state unavailable')
+        result = asyncio.run(_ask_core(
+            state, text, agent_id, max_tokens=500,
+            allow_admin_pin=True, allow_park=False,
+            session_id=session_id))
+        if result.get('error'):
+            if result.get('status') == 409:
+                answer = (f'{agent_id} is mid-task right now. Send the '
+                          'message again in a few minutes, or prefix it '
+                          'with `card:` to file it as work instead.')
+            else:
+                answer = f'Ask failed: {result["error"]}'
+        else:
+            answer = (result.get('reply') or '').strip() \
+                or 'I have nothing to report just now.'
+        _slack_api('chat.postMessage', {
+            'channel': ch['id'], 'thread_ts': msg.get('ts'),
+            'text': answer[:2900]})
+    except Exception as exc:
+        try:
+            _slack_api('chat.postMessage', {
+                'channel': ch['id'], 'thread_ts': msg.get('ts'),
+                'text': f'Ask failed: {exc}'[:400]})
+        except Exception:
+            pass
+
+
+def _slack_start_conversation(book, ch, msg, agent_id, session_id):
+    """Kick off one conversation turn off the sweep thread so a slow model
+    call never delays the mirror/commands sweep."""
+    threading.Thread(
+        target=_slack_conversation_ask,
+        args=(book, ch, msg, agent_id, (msg.get('text') or '').strip(),
+              session_id),
+        name=f'slack-ask-{agent_id}', daemon=True).start()
+
+
 def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
     """Mint the VP request card through the tank's own endpoint (inside
     its state lock), then track it for the response mirror."""
@@ -837,10 +913,13 @@ def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
 
 def _slack_poll_channel_posts(book):
     """Watch each team AND VP channel for NEW top-level (non-thread) human
-    messages: operator requests. A team channel routes to its supervisor;
-    a VP channel routes to the VP's own team. Thread replies are handled
-    by _slack_poll_thread_commands; the tank's own mirrored messages (bot)
-    are ignored."""
+    messages. By default a message is CONVERSATION: it rides the ask lane
+    to the channel's agent (VP channel -> the VP, team channel -> the
+    team's lead) and the reply lands in a thread under the message. Only
+    a message whose first line starts with `card:` / `task:` is filed as
+    work (a directed card for the VP; a supervisor request for a team).
+    Thread replies are handled by _slack_poll_thread_commands; the tank's
+    own mirrored messages (bot) are ignored."""
     now = _slack_time.time()
     watched = list(book['channels'].items()) + [
         (f'vp:{agent}', ch) for agent, ch in (book.get('vps') or {}).items()]
@@ -862,12 +941,24 @@ def _slack_poll_channel_posts(book):
             if not (msg.get('text') or '').strip():
                 continue
             if vp_agent:
-                # A VP channel: minted DIRECTLY for the VP (a VP with no
-                # direct reports is not a filing team).
-                _slack_mint_direct_card(book, ch, msg, vp_agent,
-                                        f'vp-{vp_agent}')
+                card_text = _slack_card_request_text(msg.get('text'))
+                if card_text:
+                    # An explicit card request: minted DIRECTLY for the VP
+                    # (a VP with no direct reports is not a filing team).
+                    _slack_mint_direct_card(
+                        book, ch, dict(msg, text=card_text), vp_agent,
+                        f'vp-{vp_agent}')
+                else:
+                    _slack_start_conversation(
+                        book, ch, msg, vp_agent, f'slack-vp:{vp_agent}')
             else:
-                _slack_mint_supervisor_request(book, ch, msg, team_id=team_id)
+                card_text = _slack_card_request_text(msg.get('text'))
+                if card_text:
+                    _slack_mint_supervisor_request(
+                        book, ch, dict(msg, text=card_text), team_id=team_id)
+                else:
+                    _slack_start_conversation(
+                        book, ch, msg, team_id, f'slack-team:{team_id}')
         if latest:
             book['replied_ts'][cursor_key] = latest
     _slack_set_setting('slack_bridge_book', book)
