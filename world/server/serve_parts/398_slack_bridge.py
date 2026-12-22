@@ -774,6 +774,12 @@ async def slack_directed_card(request: Request):
         _queue_work(state, [{
             'title': title,
             'assignedTo': assignee,
+            # Pin: the named agent IS the owner (directedTo makes
+            # _assign_due_item wake them and wait instead of round-robining
+            # to whoever is free -- live 2026-12-21, a Nora-addressed message
+            # was reassigned to ruth, who correctly declined to answer as
+            # nora).
+            'directedTo': True,
             'feature': 'slack-operator-request',
             'deliverable': 'report',
             'instructions': (
