@@ -774,3 +774,13 @@ steps from a console if the tank health gate fails.
   (verbatim tool results, digests matching live state) count; tool-naming narrations and
   verdict prose do not. Ground-truth board readout lives in
   `library/analysis/board-readout-2026-12-22-utc.md` (commit `41424020`).
+
+### Operator directive: standing maintenance is the chief of staff's job (2026-12-22)
+
+OS release upgrades and similar standing maintenance are the chief of staff's
+(eli's) responsibility, not the operator's. When the tank is back after the
+2026-12-22 26.04 run, eli gets a card to own this class: verify the tam's
+pre-flight (apt updates cleared + a reboot INSIDE the run before
+do-release-upgrade -- the 2026-12-21 attempt aborted on both, 31 pending
+updates first, then "you have not rebooted" after clearing them), run the
+upgrade, confirm PRETTY_NAME + health, and update this runbook.
