@@ -1,7 +1,12 @@
 # Systemd reference units
 
-The live units on the VM: /etc/systemd/system/think-tank{,-db-backup,-restart,-daily-restart,-sim-watchdog}.{service,timer},
+The live units on the VM: /etc/systemd/system/think-tank{,-db-backup,-restart,-daily-restart,-sim-watchdog,-watchdog}.{service,timer},
 plus /etc/think-tank.env (TANK_HOST) and the SearXNG container.
+
+`think-tank-watchdog.{service,timer}` + `think-tank-watchdog.sh` (added
+2026-12-22) are the HTTP watchdog pair; the script's live home is
+/usr/local/bin/think-tank-watchdog.sh, not /etc. A probe failing 2 minutes
+twice in a row is worth checking by hand before trusting "all quiet".
 
 These reference copies exist so install_tank.sh can stand up a fresh VM
 (it copies library/projects/systemd/* into /etc/systemd/system).
@@ -24,3 +29,21 @@ For maintenance that legitimately pauses ticks, touch
 exists) and remove it afterwards; a restart is not attempted in that window.
 Override the heartbeat path with THINK_TANK_SIM_HEARTBEAT in /etc/think-tank.env
 if an install needs a different location.
+
+## http-watchdog (external chief-of-staff lite)
+
+`think-tank-watchdog.timer` runs `/usr/local/bin/think-tank-watchdog.sh` every
+2 minutes: probes the tank URL, restarts the service after 3 consecutive
+failures, alerts to Telegram, and pauses auto-restart after 3 restarts in
+an hour (crash-loop guard). State lives in /home/ubuntu/.cache/
+(think-tank-watchdog.failures / .restarts) because the unit runs as
+User=ubuntu and /run is root-owned -- the original /run paths 403'd
+silently, the failure streak never accumulated, and the guard never
+engaged (found 2026-12-22).
+
+Maintenance windows that deliberately stop the tank (OS upgrade, fleet
+migration) must pause BOTH watchdogs or the sim-watchdog will restart the
+tank mid-procedure (21:40 2026-12-22): `systemctl stop
+think-tank-watchdog.timer` plus `touch /tmp/think-tank-sim-watchdog-pause`.
+/home/ubuntu/upgrade-26.04/run-upgrade.sh now does this automatically and
+both exit paths re-arm.

@@ -784,3 +784,21 @@ pre-flight (apt updates cleared + a reboot INSIDE the run before
 do-release-upgrade -- the 2026-12-21 attempt aborted on both, 31 pending
 updates first, then "you have not rebooted" after clearing them), run the
 upgrade, confirm PRETTY_NAME + health, and update this runbook.
+
+### 26.04 upgrade landed (2026-12-22)
+
+Completed 21:47 after two aborts and one interference event, all runbook
+valuable: (1) the 02:00 Dec 21 job aborted on 31 pending apt updates,
+(2) the Dec 22 retry aborted on "you have not rebooted" after clearing
+them, (3) the successful run required apt-upgrade + reboot INSIDE the run,
+then maintenance mode. Result: Ubuntu 26.04.1 LTS, OpenSSL 3.5.5, venv
+rebuilt on 3.12, tank healthy. Notable outcomes shipped into the operators'
+tooling (reference copies in library/projects/systemd/):
+
+- HTTP watchdog state moved off root-owned /run to /home/ubuntu/.cache/
+  (the old writes 403'd silently, so the crash-loop guard never engaged).
+- run-upgrade.sh now enters maintenance mode (http timer stop +
+  /tmp/think-tank-sim-watchdog-pause) after the health gate, and every
+  exit path re-arms both watchdogs; post-upgrade.sh re-arms on boot.
+- Standing maintenance ownership belongs to the chief of staff per the
+  2026-12-22 operator directive above.

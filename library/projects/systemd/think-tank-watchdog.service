@@ -1,0 +1,7 @@
+[Unit]
+Description=Think Tank HTTP watchdog: restart when the server stops answering
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/local/bin/think-tank-watchdog.sh

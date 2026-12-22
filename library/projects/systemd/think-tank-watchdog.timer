@@ -1,0 +1,10 @@
+[Unit]
+Description=Probe Think Tank every 2 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+Unit=think-tank-watchdog.service
+
+[Install]
+WantedBy=timers.target
