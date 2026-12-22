@@ -776,6 +776,59 @@ class ContentResult(SimIsolation):
             sim._apply_content_result(state, task, result, now_ms=1)
         self.assertEqual(state.get('workQueue') or [], [])
 
+    def test_queue_fix_chain_counts_any_model_phrasing(self):
+        self.assertEqual(sim._fix_chain_depth(
+            'Fix issues found in review testing of "Fix issues found in '
+            'review of X"'), 2)
+        self.assertEqual(sim._fix_chain_depth(
+            'Fix issues found in QA testing of "Fix issues found in '
+            'QA pass of X"'), 2)
+        self.assertEqual(sim._fix_chain_depth('Fix: ship it'), 0)
+        self.assertEqual(sim._fix_chain_depth(None), 0)
+
+    def test_queue_fix_chain_cap_stops_the_fourth_generation(self):
+        # Three nested generations still queue; a 4th-generation title is
+        # suppressed as machinery talking to itself (nora's board read,
+        # 2026-12-22: a trivial operator card spawned 20+ review/fix cards).
+        inner = 'Ship the brief'
+        for _ in range(3):
+            inner = f'Fix issues found in review testing of "{inner}"'
+        state = {'agents': {}, 'researchTopics': []}
+        task = {'id': 'task-1', 'assignedTo': 'ada'}
+        with unittest.mock.patch.object(sim, '_repair_loop_should_stop',
+                                        return_value=None), \
+                unittest.mock.patch.object(sim, '_card_pattern_suppressed',
+                                           return_value=None), \
+                unittest.mock.patch('serve.log_action'):
+            sim._apply_content_result(
+                state, task, {'queueFix': {'title': inner,
+                                           'room': 'pressoffice'}}, now_ms=1)
+        self.assertEqual(len(state['workQueue']), 1)
+
+        inner = f'Fix issues found in review testing of "{inner}"'
+        state = {'agents': {}, 'researchTopics': []}
+        with unittest.mock.patch('serve.log_action'):
+            sim._apply_content_result(
+                state, task, {'queueFix': {'title': inner,
+                                           'room': 'pressoffice'}}, now_ms=1)
+        self.assertEqual(state.get('workQueue') or [], [])
+
+    def test_queue_fix_chain_cap_suppressed_at_cap_boundary(self):
+        exactly_capped = 'Fix issues found in review of "Fix issues found ' \
+                         'in review of X"'
+        state = {'agents': {}, 'researchTopics': []}
+        task = {'id': 'task-1', 'assignedTo': 'ada'}
+        with unittest.mock.patch.object(sim, '_repair_loop_should_stop',
+                                        return_value=None), \
+                unittest.mock.patch.object(sim, '_card_pattern_suppressed',
+                                           return_value=None), \
+                unittest.mock.patch('serve.log_action'):
+            sim._apply_content_result(
+                state, task,
+                {'queueFix': {'title': exactly_capped,
+                              'room': 'pressoffice'}}, now_ms=1)
+        self.assertEqual(len(state['workQueue']), 1)
+
     def test_apply_content_result_notify_player(self):
         state = {'agents': {}, 'researchTopics': []}
         task = {'id': 'task-1', 'assignedTo': 'ada'}

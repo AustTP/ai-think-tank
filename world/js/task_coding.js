@@ -502,6 +502,21 @@ async function _findDanglingSelectorRefs(agentId, sandboxId) {
 // iterative building, so there's less reason for a long back-and-forth.
 const MAX_REVIEW_PROBE_ROUNDS = 2;
 
+// A review of a fix card can itself find something actionable, and that fix
+// card's review can again -- every hop wraps the title one level deeper
+// ("Fix issues found in review of \"Fix issues found in ...\""). Unbounded,
+// the machinery talks to itself faster than it produces: a trivial operator
+// card once spawned 20+ review/fix cards (nora's board read + operator,
+// 2026-12-22). Cap the chain: past this many fix-from-review hops the
+// verdict is still recorded in the review text, but no new fix card is
+// minted and a human judges whether the chain is worth continuing.
+const MAX_FIX_CHAIN_DEPTH = 3;
+
+function _fixChainDepth(title) {
+  return (String(title || '')
+    .match(/Fix issues found in (?:QA testing|review) of/g) || []).length;
+}
+
 async function runReviewTask(agentId, task, projectLabel) {
   const a = AGENTS[agentId];
   const isQA = task.taskType === 'qa';
@@ -535,6 +550,10 @@ async function runReviewTask(agentId, task, projectLabel) {
       ]
     ))?.choice;
     if (verdict === 'actionable') {
+      const fixDepth = _fixChainDepth(task.title);
+      if (fixDepth >= MAX_FIX_CHAIN_DEPTH) {
+        return { ok: true, note: `Filed a ${isQA ? 'QA pass' : 'review'} on "${task.title}" -- actionable, but the fix chain is already ${fixDepth} deep (cap ${MAX_FIX_CHAIN_DEPTH}); escalate to a human instead of minting another fix card.` };
+      }
       queueWork([{
         title: `Fix issues found in ${isQA ? 'QA testing' : 'review'} of "${task.title}"`,
         room: 'pressoffice',
