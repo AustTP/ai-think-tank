@@ -779,7 +779,7 @@ steps from a console if the tank health gate fails.
 
 OS release upgrades and similar standing maintenance are the chief of staff's
 (eli's) responsibility, not the operator's. When the tank is back after the
-2026-12-22 26.04 run, eli gets a card to own this class: verify the tam's
+2026-12-22 26.04 run, eli gets a card to own this class: verify the tank's
 pre-flight (apt updates cleared + a reboot INSIDE the run before
 do-release-upgrade -- the 2026-12-21 attempt aborted on both, 31 pending
 updates first, then "you have not rebooted" after clearing them), run the
