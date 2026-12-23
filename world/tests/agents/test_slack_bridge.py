@@ -383,6 +383,167 @@ class CursorOnSuccess(unittest.TestCase):
                                fresh_ts, places=3)
 
 
+class RoundtableCommand(unittest.TestCase):
+    """Bounded multi-worker tables: one question, ordered answers, one
+    synthesis. No cross-replies, hard agent cap."""
+
+    def test_parse_variants(self):
+        self.assertEqual(serve._slack_roundtable_parse('roundtable: ada iris'),
+                         (['ada', 'iris'], ''))
+        self.assertEqual(
+            serve._slack_roundtable_parse(
+                'Roundtable: ada, iris\nShould we close task-235?'),
+            (['ada', 'iris'], 'Should we close task-235?'))
+        self.assertIsNone(serve._slack_roundtable_parse('round table: ada'))
+        self.assertIsNone(serve._slack_roundtable_parse('hello roundtable:'))
+        agents, _q = serve._slack_roundtable_parse(
+            'roundtable: <@U123> ada @iris bob')
+        self.assertEqual(agents, ['ada', 'iris', 'bob'])
+        self.assertIsNone(serve._slack_roundtable_parse(None))
+
+    def test_agent_cap_is_stated_not_silent(self):
+        book = _book_with(vp=True)
+        posts = []
+        with unittest.mock.patch.object(
+                serve, '_slack_api',
+                side_effect=lambda m, p=None, token=None:
+                posts.append(p) or {'ok': True}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve.threading, 'Thread',
+                                        unittest.mock.MagicMock()):
+            ok = serve._slack_start_roundtable(
+                book, 'CVP', '10.0', '11.0',
+                ['a', 'b', 'c', 'd', 'e', 'f'], 'q', 'a', 's')
+        self.assertTrue(ok)
+        self.assertEqual(len(book['roundtables']['CVP:10.0:11.0']['agents']),
+                         serve._SLACK_ROUNDTABLE_MAX_AGENTS)
+        self.assertTrue(any('capped at' in (p.get('text') or '')
+                            for p in posts))
+
+    def test_duplicate_start_is_a_noop(self):
+        book = _book_with(vp=True)
+        with unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve.threading, 'Thread',
+                                        unittest.mock.MagicMock()):
+            self.assertTrue(serve._slack_start_roundtable(
+                book, 'CVP', '10.0', '11.0', ['ada'], 'q', 'ada', 's'))
+            record = book['roundtables']['CVP:10.0:11.0']
+            self.assertTrue(serve._slack_start_roundtable(
+                book, 'CVP', '10.0', '11.0', ['ada'], 'q', 'ada', 's'))
+            self.assertEqual(
+                book['roundtables']['CVP:10.0:11.0'], record)
+
+    def test_answer_posts_prefixed_and_recorded(self):
+        book = _book_with(vp=True)
+        posts = []
+
+        async def fake_ask(state, text, agent_id, **kw):
+            self.assertIn('the question', text)
+            return {'reply': 'my verdict'}
+
+        with unittest.mock.patch.object(
+                serve, '_slack_api',
+                side_effect=lambda m, p=None, token=None:
+                posts.append(p) or {'ok': True}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_slack_bridge_book',
+                                        return_value=book), \
+             unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value={'k': 1}), \
+             unittest.mock.patch.object(serve, '_ask_core', fake_ask):
+            serve._slack_start_roundtable(
+                book, 'CVP', '10.0', '11.0', ['ada'], 'the question',
+                'ada', 's')
+            serve._slack_roundtable_answer('CVP:10.0:11.0', 'ada')
+        self.assertEqual(book['roundtables']['CVP:10.0:11.0']['answers'],
+                         {'ada': 'my verdict'})
+        self.assertTrue(any(
+            (p.get('text') or '').startswith('*ada:* my verdict')
+            for p in posts))
+
+    def test_answer_error_is_recorded_not_dropped(self):
+        book = _book_with(vp=True)
+
+        async def failing_ask(state, text, agent_id, **kw):
+            raise RuntimeError('provider down')
+
+        with unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_slack_bridge_book',
+                                        return_value=book), \
+             unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value={'k': 1}), \
+             unittest.mock.patch.object(serve, '_ask_core', failing_ask), \
+             unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}):
+            serve._slack_start_roundtable(
+                book, 'CVP', '10.0', '11.0', ['ada'], 'q', 'ada', 's')
+            serve._slack_roundtable_answer('CVP:10.0:11.0', 'ada')
+        answer = book['roundtables']['CVP:10.0:11.0']['answers']['ada']
+        self.assertIn('turn failed', answer)
+
+    def test_sweep_fires_one_synthesis_then_stops(self):
+        book = _book_with(vp=True)
+        posts = []
+        synth_calls = []
+
+        async def fake_ask(state, text, agent_id, **kw):
+            synth_calls.append((agent_id, text))
+            return {'reply': 'they agree; close it'}
+
+        thread_mock = unittest.mock.MagicMock()
+        with unittest.mock.patch.object(
+                serve, '_slack_api',
+                side_effect=lambda m, p=None, token=None:
+                posts.append(p) or {'ok': True}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_slack_bridge_book',
+                                        return_value=book), \
+             unittest.mock.patch.object(serve.threading, 'Thread',
+                                        thread_mock), \
+             unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value={'k': 1}), \
+             unittest.mock.patch.object(serve, '_ask_core', fake_ask):
+            serve._slack_start_roundtable(
+                book, 'CVP', '10.0', '11.0', ['ada', 'iris'], 'the question',
+                'ada', 's')
+            # Simulate both answers having landed.
+            record = book['roundtables']['CVP:10.0:11.0']
+            record['answers'] = {'ada': 'close it', 'iris': 'keep it'}
+            serve._slack_roundtable_sweep(book)
+            self.assertEqual(record['synth'], 'running')
+            # The sweep composed the synthesis prompt and queued its turn
+            # thread (Thread is called with kwargs): drive that exact turn
+            # with the composed prompt.
+            synth_args = thread_mock.call_args_list[-1].kwargs['args']
+            self.assertEqual(synth_args[1], 'ada')
+            serve._slack_roundtable_synth(*synth_args)
+            self.assertEqual(record['state'], 'done')
+            # A second sweep must not re-fire anything.
+            serve._slack_roundtable_sweep(book)
+        self.assertEqual(len(synth_calls), 1)
+        self.assertTrue(any('Synthesis (ada):* they agree' in
+                            (p.get('text') or '') for p in posts))
+        self.assertIn('close it', synth_calls[0][1])
+        self.assertIn('keep it', synth_calls[0][1])
+
+    def test_card_thread_routes_roundtable_not_comment(self):
+        book = _book_with(vp=False)
+        book['threads'] = {'task-1': {'channelId': 'CTEAM', 'ts': '10.0'}}
+        rt = unittest.mock.Mock(return_value=True)
+        with unittest.mock.patch.object(
+                serve, '_slack_api',
+                return_value={'ok': True, 'messages': [
+                    {'ts': '11.0', 'user': 'U1',
+                     'text': 'roundtable: ada iris'}]}), \
+             unittest.mock.patch.object(
+                serve, '_load_env',
+                return_value={'SLACK_BOT_TOKEN': 'xoxb-test'}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_slack_start_roundtable', rt):
+            serve._slack_poll_thread_commands(book)
+        rt.assert_called_once()
+
+
 class TwoStageDeadline(unittest.TestCase):
     """Slow-but-alive turns now land; truly wedged calls die at the hard
     bound; the operator sees an interim note at the soft deadline."""

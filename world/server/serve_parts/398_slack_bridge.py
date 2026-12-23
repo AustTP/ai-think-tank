@@ -717,10 +717,17 @@ def _slack_poll_thread_commands(book):
             text = (msg.get('text') or '').strip()
             if not text:
                 continue
-            spawned = _slack_start_conversation(
-                book, {'id': conv['channelId']},
-                {'ts': msg.get('ts'), 'text': text},
-                conv['agentId'], conv['session'])
+            rt = _slack_roundtable_parse(text)
+            if rt:
+                spawned = _slack_start_roundtable(
+                    book, conv['channelId'], conv['rootTs'], msg.get('ts'),
+                    rt[0], rt[1] or 'the roundtable question',
+                    conv['agentId'], conv['session'])
+            else:
+                spawned = _slack_start_conversation(
+                    book, {'id': conv['channelId']},
+                    {'ts': msg.get('ts'), 'text': text},
+                    conv['agentId'], conv['session'])
             if not spawned:
                 # Hold the cursor at the last fully-handled message: the
                 # failed spawn re-reads and re-asks next sweep instead of
@@ -751,7 +758,19 @@ def _slack_poll_thread_commands(book):
                 _slack_poll_reactions(book, task_id, [msg])
             if msg.get('subtype') or msg.get('bot_id') or msg.get('app_id'):
                 continue  # the tank's own mirrored replies never re-enter
-            text = (msg.get('text') or '').lower()
+            raw_text = (msg.get('text') or '').strip()
+            rt = _slack_roundtable_parse(raw_text)
+            if rt:
+                # A roundtable in a card thread: the card's context is the
+                # default question; the first named worker synthesizes.
+                _slack_start_roundtable(
+                    book, thread['channelId'], thread['ts'], msg.get('ts'),
+                    rt[0],
+                    rt[1] or f'On card {task_id}: give your recommendation '
+                             'and the one fact that drives it.',
+                    rt[0][0], f'rt-synth:{task_id}')
+                continue
+            text = raw_text.lower()
             user = msg.get('user') or 'unknown'
             command = None
             for keyword, cmd in _SLACK_COMMANDS:
@@ -1122,6 +1141,183 @@ def _slack_start_conversation(book, ch, msg, agent_id, session_id):
         return False
 
 
+_SLACK_ROUNDTABLE_MAX_AGENTS = 4
+_SLACK_ROUNDTABLE_REPLY_TOKENS = 1200
+_SLACK_ROUNDTABLE_RE = _slack_re.compile(
+    r'^\s*roundtable\s*:\s*(.+)$', _slack_re.IGNORECASE | _slack_re.DOTALL)
+
+
+def _slack_roundtable_parse(text):
+    """'roundtable: ada iris' (optionally with the question on the following
+    lines) in a thread fans ONE bounded question to each named worker. No
+    cross-replies; one synthesis turn at the end. Returns (agents, question)
+    or None for anything else."""
+    match = _SLACK_ROUNDTABLE_RE.match((text or '').strip())
+    if not match:
+        return None
+    lines = match.group(1).split('\n', 1)
+    agents = []
+    for token in _slack_re.sub(r'<@[^>]+>', ' ', lines[0]).replace(
+            ',', ' ').split():
+        token = token.strip().lstrip('@').lower()
+        if token and token not in agents:
+            agents.append(token)
+    question = (lines[1].strip() if len(lines) > 1 else '')
+    return agents, question
+
+
+def _slack_start_roundtable(book, ch_id, root_ts, msg_ts, agents, question,
+                            synthesizer, synth_session):
+    """Register one roundtable record and spawn one answer turn per worker.
+    Each turn is its own ledger entry and its own session; answers post as
+    they finish (prefixed with the worker id). The sweep fires the
+    synthesis once every worker has answered or errored. Returns False
+    only when the registration could not spawn the first turn."""
+    rt_key = f'{ch_id}:{root_ts}:{msg_ts}'
+    if book.get('roundtables', {}).get(rt_key, {}).get('state') == 'running':
+        return True  # a sweep overlap re-read; already in flight
+    record = {
+        'channelId': ch_id, 'rootTs': root_ts, 'msgTs': msg_ts,
+        'agents': agents[:_SLACK_ROUNDTABLE_MAX_AGENTS],
+        'question': question[:1500], 'answers': {},
+        'synthesizer': synthesizer, 'synthSession': synth_session,
+        'synth': 'pending', 'state': 'running',
+        'at': _slack_time.time()}
+    book.setdefault('roundtables', {})[rt_key] = record
+    if len(book['roundtables']) > 50:
+        for k, v in sorted(book['roundtables'].items(),
+                           key=lambda kv: kv[1].get('at') or 0):
+            if v.get('state') != 'running':
+                book['roundtables'].pop(k, None)
+                if len(book['roundtables']) <= 50:
+                    break
+    _slack_set_setting('slack_bridge_book', book)
+    if len(agents) > _SLACK_ROUNDTABLE_MAX_AGENTS:
+        # Never silently swallow a named worker: the cap is stated in the
+        # thread so the operator can run a second table.
+        _slack_post_thread_reply(
+            ch_id, root_ts,
+            f'(roundtable capped at {_SLACK_ROUNDTABLE_MAX_AGENTS} workers; '
+            f'skipped: {", ".join(agents[_SLACK_ROUNDTABLE_MAX_AGENTS:])})')
+    # All answer turns spawn in parallel: they are independent, and a
+    # serialized chain would make a 4-worker table take 4 full turns.
+    for agent in record['agents']:
+        try:
+            threading.Thread(
+                target=_slack_roundtable_answer,
+                args=(rt_key, agent),
+                name=f'slack-rt-{agent}', daemon=True).start()
+        except Exception as exc:
+            print(f'[slack-rt] spawn failed {agent}: {exc}', flush=True)
+            record['answers'][agent] = '(turn could not start)'
+    _slack_set_setting('slack_bridge_book', book)
+    return True
+
+
+def _slack_roundtable_answer(rt_key, agent_id):
+    """One worker's turn: one answer, no cross-replies. Posted prefixed so
+    attribution survives Slack rendering; errors post as their own line so
+    the synthesis still fires (with the failure noted)."""
+    book = _slack_bridge_book()
+    record = book.get('roundtables', {}).get(rt_key)
+    if not record:
+        return
+    started = _slack_time.time()
+    try:
+        state = get_state_from_db()
+        if not state:
+            raise RuntimeError('state unavailable')
+
+        async def _bounded():
+            return await asyncio.wait_for(
+                _ask_core(state, record['question'], agent_id,
+                          max_tokens=_SLACK_ROUNDTABLE_REPLY_TOKENS,
+                          allow_admin_pin=True, allow_park=False,
+                          session_id=f"rt:{rt_key}:{agent_id}"),
+                timeout=_SLACK_ASK_HARD_TIMEOUT_S)
+
+        result = asyncio.run(_bounded())
+        if result.get('error'):
+            answer = f'(turn failed: {result["error"]})'
+        else:
+            answer = (result.get('reply') or '').strip() \
+                or '(no answer given)'
+    except Exception as exc:
+        answer = (f'(turn failed after '
+                  f'{round(_slack_time.time() - started)}s: {exc})')[:400]
+    record['answers'][agent_id] = answer[:2000]
+    _slack_post_thread_reply(record['channelId'], record['rootTs'],
+                             f'*{agent_id}:* {answer}')
+    _slack_set_setting('slack_bridge_book', book)
+
+
+def _slack_roundtable_sweep(book):
+    """Fire each finished roundtable's single synthesis turn (the operator's
+    reconciled-verdict moment), then mark the record done."""
+    for rt_key, record in list((book.get('roundtables') or {}).items()):
+        if record.get('state') != 'running' or record.get('synth') != 'pending':
+            continue
+        if any(a not in record['answers'] for a in record['agents']):
+            continue
+        record['synth'] = 'running'
+        _slack_set_setting('slack_bridge_book', book)
+        agent = record.get('synthesizer') or record['agents'][0]
+        transcript = '\n'.join(
+            f'{a}: {record["answers"].get(a, "(missing)")[:800]}'
+            for a in record['agents'])
+        question = record['question'] or 'the roundtable question'
+        prompt = (f'You convened no one; you are synthesizing a roundtable '
+                  f'you asked for. The question was: {question}\n\n'
+                  f'Answers:\n{transcript}\n\nGive ONE short verdict: '
+                  'where the answers agree, where they diverge, and your '
+                  'recommendation. No new questions.')
+        try:
+            threading.Thread(
+                target=_slack_roundtable_synth,
+                args=(rt_key, agent, prompt),
+                name=f'slack-rt-synth-{agent}', daemon=True).start()
+        except Exception as exc:
+            print(f'[slack-rt] synth spawn failed {rt_key}: {exc}',
+                  flush=True)
+            record['synth'] = 'failed'
+            record['state'] = 'done'
+
+
+def _slack_roundtable_synth(rt_key, agent_id, prompt):
+    """The one synthesis turn. Failures land as a plain note, not silence."""
+    book = _slack_bridge_book()
+    record = book.get('roundtables', {}).get(rt_key)
+    if not record:
+        return
+    try:
+        state = get_state_from_db()
+        if not state:
+            raise RuntimeError('state unavailable')
+
+        async def _bounded():
+            return await asyncio.wait_for(
+                _ask_core(state, prompt, agent_id,
+                          max_tokens=_SLACK_ROUNDTABLE_REPLY_TOKENS,
+                          allow_admin_pin=True, allow_park=False,
+                          session_id=record.get('synthSession')
+                          or f'rt-synth:{rt_key}'),
+                timeout=_SLACK_ASK_HARD_TIMEOUT_S)
+
+        result = asyncio.run(_bounded())
+        if result.get('error'):
+            answer = f'(synthesis turn failed: {result["error"]})'
+        else:
+            answer = (result.get('reply') or '').strip() \
+                or '(no synthesis produced)'
+    except Exception as exc:
+        answer = f'(synthesis turn failed: {exc})'[:400]
+    _slack_post_thread_reply(record['channelId'], record['rootTs'],
+                             f'*Synthesis ({agent_id}):* {answer}')
+    record['synth'] = 'done'
+    record['state'] = 'done'
+    _slack_set_setting('slack_bridge_book', book)
+
+
 def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
     """Mint the VP request card through the tank's own endpoint (inside
     its state lock), then track it for the response mirror."""
@@ -1351,6 +1547,7 @@ def _slack_bridge_tick():
     _slack_poll_thread_commands(book)
     _slack_poll_channel_posts(book)
     _slack_retry_pending_replies(book)
+    _slack_roundtable_sweep(book)
 
 
 @app.post('/api/tasks/{task_id}/comment')
