@@ -45,18 +45,31 @@ def _pilot_customer_map(state=None):
         records = None
         if state is None:
             try:
-                state = _serve.get_state_from_db(archive_merge='none') or {}
+                # Default 'copy' merge: in LIVE serve mode this returns the
+                # in-memory shared state object (a dict lookup, no DB I/O)
+                # that every writer mutates, so a customer edit is visible
+                # the moment its handler saves -- the 'none' merge is keyed
+                # on the save revision, which only advances at the
+                # background flush, and re-read the STALE persisted blob
+                # here (observed live 2026-12-23: a registered customer was
+                # invisible to GET for the 30s TTL after its POST).
+                state = _serve.get_state_from_db() or {}
             except Exception:
                 state = {}
         try:
             records = (state or {}).get('pilotCustomers')
+            customers = records if isinstance(records, dict) else {}
+            by_village = {}
+            # Shared object: a concurrent writer may mutate it mid-loop,
+            # so the iteration stays inside the guard (a torn read just
+            # means an empty map for this cycle, never a false block).
+            for cid, rec in customers.items():
+                if isinstance(rec, dict) and rec.get('villageId'):
+                    by_village[str(rec.get('villageId'))] = str(cid)
         except Exception:
             records = None
-        customers = records if isinstance(records, dict) else {}
-        by_village = {}
-        for cid, rec in customers.items():
-            if isinstance(rec, dict) and rec.get('villageId'):
-                by_village[str(rec.get('villageId'))] = str(cid)
+            customers = {}
+            by_village = {}
         _customer_map_cache.update({
             'at': now, 'customers': customers, 'by_village': by_village})
     return _customer_map_cache
