@@ -45,6 +45,16 @@ _SLACK_BRIDGE_INTERVAL_S = int(_load_env().get('SLACK_BRIDGE_INTERVAL_S') or 120
 # of hanging forever (live 2026-12-22: a turn sat unanswered ~30 min).
 _SLACK_ASK_TURN_TIMEOUT_S = int(_load_env().get('SLACK_ASK_TURN_TIMEOUT_S')
                                 or 600)
+# Hard kill at 3x the soft deadline: a wedged provider call still can't hang
+# forever, but a slow turn that IS progressing keeps running and its answer
+# still lands (2026-12-22: the 600s hard cut amputated turns mid-review).
+_SLACK_ASK_HARD_TIMEOUT_S = _SLACK_ASK_TURN_TIMEOUT_S * 3
+# The interim "still working" watcher polls this often (also the test dial).
+_SLACK_WATCH_POLL_S = 1.0
+# A 'running' turn older than 2x the soft deadline is presumed lost (process
+# restart mid-turn -- the worker thread is gone): the thread gets one honest
+# lost-turn note instead of silence.
+_SLACK_TURN_LOST_AFTER_S = _SLACK_ASK_TURN_TIMEOUT_S * 2
 # Reply budget for one conversation turn. A 500-token cap truncated a full
 # code review mid-table (live 2026-12-22: nora's review cut at 1661 chars);
 # reviews and board reads need room to finish their sections.
@@ -693,12 +703,13 @@ def _slack_poll_thread_commands(book):
                            'oldest': f'{since:.6f}',
                            'limit': 50}, token=token)
         if not resp.get('ok'):
+            if resp.get('error') == 'rate_limited':
+                break  # cursor unchanged; remaining threads resume next sweep
             continue
         latest = since
+        handled = True
         for msg in resp.get('messages') or []:
             ts = float(msg.get('ts') or 0)
-            if ts > latest:
-                latest = ts
             if msg.get('subtype') or msg.get('bot_id') or msg.get('app_id'):
                 continue  # the tank's own replies never re-enter
             if abs(ts - float(conv['rootTs'])) < 0.001:
@@ -706,11 +717,19 @@ def _slack_poll_thread_commands(book):
             text = (msg.get('text') or '').strip()
             if not text:
                 continue
-            _slack_start_conversation(
+            spawned = _slack_start_conversation(
                 book, {'id': conv['channelId']},
                 {'ts': msg.get('ts'), 'text': text},
                 conv['agentId'], conv['session'])
-        if latest:
+            if not spawned:
+                # Hold the cursor at the last fully-handled message: the
+                # failed spawn re-reads and re-asks next sweep instead of
+                # being silently skipped forever.
+                handled = False
+                break
+            if ts > latest:
+                latest = ts
+        if handled and latest:
             book['replied_ts'][cursor_key] = latest
     for task_id, thread in list(book['threads'].items()):
         cursor_key = f"replies:{task_id}"
@@ -878,6 +897,87 @@ def _slack_card_request_text(text):
     return body or None
 
 
+def _slack_ask_claim(book, ts_key):
+    """Claim one conversation turn. A turn that is running, done, or failed
+    blocks a duplicate ask (its reply was delivered or its failure note
+    was); only a 'stale' entry -- a turn lost to a restart, so NO reply
+    ever landed -- is reclaimable. Legacy float entries from the
+    pre-ledger book read as done."""
+    asked = book.setdefault('asked', {})
+    prior = asked.get(ts_key)
+    if prior and not (isinstance(prior, dict) and prior.get('state') == 'stale'):
+        return False
+    asked[ts_key] = {'state': 'running', 'at': _slack_time.time()}
+    if len(asked) > 400:
+        oldest = sorted(asked.items(),
+                        key=lambda kv: kv[1].get('at') if isinstance(kv[1], dict)
+                        else kv[1])
+        for k, _v in oldest[:len(asked) - 400]:
+            asked.pop(k, None)
+    return True
+
+
+def _slack_ask_mark(book, ts_key, state):
+    entry = book.get('asked', {}).get(ts_key)
+    if isinstance(entry, dict):
+        entry['state'] = state
+        entry['at'] = _slack_time.time()
+
+
+def _slack_sweep_stale_turns(book):
+    """Honest reporting for lost turns. A 'running' entry older than 2x the
+    soft deadline means the worker thread is gone (the process restarted
+    mid-turn): the thread gets one lost-turn note, then the entry goes
+    'stale' so a re-read of the same message can re-ask. Without this the
+    operator waits forever in silence -- the exact 2026-12-22 incident."""
+    hard_line = _slack_time.time() - _SLACK_TURN_LOST_AFTER_S
+    for ts_key, entry in list(book.get('asked', {}).items()):
+        if not isinstance(entry, dict) or entry.get('state') != 'running':
+            continue
+        if (entry.get('at') or 0) > hard_line:
+            continue
+        entry['state'] = 'stale'
+        body = ts_key[len('conv:'):] if ts_key.startswith('conv:') else ts_key
+        ch_id, _sep, msg_ts = body.rpartition(':')
+        if not ch_id or not msg_ts:
+            continue
+        _slack_post_thread_reply(
+            ch_id, msg_ts,
+            'That turn was lost (the server restarted mid-answer). '
+            'Re-send the message and I will pick it up fresh.')
+    book['asked'] = book.get('asked', {})
+    _slack_set_setting('slack_bridge_book', book)
+
+
+def _slack_deliver_reply(book, ch_id, msg_ts, text):
+    """Post the reply; on a total post failure queue it for the next sweeps
+    instead of dropping it (the swallowed-reply incident class)."""
+    if _slack_post_thread_reply(ch_id, msg_ts, text):
+        return
+    pending = book.setdefault('pending_replies', {})
+    pending[f'{ch_id}:{msg_ts}'] = {
+        'channelId': ch_id, 'rootTs': msg_ts, 'text': text,
+        'attempts': 1, 'at': _slack_time.time()}
+    _slack_set_setting('slack_bridge_book', book)
+
+
+def _slack_retry_pending_replies(book):
+    """Retry queued replies at most 3 attempts each; give up with a log."""
+    pending = book.get('pending_replies') or {}
+    for key, item in list(pending.items()):
+        if _slack_post_thread_reply(item['channelId'], item['rootTs'],
+                                    item['text']):
+            pending.pop(key, None)
+            continue
+        item['attempts'] = item.get('attempts', 1) + 1
+        if item['attempts'] >= 3:
+            pending.pop(key, None)
+            print(f'[slack-ask] pending reply to {key} dropped after '
+                  f'3 failed post attempts', flush=True)
+    if pending != book.get('pending_replies'):
+        _slack_set_setting('slack_bridge_book', book)
+
+
 def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
     """One operator conversation turn through the ask lane (_ask_core).
     Runs in its own thread (the model call can take a minute) and posts
@@ -886,15 +986,15 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
     agent is NOT parked to a random substitute -- the thread gets a clear
     retry hint instead, because the operator addressed THIS agent.
     Deduped per message ts in the bridge book so a sweep overlap never
-    asks twice."""
+    asks twice; a stale (lost) entry is re-askable.
+
+    Two-stage deadline: a soft deadline posts one interim 'still working'
+    note so the operator knows the turn took; the answer STILL LANDS when
+    the turn finishes (up to the hard kill at 3x, which exists only for a
+    truly wedged provider call)."""
     ts_key = f"conv:{ch['id']}:{msg.get('ts')}"
-    if book.get('asked', {}).get(ts_key):
+    if not _slack_ask_claim(book, ts_key):
         return
-    book.setdefault('asked', {})[ts_key] = _slack_time.time()
-    if len(book['asked']) > 400:
-        oldest = sorted(book['asked'].items(), key=lambda kv: kv[1])
-        for k, _v in oldest[:len(book['asked']) - 400]:
-            book['asked'].pop(k, None)
     # Track the thread as a conversation so the operator's follow-up
     # replies in it continue the SAME session (registered before the ask
     # so a failed turn still leaves the thread routable).
@@ -909,9 +1009,26 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
         for k, _v in oldest[:len(book['conversations']) - 200]:
             book['conversations'].pop(k, None)
     _slack_set_setting('slack_bridge_book', book)
-    # Hard deadline: without a bound a wedged provider call hangs the turn
-    # forever, silently -- no reply, no error, nothing in the memory store.
     started = _slack_time.time()
+    holder = {}
+
+    def _watcher():
+        """One interim note at the soft deadline if the turn is still
+        running; polls the holder so it never fires after delivery."""
+        while _slack_time.time() - started < _SLACK_ASK_TURN_TIMEOUT_S:
+            if holder.get('delivered'):
+                return
+            _slack_time.sleep(min(_SLACK_WATCH_POLL_S, 5.0))
+        if holder.get('delivered'):
+            return
+        elapsed = round(_slack_time.time() - started)
+        _slack_post_thread_reply(
+            ch['id'], msg.get('ts'),
+            f'Still working ({elapsed}s so far) -- the answer will be '
+            'posted here when it lands.')
+
+    threading.Thread(target=_watcher, name=f'slack-watch-{agent_id}',
+                     daemon=True).start()
     try:
         print(f'[slack-ask] {agent_id} turn start ts={msg.get("ts")}',
               flush=True)
@@ -925,7 +1042,7 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
                           max_tokens=_SLACK_ASK_REPLY_TOKENS,
                           allow_admin_pin=True, allow_park=False,
                           session_id=session_id),
-                timeout=_SLACK_ASK_TURN_TIMEOUT_S)
+                timeout=_SLACK_ASK_HARD_TIMEOUT_S)
 
         result = asyncio.run(_bounded_turn())
         # note: the token budget lives in _bounded_turn's _ask_core call
@@ -936,15 +1053,19 @@ def _slack_conversation_ask(book, ch, msg, agent_id, text, session_id):
                           'with `card:` to file it as work instead.')
             else:
                 answer = f'Ask failed: {result["error"]}'
+            _slack_ask_mark(book, ts_key, 'failed')
         else:
             answer = (result.get('reply') or '').strip() \
                 or 'I have nothing to report just now.'
+            _slack_ask_mark(book, ts_key, 'done')
     except Exception as exc:
         answer = (f'Ask failed after {round(_slack_time.time() - started)}s: '
                   f'{exc}'[:400])
+        _slack_ask_mark(book, ts_key, 'failed')
     print(f'[slack-ask] {agent_id} turn end ts={msg.get("ts")} '
           f'dur={round(_slack_time.time() - started)}s', flush=True)
-    _slack_post_thread_reply(ch['id'], msg.get('ts'), answer)
+    holder['delivered'] = True
+    _slack_deliver_reply(book, ch['id'], msg.get('ts'), answer)
     print(f'[slack-ask] {agent_id} reply posted ts={msg.get("ts")} '
           f'chars={len(answer)}', flush=True)
 
@@ -956,7 +1077,8 @@ def _slack_post_thread_reply(channel_id, thread_ts, text):
     """Post one conversation reply, chunked so a long review never truncates:
     paragraphs (then hard-wrapped lines) are packed into <=3500-char posts,
     each under Slack's message limit, posted in order. Retries a failed
-    post once and logs instead of dropping silently."""
+    post once. Returns True only when every part posted (the caller queues
+    a pending retry otherwise)."""
     text = (text or '').strip() or 'I have nothing to report just now.'
     chunks = []
     while len(text) > _SLACK_REPLY_CHUNK_CHARS:
@@ -966,6 +1088,7 @@ def _slack_post_thread_reply(channel_id, thread_ts, text):
         chunks.append(text[:cut].rstrip())
         text = text[cut:].lstrip()
     chunks.append(text)
+    ok = True
     for i, chunk in enumerate(chunks):
         payload = {'channel': channel_id, 'thread_ts': thread_ts,
                    'text': chunk if i == 0
@@ -974,18 +1097,29 @@ def _slack_post_thread_reply(channel_id, thread_ts, text):
         if not posted.get('ok'):
             posted = _slack_api('chat.postMessage', payload)
             if not posted.get('ok'):
+                ok = False
                 print(f'[slack-ask] reply post part {i + 1} failed: '
                       f'{posted.get("error")}', flush=True)
+    return ok
 
 
 def _slack_start_conversation(book, ch, msg, agent_id, session_id):
     """Kick off one conversation turn off the sweep thread so a slow model
-    call never delays the mirror/commands sweep."""
-    threading.Thread(
-        target=_slack_conversation_ask,
-        args=(book, ch, msg, agent_id, (msg.get('text') or '').strip(),
-              session_id),
-        name=f'slack-ask-{agent_id}', daemon=True).start()
+    call never delays the mirror/commands sweep. Returns True when a turn
+    for this message is (or already was) in flight; False only when the
+    spawn itself failed, so the caller can hold its read cursor and retry
+    the same message next sweep."""
+    try:
+        threading.Thread(
+            target=_slack_conversation_ask,
+            args=(book, ch, msg, agent_id, (msg.get('text') or '').strip(),
+                  session_id),
+            name=f'slack-ask-{agent_id}', daemon=True).start()
+        return True
+    except Exception as exc:
+        print(f'[slack-ask] spawn failed for {agent_id} '
+              f'ts={msg.get("ts")}: {exc}', flush=True)
+        return False
 
 
 def _slack_mint_direct_card(book, ch, msg, assignee, team_label):
@@ -1042,15 +1176,15 @@ def _slack_poll_channel_posts(book):
             continue
         latest = since
         vp_agent = team_id[3:] if team_id.startswith('vp:') else None
+        handled = True
         for msg in resp.get('messages') or []:
             ts = float(msg.get('ts') or 0)
-            if ts > latest:
-                latest = ts
             if (msg.get('subtype') or msg.get('bot_id') or msg.get('app_id')
                     or msg.get('thread_ts')):
                 continue  # replies and the tank's own posts are not requests
             if not (msg.get('text') or '').strip():
                 continue
+            spawned = True
             if vp_agent:
                 card_text = _slack_card_request_text(msg.get('text'))
                 if card_text:
@@ -1060,7 +1194,7 @@ def _slack_poll_channel_posts(book):
                         book, ch, dict(msg, text=card_text), vp_agent,
                         f'vp-{vp_agent}')
                 else:
-                    _slack_start_conversation(
+                    spawned = _slack_start_conversation(
                         book, ch, msg, vp_agent, f'slack-vp:{vp_agent}')
             else:
                 card_text = _slack_card_request_text(msg.get('text'))
@@ -1068,9 +1202,16 @@ def _slack_poll_channel_posts(book):
                     _slack_mint_supervisor_request(
                         book, ch, dict(msg, text=card_text), team_id=team_id)
                 else:
-                    _slack_start_conversation(
+                    spawned = _slack_start_conversation(
                         book, ch, msg, team_id, f'slack-team:{team_id}')
-        if latest:
+            if not spawned:
+                # Hold the cursor at the last fully-handled message; the
+                # same message re-reads and re-asks next sweep.
+                handled = False
+                break
+            if ts > latest:
+                latest = ts
+        if handled and latest:
             book['replied_ts'][cursor_key] = latest
     _slack_set_setting('slack_bridge_book', book)
 
@@ -1206,8 +1347,10 @@ def _slack_bridge_tick():
                     _slack_supervisor_response(book, tid, None, req=req)
     book['seen_action_ts'] = seen + 0.001
     _slack_set_setting('slack_bridge_book', book)
+    _slack_sweep_stale_turns(book)
     _slack_poll_thread_commands(book)
     _slack_poll_channel_posts(book)
+    _slack_retry_pending_replies(book)
 
 
 @app.post('/api/tasks/{task_id}/comment')

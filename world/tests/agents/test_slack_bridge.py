@@ -238,5 +238,199 @@ class ConversationFollowUp(unittest.TestCase):
         self.assertEqual(conv['session'], 'slack-vp:nora')
 
 
+class TurnLedger(unittest.TestCase):
+    """Hardening 2026-12-23: the ask turn ledger -- claims, lost-turn
+    reporting, and the two-stage deadline."""
+
+    KEY = 'conv:CVP:1797900000.9'
+
+    def test_claim_semantics(self):
+        book = _book_with(vp=True)
+        self.assertTrue(serve._slack_ask_claim(book, self.KEY))
+        self.assertFalse(serve._slack_ask_claim(book, self.KEY))  # running
+        serve._slack_ask_mark(book, self.KEY, 'done')
+        self.assertFalse(serve._slack_ask_claim(book, self.KEY))
+        serve._slack_ask_mark(book, self.KEY, 'stale')
+        self.assertTrue(serve._slack_ask_claim(book, self.KEY))  # re-askable
+
+    def test_claim_treats_legacy_floats_as_done(self):
+        book = _book_with(vp=True)
+        book['asked'][self.KEY] = 1797900000.0
+        self.assertFalse(serve._slack_ask_claim(book, self.KEY))
+
+    def test_lost_turn_gets_one_honest_note_then_stale(self):
+        book = _book_with(vp=True)
+        book['asked'][self.KEY] = {'state': 'running',
+                                   'at': serve._slack_time.time() - 9999}
+        posts = []
+        with unittest.mock.patch.object(
+                serve, '_slack_api',
+                side_effect=lambda m, p=None, token=None:
+                posts.append(p) or {'ok': True}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_SLACK_TURN_LOST_AFTER_S', 5):
+            serve._slack_sweep_stale_turns(book)
+        self.assertEqual(book['asked'][self.KEY]['state'], 'stale')
+        self.assertEqual(len(posts), 1)
+        self.assertIn('restarted', posts[0]['text'])
+        # A second sweep must not re-post the note.
+        with unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_sweep_stale_turns(book)
+        self.assertEqual(len(posts), 1)
+
+    def test_fresh_running_turn_not_reported_lost(self):
+        book = _book_with(vp=True)
+        book['asked'][self.KEY] = {'state': 'running',
+                                   'at': serve._slack_time.time()}
+        posts = []
+        with unittest.mock.patch.object(
+                serve, '_slack_api',
+                side_effect=lambda m, p=None, token=None:
+                posts.append(p) or {'ok': True}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_SLACK_TURN_LOST_AFTER_S', 5):
+            serve._slack_sweep_stale_turns(book)
+        self.assertEqual(book['asked'][self.KEY]['state'], 'running')
+        self.assertEqual(posts, [])
+
+    def test_spawn_failure_is_reportable(self):
+        book = _book_with(vp=True)
+
+        class Boom(unittest.mock.MagicMock):
+            def start(self):
+                raise RuntimeError('thread exhausted')
+
+        with unittest.mock.patch.object(serve.threading, 'Thread', Boom):
+            self.assertFalse(serve._slack_start_conversation(
+                book, {'id': 'CVP'}, {'ts': '1.0', 'text': 'hi'},
+                'nora', 's'))
+        with unittest.mock.patch.object(serve.threading, 'Thread',
+                                        unittest.mock.MagicMock()):
+            self.assertTrue(serve._slack_start_conversation(
+                book, {'id': 'CVP'}, {'ts': '2.0', 'text': 'hi'},
+                'nora', 's'))
+
+
+class PendingReplyDelivery(unittest.TestCase):
+    def test_failed_post_is_queued_then_delivered(self):
+        book = _book_with(vp=True)
+        calls = []
+
+        def fake_api(method, payload=None, token=None):
+            calls.append(payload)
+            return {'ok': False, 'error': 'slack_down'}
+
+        with unittest.mock.patch.object(serve, '_slack_api', fake_api), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_deliver_reply(book, 'CVP', '10.0', 'answer')
+        self.assertEqual(len(book['pending_replies']), 1)
+        serve._slack_retry_pending_replies(book)   # attempt 2 -> still fails
+        serve._slack_retry_pending_replies(book)   # attempt 3 -> dropped
+        self.assertEqual(book.get('pending_replies'), {})
+
+        calls.clear()
+        ok_api = unittest.mock.Mock(return_value={'ok': True})
+        book['pending_replies'] = {
+            'CVP:11.0': {'channelId': 'CVP', 'rootTs': '11.0',
+                         'text': 'late answer', 'attempts': 1,
+                         'at': serve._slack_time.time()}}
+        with unittest.mock.patch.object(serve, '_slack_api', ok_api), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_retry_pending_replies(book)
+        self.assertEqual(book.get('pending_replies'), {})
+        self.assertTrue(any(
+            (c.args[1] or {}).get('text') == 'late answer'
+            for c in ok_api.call_args_list))
+
+    def test_successful_post_never_queues(self):
+        book = _book_with(vp=True)
+        with unittest.mock.patch.object(
+                serve, '_slack_api', return_value={'ok': True}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_deliver_reply(book, 'CVP', '12.0', 'answer')
+        self.assertFalse(book.get('pending_replies'))
+
+
+class CursorOnSuccess(unittest.TestCase):
+    def _history(self, msgs):
+        return unittest.mock.patch.object(
+            serve, '_slack_api',
+            side_effect=lambda m, p=None, token=None:
+            {'ok': True, 'messages': msgs})
+
+    def test_channel_cursor_holds_when_spawn_fails(self):
+        book = _book_with(vp=True)
+        book['channels'] = {'june': {'id': 'CTEAM', 'name': 'team-june'}}
+        fresh_ts = str(serve._slack_time.time() + 0.5)
+        with self._history([{'ts': fresh_ts, 'user': 'U1', 'text': 'hi'}]), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_slack_start_conversation',
+                                        return_value=False):
+            serve._slack_poll_channel_posts(book)
+        self.assertNotIn('channel:CTEAM', book['replied_ts'])
+
+    def test_channel_cursor_advances_on_success(self):
+        book = _book_with(vp=True)
+        book['channels'] = {'june': {'id': 'CTEAM', 'name': 'team-june'}}
+        fresh_ts = serve._slack_time.time() + 0.5
+        with self._history([{'ts': str(fresh_ts), 'user': 'U1',
+                             'text': 'hi'}]), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_slack_start_conversation',
+                                        return_value=True):
+            serve._slack_poll_channel_posts(book)
+        self.assertAlmostEqual(book['replied_ts']['channel:CTEAM'],
+                               fresh_ts, places=3)
+
+
+class TwoStageDeadline(unittest.TestCase):
+    """Slow-but-alive turns now land; truly wedged calls die at the hard
+    bound; the operator sees an interim note at the soft deadline."""
+
+    def _run_turn(self, ask_sleep, soft, hard, poll=0.02):
+        import asyncio
+        book = _book_with(vp=True)
+        posts = []
+
+        def fake_api(method, payload=None, token=None):
+            posts.append(payload)
+            return {'ok': True}
+
+        async def fake_ask(state, text, agent_id, **kw):
+            await asyncio.sleep(ask_sleep)
+            return {'reply': 'the real answer'}
+
+        with unittest.mock.patch.object(serve, '_slack_api', fake_api), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value={'k': 1}), \
+             unittest.mock.patch.object(serve, '_ask_core', fake_ask), \
+             unittest.mock.patch.object(serve,
+                                        '_SLACK_ASK_TURN_TIMEOUT_S', soft), \
+             unittest.mock.patch.object(serve,
+                                        '_SLACK_ASK_HARD_TIMEOUT_S', hard), \
+             unittest.mock.patch.object(serve, '_SLACK_WATCH_POLL_S', poll):
+            serve._slack_conversation_ask(
+                book, {'id': 'CVP'}, {'ts': '1797900007.7'}, 'nora',
+                'hi', 'slack-vp:nora')
+        texts = [p.get('text') or '' for p in posts]
+        return texts
+
+    def test_slow_turn_posts_interim_then_answer(self):
+        texts = self._run_turn(ask_sleep=0.5, soft=0.1, hard=5.0)
+        self.assertTrue(any('Still working' in t for t in texts), texts)
+        self.assertIn('the real answer', texts)
+
+    def test_fast_turn_skips_interim(self):
+        texts = self._run_turn(ask_sleep=0.02, soft=0.5, hard=1.0)
+        self.assertNotIn(True, ['Still working' in t for t in texts])
+        self.assertIn('the real answer', texts)
+
+    def test_wedged_call_dies_at_hard_bound(self):
+        texts = self._run_turn(ask_sleep=1.5, soft=0.1, hard=0.2)
+        self.assertTrue(any('Ask failed' in t for t in texts), texts)
+        self.assertNotIn('the real answer', texts)
+
+
 if __name__ == '__main__':
     unittest.main()
