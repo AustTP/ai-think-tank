@@ -979,3 +979,31 @@ endpoints (disable/enable/quarantine/revoke) is armed but INACTIVE:
 actions run immediately. Set `REQUIRE_CONFIRMATION_FOR_EXECUTION=1` in
 .env to require the 428 propose/confirm phrase dance (no restart
 needed; confirmations.required() re-reads the env each call).
+
+### Village -> parent spend loop (2026-12-23, commit 4c176035)
+G5 closed the spun-out-village case. Without it, a village's priced calls
+landed ONLY in the village's own kv_spend: the parent's __customer__
+bucket, the /api/pilot/customers view, and the budget gate never saw a
+cent of it.
+
+- Village side: every priced call appends to serve._VILLAGE_SPEND_OUTBOX
+  (in-memory, 00_header); the heartbeat loop (105) flushes one batch per
+  beat (POST /api/villages/{id}/spend, X-Parent-Token). Failure keeps the
+  outbox for the next beat; a crash loses at most one beat of forwarding
+  while the village's own ledger stays complete.
+- Parent side: the spend endpoint records each call as a usage receipt
+  with idempotency key `village:<id>:<village receipt id>` and calls
+  _replay_usage_receipts() immediately (the boot replay runs once per
+  process; a plain ledger read left new receipts unapplied -- fixed in
+  the same commit). The existing replay resolves the __customer__
+  dimension from the parent's registry map.
+- Enforcement: the heartbeat reply now carries `customerBudget` (the
+  over-cap status or null); 105 stores it as serve._VILLAGE_CUSTOMER_BUDGET
+  and _customer_spend_status falls back to it for villages with no local
+  map entry (stale by at most one beat; a local map entry always wins).
+  The village's model lanes then 429 with customerBudgetExhausted.
+- Live drill: 3 synthetic receipts (drill-model, $0.0196 total) through
+  the endpoint -> parent ledger __customer__/pilotdemo accrued, view
+  monthUsed updated; cap lowered under spend -> heartbeat reply carried
+  the over-cap status; cap restored. The $0.0196 of drill spend stays in
+  the ledger on purpose (audit trail).
