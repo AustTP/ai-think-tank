@@ -938,3 +938,44 @@ rotation.
 
 Post-deploy checks: receipts replay clean (usage_receipts applied=1),
 no boot errors, new endpoints 401 without session.
+
+### Pilot demo village pilotdemo (2026-12-23, commit de23c781)
+G6 provisioned end to end with tools/village_new.py; G4 kill switch
+drilled live. Recipe for THIS host (Linux; the tank container shares the
+host network):
+
+- DB: `docker exec tank-pg psql -U avnadmin -d avnadmin -c "CREATE ROLE
+  <id> LOGIN PASSWORD '...'" -c "CREATE DATABASE think_tank_<id> OWNER
+  <id>"`. DSN host is 127.0.0.1:5433 (tank-pg publishes 5432->5433).
+- Tool: run INSIDE the tank container (host python3 has no fastapi):
+  `docker exec -e THINK_TANK_SESSION_COOKIE="ai_think_tank_session=$SESS"
+  -w /home/ubuntu/think-tank ai-think-tank-server python3
+  tools/village_new.py --id <id> ... --customer "Name" --budget N`.
+  It reads the parent token from the repo root .env and the operator
+  session from THINK_TANK_SESSION_COOKIE (needed for the pilot-customer
+  POST and the registry poll).
+- Village process: a second container from the same image
+  (`docker run -d --name ai-village-<id> --network host --restart
+  unless-stopped -w /home/ubuntu/think-tank/world -v
+  /home/ubuntu/think-tank:/home/ubuntu/think-tank -v /tmp:/tmp -e
+  THINK_TANK_DB_URL=... -e THINK_TANK_VILLAGE=<id> -e
+  THINK_TANK_PARENT_URL=http://100.88.51.79:8936 -e
+  THINK_TANK_PARENT_TOKEN=<full token from .env> ai-think-tank-server:latest
+  python3 serve.py 8938 --host=100.88.51.79 --max-idle-minutes=0`).
+  api_base MUST be an address the PARENT can dial (100.88.51.79, not
+  127.0.0.1). 105's heartbeat now falls back to the repo .env for the
+  token, so a container without the env var also works.
+- pilotdemo state: village alive (container ai-village-pilotdemo,
+  restart=unless-stopped), customer "Pilot Demo LLP" $25/month active,
+  roster seed pd1 (Pia Demo, Director, no API key -- the village idles).
+- Kill-switch drill (live, 2026-12-23): disable -> registry disabled=true
+  -> relay-card refused 409 villageDisabled; enable -> relay passes body
+  validation again. Village-side pause flag set on the next beat
+  (test-covered); verified via the parent-side doors.
+
+NOTE (policy, unset by design?): REQUIRE_CONFIRMATION_FOR_EXECUTION is
+NOT in production .env, so the confirmation gate on the new ops
+endpoints (disable/enable/quarantine/revoke) is armed but INACTIVE:
+actions run immediately. Set `REQUIRE_CONFIRMATION_FOR_EXECUTION=1` in
+.env to require the 428 propose/confirm phrase dance (no restart
+needed; confirmations.required() re-reads the env each call).
