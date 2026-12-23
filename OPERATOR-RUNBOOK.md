@@ -837,3 +837,19 @@ Caps: 4 workers (overflow stated in-thread, never silently dropped),
 1200 tokens per turn, hard kill at the shared 3x bound, failures recorded
 as their own line so synthesis still fires. No cross-replies by design --
 free multi-worker chat stays in village mail.
+
+### Observability builds (2026-12-23, commit 17342c0b)
+
+Three panels, all reusing existing state - no new write surface:
+- /mc "Spend" screen: spend-burning (live cards by ownSpendUsd; the
+  40-pass grind of 2026-12-23 would have been visible here immediately),
+  spend-teams (roll-up by team), spend-events (budget/abandonment trail
+  from action_log, 24h). Sealed queries in world/server/mc_queries/.
+- /mc "Memory" screen: conversation replay from stm_messages (ask-lane
+  turns; slack-vp:nora was the first live session). Session picker,
+  newest-last, agent derived from the session id prefix.
+- /pulse "Failure surface" panel: renders the existing regional-VP
+  instrument GET /api/ops/failures?hours=12 for the player session:
+  executeBlocks with counts, classifier-unavailable tally, failed-action
+  count, health alerts. The panel uses the leadership API; it does not
+  widen its auth.
