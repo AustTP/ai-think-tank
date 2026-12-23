@@ -212,3 +212,27 @@ class VillageOutboxTests(PilotBankTests):
         self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGET')
         status = bank._customer_spend_status('south')
         self.assertIsNone(status)  # local ledger is under the cap
+
+
+class DirectorDimensionTests(PilotBankTests):
+    """The wave-1 edit briefly nested the director rollup inside
+    `if customer_id:`, silently stopping every __director__ bucket when
+    the customer code deployed (test_director_budget caught it)."""
+
+    def test_customer_call_still_accrues_the_director_bucket(self):
+        bank._accrue_spend('m', 0.010, village_id='south', agent_id='a1')
+        ledger = _ledger()
+        self.assertIn('__customer__/acme', ledger)
+
+    def test_no_customer_no_director_regression(self):
+        # The actual trap: a call with NO customer must still accrue the
+        # director rollup.
+        st = _fresh_state()
+        st['agentRoster'] = [{'id': 'a1', 'name': 'Ada', 'role': 'worker',
+                              'director': 'dir-1'}]
+        with mock.patch.object(serve, 'get_state_from_db', create=True,
+                               side_effect=lambda *a, **k: st):
+            bank._accrue_spend('m', 0.010, agent_id='a1')
+        ledger = _ledger()
+        self.assertIn('__director__/dir-1', ledger)
+        self.assertIn('m', ledger)

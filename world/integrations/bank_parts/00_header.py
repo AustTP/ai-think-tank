@@ -189,21 +189,25 @@ def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now,
         cbucket['lastAt'] = now.isoformat()
         cseries = cbucket.setdefault('byDay', {})
         cseries[day] = float(cseries.get(day, 0) or 0) + cost
-        # A DIRECTOR dimension rides along on every agent call: the cost also
-        # lands in `__director__/<director_id>` so each director's team burn
-        # is visible at the bank and a per-director monthly ceiling can be
-        # enforced. Unknown agents accrue to service/agent buckets only.
-        director_id = _director_of_agent(agent_id)
-        if director_id:
-            dkey = _director_spend_key(director_id)
-            dbucket = ledger.setdefault(
-                dkey, {'used': 0.0, 'calls': 0, 'byMonth': {}})
-            dbucket['used'] = float(dbucket.get('used', 0) or 0) + cost
-            dbucket['calls'] = int(dbucket.get('calls', 0) or 0) + 1
-            dbucket['lastAt'] = now.isoformat()
-            dseries = dbucket.setdefault('byMonth', {})
-            dmonth = now.strftime('%Y-%m')
-            dseries[dmonth] = float(dseries.get(dmonth, 0) or 0) + cost
+    # A DIRECTOR dimension rides along on every agent call: the cost also
+    # lands in `__director__/<director_id>` so each director's team burn
+    # is visible at the bank and a per-director monthly ceiling can be
+    # enforced. Unknown agents accrue to service/agent buckets only.
+    # (2026-12-23: this block was nested inside `if customer_id:` by the
+    # wave-1 edit -- every director rollup silently stopped accruing when
+    # that deployed. Found by test_director_budget; the wave's own tests
+    # missed the director dimension.)
+    director_id = _director_of_agent(agent_id)
+    if director_id:
+        dkey = _director_spend_key(director_id)
+        dbucket = ledger.setdefault(
+            dkey, {'used': 0.0, 'calls': 0, 'byMonth': {}})
+        dbucket['used'] = float(dbucket.get('used', 0) or 0) + cost
+        dbucket['calls'] = int(dbucket.get('calls', 0) or 0) + 1
+        dbucket['lastAt'] = now.isoformat()
+        dseries = dbucket.setdefault('byMonth', {})
+        dmonth = now.strftime('%Y-%m')
+        dseries[dmonth] = float(dseries.get(dmonth, 0) or 0) + cost
 
 
 def _village_spend_key(village_id):
