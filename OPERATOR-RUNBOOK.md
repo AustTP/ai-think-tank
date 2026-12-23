@@ -1007,3 +1007,16 @@ cent of it.
   monthUsed updated; cap lowered under spend -> heartbeat reply carried
   the over-cap status; cap restored. The $0.0196 of drill spend stays in
   the ledger on purpose (audit trail).
+
+### G7 slice 1: receipt marker window (2026-12-23, commit b2502408)
+The kv_spend blob's `__receipts__` key stored EVERY applied receipt id
+forever: 63,895 ids = 3.26 MB of the 4.08 MB blob, re-serialized on every
+priced call. The marker is now a rolling window of the last 1000 ids
+(`_RECEIPTS_MARKER_KEEP`, bank_parts/20_receipts.py); the
+usage_receipts.applied flag (same transaction as the projection write)
+remains the real exactly-once guard, and the window keeps the crash
+guard for the recent horizon. Legacy blobs shrink to the window on the
+next write. Live effect: 4.08 MB -> 876 KB blob, ledger read 89 ms ->
+35 ms. Next G7 slices (deferred with cause in the assessment addendum):
+per-bucket ledger rows (accrual RMWs one row instead of the merged blob)
+and a byDay retention cap (~450 buckets carry 1,399 day keys today).
