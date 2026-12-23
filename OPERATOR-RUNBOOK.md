@@ -821,3 +821,19 @@ Four holes closed, all from live incidents 2026-12-22:
   messages whose ask spawned (spawn failure re-reads next sweep); a reply
   post that fails entirely is queued and retried (3 attempts) instead of
   dropped. Reply chunking returns all-or-nothing success.
+
+### Roundtable command (2026-12-23, commit ec9a1256)
+
+Bounded multi-worker tables in Slack. In any card or conversation thread the
+operator (human) replies:
+
+    roundtable: ada iris
+    Should we close task-235 or re-card it? Context...
+
+Each named worker answers once (posted prefixed with their id, answers in
+parallel, no worker sees another's answer), then ONE synthesis turn by the
+first named worker (or the conversation thread's agent) posts a verdict.
+Caps: 4 workers (overflow stated in-thread, never silently dropped),
+1200 tokens per turn, hard kill at the shared 3x bound, failures recorded
+as their own line so synthesis still fires. No cross-replies by design --
+free multi-worker chat stays in village mail.
