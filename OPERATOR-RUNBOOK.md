@@ -876,3 +876,21 @@ Mechanism notes learned here:
 - The tank's other mechanism is unchanged: nothing auto-closes issue
   cards on task completion; keep the surface honest by closing on the
   same visit that lands the work.
+
+### Terminal-task auto-close (2026-12-23, commit 56aa0d63)
+The 1,229-card corpse class is now structurally closed: any task reaching a
+terminal state resolves its linked issue card in the same mutation.
+- `sim.resolve_issue_for_task(state, task, status)` in
+  100__pending_work_requests.py -- idempotent, best-effort, missing linkage
+  is a silent None. Success -> `done`, pipeline-reject/cancel -> `closed`.
+- Hooked at all three terminal sites: `finish_task` success (050),
+  `_release_agent_after_failure` (070), operator card cancel (397).
+- The still-no-auto-close class: completion-REFUSED tasks ('failed' with a
+  pending repair child) deliberately stay open -- they are not terminal.
+- The board floor is now zero orphans: land work, card closes itself.
+  Human closing cards after the fact remains for operator overrides only.
+- Pre-existing test failures (not from this change, verified on a stashed
+  clean tree): test_operator_freeze_lift_admits_minting,
+  RssWatermark::test_watermark_from_cgroup_limit, and
+  test_specialist_flash_pick_inert_for_vp_seat (full-run order pollution;
+  passes standalone).
