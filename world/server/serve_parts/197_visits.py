@@ -75,7 +75,7 @@ def _ensure_visits_table():
 
 def _ensure_registry_columns():
     with _db() as conn:
-        for col in ('launchd_label', 'db_url'):
+        for col in ('launchd_label', 'db_url', 'disabled'):
             try:
                 conn.execute(f'ALTER TABLE villages_registry'
                              f' ADD COLUMN {col} TEXT')

@@ -137,6 +137,9 @@ def _any_available_including_off_duty(state):
 def _eligible_candidates(state, include_off_duty):
     """Port of tasks.js assignTaskViaJev's candidate filter: non-admin, not
     busy/task/pairWith, and (unless include_off_duty) not off-duty.
+    A QUARANTINED agent is never a candidate (G4 kill switch, 2026-12-23):
+    the operator's flag is the assignment authority, so quarantined agents
+    are skipped before the off-duty wake check, not merely deprioritized.
     Returns list of agent ids in roster order (deterministic base for RR)."""
     roster = state.get('agentRoster') or []
     agents = state.get('agents') or {}
@@ -146,6 +149,8 @@ def _eligible_candidates(state, include_off_duty):
             continue
         a = agents.get(d.get('id'))
         if not a or a.get('busy') or a.get('task') or a.get('pairWith'):
+            continue
+        if a.get('quarantined'):
             continue
         if not include_off_duty and a.get('offDuty'):
             continue

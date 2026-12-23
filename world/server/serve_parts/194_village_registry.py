@@ -39,6 +39,42 @@ def _ensure_village_registry_table():
         conn.execute(
             'CREATE INDEX IF NOT EXISTS idx_villages_registry_hb'
             ' ON villages_registry (last_heartbeat_at)')
+        # G4 kill switch (2026-12-23): a DISABLED village gets no relay
+        # cards and no directives, and its heartbeat reply carries
+        # enabled=false so its own sim pauses. ''/'0'/NULL = enabled.
+        for col in ('launchd_label', 'db_url', 'disabled'):
+            try:
+                conn.execute(f'ALTER TABLE villages_registry'
+                             f' ADD COLUMN {col} TEXT')
+            except Exception:
+                pass  # column already exists
+
+
+def _village_disabled(village_id):
+    """True when the village's registry row carries a truthy `disabled`
+    flag. Unknown row / unavailable store reads as ENABLED: the absence of
+    a disabled decision never blocks a healthy village."""
+    from serve import _ensure_registry_columns
+    try:
+        with _db() as conn:
+            row = conn.execute(
+                'SELECT disabled FROM villages_registry WHERE id = ?',
+                (village_id,)).fetchone()
+        if not row:
+            return False
+        return str(row[0] or '').strip().lower() in ('1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
+def _set_village_disabled(village_id, disabled):
+    from serve import _ensure_registry_columns
+    with _db() as conn:
+        _ensure_registry_columns()
+        cur = conn.execute(
+            'UPDATE villages_registry SET disabled = ? WHERE id = ?',
+            ('1' if disabled else '0', village_id))
+        return cur.rowcount > 0
 
 
 def _heartbeat_token_ok(request: Request) -> bool:
@@ -167,7 +203,10 @@ async def village_heartbeat(village_id: str, request: Request):
                     save_state_to_db(state)
         except Exception:
             pass  # intake is best-effort; the heartbeat itself already landed
-    return {'ok': True}
+    # Kill switch rides the same reply the village already waits on: a
+    # disabled village's loop sees enabled=false and pauses its own sim
+    # (105_village_mode) -- the parent's doors are closed anyway.
+    return {'ok': True, 'enabled': not _village_disabled(village_id)}
 
 
 @app.get('/api/villages/registry')
@@ -182,8 +221,9 @@ async def village_registry_view(request: Request):
     with _db() as conn:
         for r in conn.execute(
                 'SELECT id, name, api_base, created_at, last_heartbeat_at,'
-                ' last_status FROM villages_registry ORDER BY id'):
+                ' last_status, disabled FROM villages_registry ORDER BY id'):
             hb = r[4]
+            disabled = str(r[6] or '').strip().lower() in ('1', 'true', 'yes', 'on')
             rows.append({
                 'id': r[0], 'name': r[1], 'apiBase': r[2],
                 'createdAt': r[3],
@@ -192,6 +232,8 @@ async def village_registry_view(request: Request):
                 'liveness': ('alive' if hb and now - hb < _REGISTRY_STALE_S
                              else 'STALE'),
                 'status': json.loads(r[5]) if r[5] else None,
+                'disabled': disabled,
+                'enabled': not disabled,
             })
     return {'villages': rows, 'staleAfterS': _REGISTRY_STALE_S}
 

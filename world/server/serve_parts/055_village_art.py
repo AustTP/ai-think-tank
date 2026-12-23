@@ -170,6 +170,17 @@ def generate_village_map(actor_id, village, theme='', mirror=True, dry_run=False
             return {**result, 'ok': False, 'error': 'the think tank spend cap is exhausted'}
         if _agent_spend_cap_exceeded(actor):
             return {**result, 'ok': False, 'error': 'your spend cap is exhausted'}
+        _cust_status = None
+        try:
+            _vid = _sim_village_for_agent(actor)
+            from integrations.bank import _customer_spend_status
+            _cust_status = _customer_spend_status(_vid) if _vid else None
+        except Exception:
+            _cust_status = None
+        if _cust_status:
+            return {**result, 'ok': False,
+                    'error': (f"customer {_cust_status['name']} has used its "
+                              f"monthly budget (${_cust_status['cap']:.2f})")}
         if quote['pixellabRemainingUsd'] is not None and quote['pixellabRemainingUsd'] < VILLAGE_ART_MIN_CREDITS_USD:
             return {**result, 'ok': False,
                     'error': (f'PixelLab has ${quote["pixellabRemainingUsd"]:.2f}; '

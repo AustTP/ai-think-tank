@@ -230,6 +230,13 @@ async def village_relay_card(village_id: str, request: Request):
     if not _village_known(village_id):
         return JSONResponse({'error': f'unknown village {village_id}'},
                             status_code=404)
+    # Kill switch (G4): a disabled village cannot pour work into the
+    # parent queue. Hard 409 with the machine-readable flag so the
+    # village loop can log it and move on.
+    from serve import _village_disabled
+    if _village_disabled(village_id):
+        return JSONResponse({'error': f'village {village_id} is disabled',
+                             'villageDisabled': True}, status_code=409)
     try:
         body = await request.json()
     except Exception:
@@ -272,6 +279,12 @@ async def village_inbox(village_id: str, request: Request):
     if not _village_known(village_id):
         return JSONResponse({'error': f'unknown village {village_id}'},
                             status_code=404)
+    # Kill switch (G4): a disabled village gets no directives. Its
+    # heartbeat already pauses its own sim.
+    from serve import _village_disabled
+    if _village_disabled(village_id):
+        return JSONResponse({'error': f'village {village_id} is disabled',
+                             'villageDisabled': True}, status_code=409)
     _register_teams_tables()
     with _db() as conn:
         rows = conn.execute(

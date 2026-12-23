@@ -170,6 +170,14 @@ async def _village_heartbeat_loop():
         if not PARENT_URL:
             continue
         await _village_fire_returns()
+        # G4 kill switch, read on the SAME beat (no second POST): the
+        # parent's heartbeat reply carries enabled=false when the operator
+        # disabled this village. The pause flag lives on the serve module
+        # where the sim's assignment break (_credits_pause_blocks_assignment)
+        # and automation_paused read it: the village stops assigning and
+        # stops minting cards, no local state write needed. A failed or
+        # dead-parent beat keeps the previous flag (fail-open at the
+        # village, fail-closed at the parent's doors).
         try:
             body = json.dumps(
                 {**_village_heartbeat_payload(),
@@ -179,8 +187,12 @@ async def _village_heartbeat_loop():
                 data=body, method='POST',
                 headers={'Content-Type': 'application/json',
                          'X-Parent-Token': token})
-            await asyncio.to_thread(
-                urllib.request.urlopen, req, None, 10)
+            with await asyncio.to_thread(
+                    urllib.request.urlopen, req, None, 10) as resp:
+                reply = json.loads(await asyncio.to_thread(resp.read))
+            import serve as _serve
+            _serve._VILLAGE_PARENT_PAUSE = \
+                (reply or {}).get('enabled') is False
         except Exception:
             pass  # the parent being down must never take the village down
         # Consume the parent -> village outbox: org directives for THIS

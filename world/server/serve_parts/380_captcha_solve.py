@@ -520,6 +520,10 @@ async def sublow_inference(request: Request):
         agent_id, model, grant['id'], True, 'sublow')
     if _dir_blocked:
         return _dir_blocked
+    _cust_blocked = _customer_budget_gate(
+        agent_id, model, grant['id'], True, 'sublow')
+    if _cust_blocked:
+        return _cust_blocked
     if task_id and _task_budget_exhausted(task_id):
         spent, attempts = _task_budget_spent(task_id)
         log_action(agent_id, 'sublow_task_budget_blocked',
@@ -734,6 +738,10 @@ async def jev_inference(request: Request):
         agent_id, model, grant['id'], True, 'jev')
     if _dir_blocked:
         return _dir_blocked
+    _cust_blocked = _customer_budget_gate(
+        agent_id, model, grant['id'], True, 'jev')
+    if _cust_blocked:
+        return _cust_blocked
     if task_id and _task_budget_exhausted(task_id):
         spent, attempts = _task_budget_spent(task_id)
         log_action(agent_id, 'jev_task_budget_blocked',

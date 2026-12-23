@@ -1,0 +1,156 @@
+"""Pilot customers in the bank (bank_parts/40_customers.py, G1/G5).
+
+1. A priced call carrying a customer village accrues a `__customer__/<id>`
+   rollup (byDay series, month slice readable), and the rollup never counts
+   against any shared cap total.
+2. `_customer_spend_status` trips exactly when the month's spend crosses
+   the customer's budget; a paused/unknown/poorly-formed record never blocks.
+3. Revenue books inbound; deliverables ledger records a sha256 anchor.
+"""
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
+
+import serve  # noqa: E402
+from integrations import bank  # noqa: E402
+
+_CUSTOMER = {
+    'id': 'acme',
+    'name': 'Acme LLP',
+    'villageId': 'south',
+    'status': 'active',
+    'budgetMonthUsd': 10.0,
+}
+
+_STATE = {
+    'agentRoster': [],
+    'agents': {},
+    'pilotCustomers': {'acme': dict(_CUSTOMER)},
+}
+
+
+def _fresh_state():
+    return json.loads(json.dumps(_STATE))
+
+
+def _ledger():
+    return bank._spend_ledger_read()
+
+
+class PilotBankTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        db_file = os.path.join(self.tmp.name, 'pilot_bank.db')
+        ctx = mock.patch.object(serve, 'DB_PATH', db_file)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        # Receipts path uses serve._db -> the same patched DB_PATH.
+        self.addCleanup(self.tmp.cleanup)
+        bank._RECEIPTS_REPLAYED['done'] = True
+        bank.pilot_customer_cache_invalidate()
+        # Deterministic customer map: no other pilot state in this test file.
+        ctx_state = mock.patch.object(serve, 'get_state_from_db',
+                                      create=True,
+                                      side_effect=lambda *a, **k: _fresh_state())
+        ctx_state.start()
+        self.addCleanup(ctx_state.stop)
+
+    def test_customer_rollup_accrues_for_village(self):
+        bank._accrue_spend('m', 0.010, village_id='south', agent_id='a1')
+        ledger = _ledger()
+        self.assertAlmostEqual(
+            ledger['__customer__/acme']['used'], 0.010, places=9)
+        self.assertAlmostEqual(
+            ledger['__village__/south']['used'], 0.010, places=9)
+        self.assertAlmostEqual(
+            ledger['__agent__/a1']['used'], 0.010, places=9)
+        self.assertAlmostEqual(
+            ledger['m']['used'], 0.010, places=9)
+
+    def test_customer_bucket_excluded_from_cap_totals(self):
+        v = {'__customer__/acme': {'used': 3.0, 'calls': 2}}
+        self.assertFalse(bank._is_tracked_service_bucket('__customer__/acme',
+                                                        v['__customer__/acme']))
+        self.assertEqual(bank._spend_cap_tracked_total(v), 0.0)
+
+    def test_month_gate_trips_at_budget(self):
+        # Two calls: 2 + 9 = 11 against a 10.0 cap; the status fires on the
+        # month slice only.
+        bank._accrue_spend('m', 2.0, village_id='south')
+        bank._accrue_spend('m', 9.0, village_id='south')
+        status = bank._customer_spend_status('south')
+        self.assertIsNotNone(status)
+        self.assertEqual(status['customerId'], 'acme')
+        self.assertEqual(status['cap'], 10.0)
+        self.assertGreaterEqual(status['used'], 10.0)
+
+    def test_gate_silent_under_budget(self):
+        bank._accrue_spend('m', 1.0, village_id='south')
+        self.assertIsNone(bank._customer_spend_status('south'))
+
+    def test_gate_silent_for_unknown_village(self):
+        self.assertIsNone(bank._customer_spend_status('atlantis'))
+
+    def test_paused_customer_never_blocks(self):
+        paused = _fresh_state()
+        paused['pilotCustomers']['acme']['status'] = 'paused'
+        bank.pilot_customer_cache_invalidate()
+        with mock.patch.object(
+                serve, 'get_state_from_db',
+                side_effect=lambda *a, **k: paused):
+            bank._accrue_spend('m', 5.0, village_id='south')
+            self.assertIsNone(bank._customer_spend_status('south'))
+
+    def test_daily_series_keys_roll_monthly(self):
+        bank._accrue_spend('m', 1.0, village_id='south')
+        series = _ledger()['__customer__/acme']['byDay']
+        self.assertEqual(len(series), 1)
+        key = next(iter(series))
+        self.assertEqual(len(key), 10)  # YYYY-MM-DD
+
+    def test_revenue_books_inbound(self):
+        rid = bank._record_customer_revenue('acme', 100.0, kind='invoice',
+                                            note='2026-12 subscription')
+        self.assertTrue(rid)
+        self.assertAlmostEqual(bank._customer_revenue_total('acme'), 100.0,
+                               places=2)
+        rows = bank._list_customer_revenue('acme')
+        self.assertEqual(rows[0]['kind'], 'invoice')
+
+    def test_revenue_refuses_garbage(self):
+        self.assertIsNone(bank._record_customer_revenue('', 5.0))
+        self.assertIsNone(bank._record_customer_revenue('acme', -1.0))
+        self.assertIsNone(bank._record_customer_revenue('acme', 'x'))
+
+    def test_deliverable_hash_anchor(self):
+        import hashlib
+        rec = bank._record_customer_deliverable(
+            'acme', 'clients/acme/digest.md', 'digest body v1', 'ada')
+        self.assertTrue(rec)
+        self.assertEqual(rec['sha256'],
+                         hashlib.sha256(b'digest body v1').hexdigest())
+        rows = bank._list_customer_deliverables('acme')
+        self.assertEqual(rows[0]['path'], 'clients/acme/digest.md')
+        self.assertEqual(rows[0]['agentId'], 'ada')
+
+    def test_customer_view_shows_budget_and_totals(self):
+        bank._accrue_spend('m', 1.5, village_id='south')
+        bank._record_customer_revenue('acme', 25.0)
+        view = bank._pilot_customers_view()
+        self.assertEqual(len(view), 1)
+        row = view[0]
+        self.assertEqual(row['id'], 'acme')
+        self.assertAlmostEqual(row['monthUsed'], 1.5, places=2)
+        self.assertAlmostEqual(row['revenueTotal'], 25.0, places=2)
+        self.assertEqual(row['status'], 'active')
+
+
+if __name__ == '__main__':
+    unittest.main()

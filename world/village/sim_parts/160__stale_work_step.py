@@ -16,6 +16,16 @@ def _credits_pause_blocks_assignment():
     route check per pass and fires the moment a circuit closes -- the effective
     retry cadence is the providers' own minute windows, not the sim tick.
     Player cards are exempt upstream (they need no model work to deliver)."""
+    # G4 village kill switch (2026-12-23): the parent has DISABLED this
+    # village, so its sim assigns nothing at all -- not even player-exempt
+    # paths, which the disabled branch belongs ahead of by design. The
+    # heartbeat loop owns the flag; unknown/unset reads unpaused.
+    try:
+        import serve as _serve
+        if getattr(_serve, '_VILLAGE_PARENT_PAUSE', False):
+            return True
+    except Exception:
+        pass
     try:
         import serve
         if not serve.credits_pause_active_any():

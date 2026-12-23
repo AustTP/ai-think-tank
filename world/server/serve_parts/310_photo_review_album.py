@@ -791,6 +791,13 @@ async def chat(request: Request):
                                          authorized, 'chat')
     if _dir_blocked:
         return _dir_blocked
+    # Per-customer spend gate (pilot economics, G1/G5): a pilot customer's
+    # village draws on its OWN monthly budget; exhausting it pauses that
+    # village's calls only. Same shape/position as the director gate.
+    _cust_blocked = _customer_budget_gate(agent_id, model, service,
+                                          authorized, 'chat')
+    if _cust_blocked:
+        return _cust_blocked
     # MeterRouter: cap the call against the task's *remaining* money and, on a
     # nearly-spent non-code card, fall back to a cheaper tier. Runs after all
     # hard gates so a blocked call is never re-priced into a permitted one.

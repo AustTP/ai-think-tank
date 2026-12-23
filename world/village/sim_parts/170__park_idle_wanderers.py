@@ -127,9 +127,21 @@ def _disperse_door_mouth_loiterers(state, doors=None, now_ms=None):
 
 def automation_paused(state):
     """True when the operator has put the tank in drain/idle mode. Automatic
-    card factories must not refill an empty board while this is set."""
+    card factories must not refill an empty board while this is set.
+    Also true when the PARENT has disabled this village (G4 kill switch,
+    2026-12-23): the heartbeat loop (105_village_mode) flips
+    serve._VILLAGE_PARENT_PAUSE from the parent's reply, so the village
+    stops minting cards without the operator touching local state.
+    In the parent process the attribute is never set and the check costs
+    one getattr."""
     mode = str(((state or {}).get('automation') or {}).get('mode') or '').lower()
-    return mode in ('drain', 'idle', 'paused', 'off', 'manual')
+    if mode in ('drain', 'idle', 'paused', 'off', 'manual'):
+        return True
+    try:
+        import serve as _serve
+        return bool(getattr(_serve, '_VILLAGE_PARENT_PAUSE', False))
+    except Exception:
+        return False
 
 
 def _feature_affinity(state, agent_id, pick):
@@ -812,6 +824,12 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
     if (pick.get('taskType') in governance.CODE_TASK_TYPES
             and not pick.get('reviewOf') and pinned
             and not governance.may_work_code(state, pinned)):
+        pinned = None
+    # G4 quarantine (2026-12-23): a pin to a quarantined agent never lands
+    # -- the assignment authority is the operator's flag, not the pin.
+    # Dropping the pin lets the round-robin below pick an eligible body and
+    # the card does not strand on an agent the operator pulled.
+    if pinned and (agents.get(pinned) or {}).get('quarantined'):
         pinned = None
     # Sprint staffing: a pin to someone OUTSIDE the sprint's worker pool is
     # dropped -- strict staffing wins over the soft reassignment pin (a card

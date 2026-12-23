@@ -709,9 +709,19 @@ async def write_library_file(request: Request):
     target = _safe_library_path(write_rel)
     if not target:
         return JSONResponse({'error': 'invalid path'}, status_code=400)
+    # Resale gate (492_pilot_bank_api, G2/G3/G8, only for clients/ paths):
+    # injection flags refuse outright, the licensing checklist refuses
+    # unlicensable output, and both burn zero cycles on any other namespace.
+    _resale_block = _pilot_delivery_gate(agent_id, write_rel, content,
+                                         source, authorized)
+    if _resale_block is not None:
+        return _resale_block
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, 'w') as f:
         f.write(content[:200_000])
+    # G2: a passed client write is hashed into the customer deliverables
+    # ledger. Best-effort; the write itself already succeeded.
+    _pilot_record_delivery(agent_id, write_rel, content)
     log_action(agent_id, 'library_write', {'path': write_rel, 'bytes': len(content), 'source': source}, authorized=authorized)
     # A report-lane card closes on task.reportPath + note, but the write used
     # to land here and vanish: the task kept reportPath=None, the completion

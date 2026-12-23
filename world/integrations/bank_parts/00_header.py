@@ -120,7 +120,8 @@ def _accrue_spend(service, cost, village_id=None, agent_id=None):
         pass  # receipt audit must never break a real call
     try:
         _apply_spend_buckets(ledger, service, cost, village_id, agent_id,
-                             datetime.datetime.now(datetime.timezone.utc))
+                             datetime.datetime.now(datetime.timezone.utc),
+                             customer_id=_pilot_customer_for_village(village_id))
         if receipt_id:
             ledger.setdefault(_RECEIPTS_LEDGER_KEY, {})[receipt_id] = f'{cost:.9f}'
         _serve._spend_ledger_write(ledger)
@@ -132,8 +133,16 @@ def _accrue_spend(service, cost, village_id=None, agent_id=None):
         pass
 
 
-def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now):
-    """Mutate a ledger dict with one priced call. Pure; no DB access."""
+def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now,
+                         customer_id=None):
+    """Mutate a ledger dict with one priced call. Pure; no DB access.
+    A CUSTOMER dimension rides along when `customer_id` is given (a pilot
+    customer's village): the cost also lands in `__customer__/<id>` (with its
+    own byDay series like the agent rollup) so a per-customer monthly budget
+    cap can be enforced. Resolved before this call by `_accrue_spend` via
+    `_pilot_customer_for_village`; the receipts-replay path in 20_receipts
+    passes None and the dimension is simply absent for replayed rows (same
+    tolerance the pre-agent-era receipts have)."""
     bucket = ledger.setdefault(service, {'used': 0.0, 'calls': 0})
     bucket['used'] = float(bucket.get('used', 0) or 0) + cost
     bucket['calls'] = int(bucket.get('calls', 0) or 0) + 1
@@ -157,6 +166,14 @@ def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now):
         abucket['lastAt'] = now.isoformat()
         aseries = abucket.setdefault('byDay', {})
         aseries[day] = float(aseries.get(day, 0) or 0) + cost
+    if customer_id:
+        ckey = _customer_spend_key(customer_id)
+        cbucket = ledger.setdefault(ckey, {'used': 0.0, 'calls': 0})
+        cbucket['used'] = float(cbucket.get('used', 0) or 0) + cost
+        cbucket['calls'] = int(cbucket.get('calls', 0) or 0) + 1
+        cbucket['lastAt'] = now.isoformat()
+        cseries = cbucket.setdefault('byDay', {})
+        cseries[day] = float(cseries.get(day, 0) or 0) + cost
         # A DIRECTOR dimension rides along on every agent call: the cost also
         # lands in `__director__/<director_id>` so each director's team burn
         # is visible at the bank and a per-director monthly ceiling can be
@@ -476,7 +493,7 @@ def _spend_cap_period():
     return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m')
 
 
-_ROLLUP_BUCKET_PREFIXES = ('__village__/', '__agent__/', '__director__/', '__provider__/', '__receipts__')
+_ROLLUP_BUCKET_PREFIXES = ('__village__/', '__agent__/', '__director__/', '__provider__/', '__customer__/', '__receipts__')
 
 
 def _is_tracked_service_bucket(key, value):
