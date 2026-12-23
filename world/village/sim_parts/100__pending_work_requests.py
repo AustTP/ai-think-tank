@@ -751,6 +751,28 @@ def set_issue_status(state, key, status):
     return issue
 
 
+def resolve_issue_for_task(state, task, status='done'):
+    """Terminal-task side effect: a task that reaches a terminal state resolves
+    its linked issue card (the 2026-12-23 close-out lesson -- 1,229 orphan
+    cards existed because nothing ever did this). Success maps to `done`,
+    cancellation/rejection to `closed`; the caller decides which.
+
+    Idempotent and best-effort: a missing or malformed linkage, or an unknown
+    key, must never break the task path that called it."""
+    try:
+        key = (task or {}).get('issueKey')
+        if not key:
+            return None
+        issue = (state.get('issues') or {}).get(key)
+        if not issue:
+            return None
+        if (issue.get('status') or 'open') == status:
+            return issue
+        return set_issue_status(state, key, status)
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Director-gated player escalation. When an agent decides a task genuinely can't
 # proceed without the player, it does NOT message you directly -- it files a

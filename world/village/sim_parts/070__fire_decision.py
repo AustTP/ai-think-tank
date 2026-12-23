@@ -1516,6 +1516,10 @@ def _release_agent_after_failure(state, agent_id, task):
         # rejected it" from "still in flight" -- without this, 290 failed
         # attempts read as a slow colony.
         task['_pipelineFailedAt'] = int(time.time() * 1000)
+        # Surface honesty (2026-12-23): the pipeline rejected this work, the
+        # attempt is over -- the linked issue card closes with it instead of
+        # sitting open forever behind an archived task.
+        resolve_issue_for_task(state, task, 'closed')
         try:
             from serve import log_action
             log_action(agent_id, 'task_auto_closed',

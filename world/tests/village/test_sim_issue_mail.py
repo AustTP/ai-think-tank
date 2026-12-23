@@ -202,3 +202,68 @@ class CardAppealMailReply(unittest.TestCase):
         req = state['backlogRequests'][0]
         self.assertEqual(req['status'], 'pending')
         self.assertIn('Safari', req['appeal'])
+
+
+class TerminalTaskResolvesIssue(unittest.TestCase):
+    """Surface honesty (2026-12-23): a task reaching a terminal state resolves
+    its linked issue card in the same mutation. Nothing auto-closed issue
+    cards for six weeks of tank life; 1,229 orphan cards were the result."""
+
+    def _state_with_issue(self):
+        harness = IssueReporterMail()
+        return harness._issue()
+
+    def test_done_resolution_mails_once_and_is_idempotent(self):
+        state, issue = self._state_with_issue()
+        task = {'id': 'task-1', 'issueKey': issue['key']}
+        resolved = sim.resolve_issue_for_task(state, task, 'done')
+        self.assertEqual(resolved['status'], 'done')
+        again = sim.resolve_issue_for_task(state, task, 'done')
+        self.assertEqual(again['status'], 'done')
+        mail = state['agents']['rep'].get('mailbox') or []
+        self.assertEqual([m['kind'] for m in mail], ['issue_done'])
+
+    def test_failed_pipeline_resolution_closes(self):
+        state, issue = self._state_with_issue()
+        task = {'id': 'task-2', 'issueKey': issue['key'],
+                '_pipelineFailedAt': 1}
+        sim.resolve_issue_for_task(state, task, 'closed')
+        self.assertEqual(
+            (state['issues'][issue['key']] or {}).get('status'), 'closed')
+        mail = state['agents']['rep'].get('mailbox') or []
+        self.assertEqual([m['kind'] for m in mail], ['issue_closed'])
+
+    def test_unkeyed_or_unknown_linkage_is_silent_none(self):
+        state, _issue = self._state_with_issue()
+        self.assertIsNone(sim.resolve_issue_for_task(state, {'id': 'x'}))
+        self.assertIsNone(sim.resolve_issue_for_task(
+            state, {'issueKey': 'DEV-9999'}))
+        self.assertIsNone(sim.resolve_issue_for_task(state, None))
+        self.assertIsNone(sim.resolve_issue_for_task(
+            state, {'issueKey': None}))
+        self.assertEqual(state['agents']['rep'].get('mailbox') or [], [])
+
+    def test_malformed_state_fails_soft(self):
+        state, issue = self._state_with_issue()
+        broken = dict(state)
+        broken['issues'] = None
+        self.assertIsNone(sim.resolve_issue_for_task(
+            broken, {'issueKey': issue['key']}, 'done'))
+
+    def test_release_after_failure_resolves_linked_issue(self):
+        state, issue = self._state_with_issue()
+        task = {'id': 'task-3', 'title': 'Ship the thing',
+                'issueKey': issue['key'], 'status': 'working'}
+        state['agents']['rep']['task'] = 'task-3'
+        state.setdefault('tasks', {})['task-3'] = task
+        count_before = len(state['agents']['rep'].get('mailbox') or [])
+        sim._release_agent_after_failure(state, 'rep', task)
+        self.assertEqual(task.get('status'), 'done')
+        self.assertEqual((state['issues'][issue['key']] or {}).get('status'),
+                         'closed')
+        mail = state['agents']['rep'].get('mailbox') or []
+        self.assertEqual(len(mail), count_before + 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

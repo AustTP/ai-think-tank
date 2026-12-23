@@ -1458,6 +1458,9 @@ def finish_task(state, agent_id, grid=None):
             # the SM's auto-unblock so the cards waiting on this work free up.
             _auto_clear_dependency_blocks(state, task.get('id'),
                                           now_ms=int(time.time() * 1000))
+            # Surface honesty (2026-12-23): the issue card that minted this
+            # work closes itself on success, instead of haunting the board.
+            resolve_issue_for_task(state, task, 'done')
     # W1: a PAIR task's navigator rides along on the driver's task -- when the
     # driver finishes, release her too (pairWith/pairTaskId/busy/inRoom) so she
     # doesn't sit busy at the shared desk forever after the work shipped.

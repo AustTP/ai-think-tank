@@ -144,6 +144,13 @@ async def cancel_task_card(task_id: str, request: Request):
     for sweep in ('_contentInFlight', '_peerRepairPending'):
         task.pop(sweep, None)
     _append_card_event(task, 'operator_cancel', reason, actor)
+    # Surface honesty (2026-12-23): cancelling the card closes its linked
+    # issue in the same visit, so the board never trails the work ledger.
+    try:
+        import sim as _card_sim
+        _card_sim.resolve_issue_for_task(state, task, 'closed')
+    except Exception:
+        pass  # the card cancel itself is already committed above
     # Owner direction 2026-12-11 (taste from real-world outcomes): the
     # operator's own close decisions are the most authentic taste signal the
     # tank has before a revenue surface exists. Record the cancel in the
