@@ -111,3 +111,17 @@ per gap, what was implemented the same day, with the honest remainder.
 All green; the two remaining reds (RssWatermark cgroup test,
 operator-freeze-lift order pollution) fail identically on clean main and
 predate this wave.
+
+## G7 addendum (2026-12-23, later same day)
+
+* Shipped: the ledger's applied-receipt marker no longer grows with
+  history (rolling window of the last 1000 ids). Live: blob 4.08 MB ->
+  876 KB, read 89 ms -> 35 ms. The structural items (one kv_spend row,
+  O(N) tick, ~24 concurrent runs) stand as assessed; per-bucket rows and
+  a byDay retention cap are the named next slices.
+* Also shipped (was not in the original gap list): the spun-out-village
+  spend loop. A village's priced calls now reach the parent's customer
+  ledger over the heartbeat channel (outbox flush, idempotent receipts,
+  budget status in the heartbeat reply, gate fallback), so per-customer
+  budgets are enforced for remote villages too, with the kill-switch
+  pattern's one-beat staleness.
