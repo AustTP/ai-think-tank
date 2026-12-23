@@ -25,9 +25,15 @@ const SCREENS = {
   ],
   decisions: [{ query: 'decisions', render: null }],
   activity: [{ query: 'actions', render: null }],
+  spend: [
+    { query: 'spend-burning', render: renderSpendBurning },
+    { query: 'spend-teams', render: null },
+    { query: 'spend-events', render: null },
+  ],
   health: [
     { query: 'counts', render: renderCounts, after: renderHealth },
   ],
+  memory: [{ query: 'memory-turns', render: renderMemoryTurns }],
 };
 
 /* Village switcher: each village is its own serve process + DB on the
@@ -389,6 +395,112 @@ function renderConfirmations(panel) {
     card.appendChild(actions);
     panel.body.appendChild(card);
   });
+}
+
+/* --- spend: where the model money is going --- */
+function usd(v) {
+  const n = +v;
+  if (!isFinite(n)) return '—';
+  return '$' + (n >= 1 ? n.toFixed(2) : n.toFixed(4));
+}
+
+function renderSpendBurning(panel) {
+  panel.body.textContent = '';
+  const rows = panel.rows || [];
+  const totalOwn = rows.reduce((s, r) => s + (+r.ownSpendUsd || 0), 0);
+  const totalStory = rows.reduce((s, r) => s + (+r.storySpendUsd || 0), 0);
+  const tiles = el('div', 'tiles');
+  const tilesDef = [
+    [usd(totalOwn + totalStory), 'live spend', ''],
+    [String(rows.length), 'cards burning', rows.length > 8 ? 'warn' : ''],
+    [usd(Math.max(0, ...rows.map((r) => +r.ownSpendUsd || 0))),
+      'hottest card', ''],
+  ];
+  tilesDef.forEach(([num, label, cls]) => {
+    const tile = el('div', 'tile' + (cls ? ' tile-' + cls : ''));
+    tile.appendChild(el('div', 'num', num));
+    tile.appendChild(el('div', 'label', label));
+    tiles.appendChild(tile);
+  });
+  panel.body.appendChild(tiles);
+  if (!rows.length) {
+    panel.body.appendChild(el('p', 'muted', 'no live card is spending'));
+    return;
+  }
+  const table = el('table', 'grid');
+  const thead = el('thead');
+  ['card', 'assigned', 'team', 'status', 'own $', 'story $', 'calls']
+    .forEach((c) => thead.appendChild(el('th', null, c)));
+  table.appendChild(thead);
+  const tbody = el('tbody');
+  rows.forEach((r) => {
+    const tr = el('tr');
+    [String(r.title || r.id || '').slice(0, 70), r.assignedTo || '—',
+      r.teamId || '—', r.status || '—', usd(r.ownSpendUsd),
+      usd(r.storySpendUsd), String(r.calls ?? '')].forEach((v) => {
+      tr.appendChild(el('td', null, v));
+    });
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  panel.body.appendChild(table);
+}
+
+/* --- memory: replay ask-lane conversations --- */
+let memorySessionFilter = '';
+
+function sessionLabel(s) {
+  // 'slack-vp:nora' -> nora, 'rt:C1:10.0:11.0' -> roundtable, 'player-ask:any' -> player-ask
+  const known = ['slack-vp:', 'slack-team:', 'player-ask:'];
+  for (const prefix of known) {
+    if (s.startsWith(prefix)) return s.slice(prefix.length);
+  }
+  if (s.startsWith('rt-synth:') || s.startsWith('rt:')) return 'roundtable';
+  return s;
+}
+
+function renderMemoryTurns(panel) {
+  panel.body.textContent = '';
+  const rows = (panel.rows || []).slice().reverse(); // oldest first
+  const sessions = [];
+  rows.forEach((r) => {
+    if (sessions.indexOf(r.sessionId) < 0) sessions.push(r.sessionId);
+  });
+  if (!sessions.length) {
+    panel.body.appendChild(el('p', 'muted',
+      'no ask-lane turns recorded yet'));
+    return;
+  }
+  const controls = el('div', 'meta');
+  const select = el('select');
+  select.style.cssText = 'min-width:220px;background:#0c131b;color:inherit;' +
+    'border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit';
+  sessions.forEach((s) => {
+    const opt = el('option', null, `${sessionLabel(s)} (${s})`);
+    opt.value = s;
+    select.appendChild(opt);
+  });
+  if (memorySessionFilter && sessions.includes(memorySessionFilter)) {
+    select.value = memorySessionFilter;
+  } else {
+    memorySessionFilter = sessions[0];
+  }
+  select.addEventListener('change', () => {
+    memorySessionFilter = select.value;
+    renderMemoryTurns(panel);
+  });
+  controls.appendChild(select);
+  panel.body.appendChild(controls);
+  const feed = el('div', 'memory-feed');
+  rows.filter((r) => r.sessionId === memorySessionFilter).forEach((t) => {
+    const turn = el('div', 'event mem-' + (t.role === 'user' ? 'user' : 'bot'));
+    turn.appendChild(el('b', null,
+      `${t.role === 'user' ? 'operator' : sessionLabel(t.sessionId)} · ` +
+      `turn ${t.turn}`));
+    turn.appendChild(el('div', 'detail', String(t.content || '').slice(0, 900)));
+    feed.appendChild(turn);
+  });
+  panel.body.appendChild(feed);
 }
 
 /* --- health: CI runs + realtime status --- */

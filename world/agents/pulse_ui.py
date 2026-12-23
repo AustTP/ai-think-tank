@@ -86,6 +86,11 @@ footer{color:var(--muted);font-size:11px;margin-top:18px}
       <div id="events" class="empty">Loading...</div>
     </section>
     <section>
+      <h2>Failure surface</h2>
+      <div class="meta" style="margin-bottom:10px">what the village scan sees, windowed by freshness (12h)</div>
+      <div id="failsurf" class="empty">Loading...</div>
+    </section>
+    <section>
       <h2>Work board</h2>
       <div class="meta" style="margin-bottom:10px">
         <span class="grouptoggle">Group by:
@@ -446,6 +451,37 @@ async function loadTrace() {
     events.forEach(x => box.appendChild(traceRow(x)));
   } catch (e) { box.className='empty'; box.textContent = e.message; }
 }
+async function loadFailSurface() {
+  const box = $('failsurf');
+  box.textContent = '';
+  try {
+    const d = await getJSON('/api/ops/failures?hours=12');
+    let any = (d.executeBlocks && d.executeBlocks.length) ||
+              d.classifierUnavailable || d.failedActions ||
+              (d.healthAlerts && d.healthAlerts.length);
+    if (!any) { box.className='empty'; box.textContent = 'Surface is clean over 12h — that is a real result.'; return; }
+    box.className='';
+    const head = el('div','meta');
+    head.appendChild(el('span','badge','failed actions: '+(d.failedActions||0)));
+    head.appendChild(el('span','badge','classifier unavailable: '+(d.classifierUnavailable||0)));
+    box.appendChild(head);
+    (d.executeBlocks||[]).forEach(b => {
+      const row = el('div','event');
+      row.appendChild(el('b',null,'x'+b.count));
+      row.appendChild(el('div','detail',b.pattern));
+      box.appendChild(row);
+    });
+    (d.healthAlerts||[]).forEach(a => {
+      const row = el('div','event');
+      row.appendChild(el('b',null,(a.severity||'?')+' · '+(a.category||'?')+' · '+a.ageHours+'h ago'));
+      row.appendChild(el('div','detail',String(a.message||'').slice(0,220)));
+      box.appendChild(row);
+    });
+  } catch (e) {
+    box.className='empty';
+    box.textContent = (e && e.message) ? e.message : 'failure surface unavailable';
+  }
+}
 async function refresh() {
   $('error').textContent='';
   try {
@@ -460,6 +496,7 @@ async function refresh() {
   await loadAgents();
   await loadRoster();
   await loadTrace();
+  await loadFailSurface();
 }
 $('sessStart').addEventListener('click', async () => {
   const agentId = ($('sessAgent').value || '').trim();

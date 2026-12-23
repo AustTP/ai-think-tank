@@ -187,3 +187,10 @@ td.clickable, .clickable { cursor: pointer; color: var(--accent); }
   #topbar h1 { font-size: 12px; }
   table.grid { font-size: 11px; }
 }
+
+/* --- memory conversation replay (2026-12-23) --- */
+.memory-feed { max-height: 560px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.memory-feed .event { border-left: 2px solid var(--line); padding: 6px 0 6px 10px; }
+.memory-feed .event b { color: var(--text); }
+.memory-feed .event .detail { white-space: pre-wrap; color: var(--text); font-size: 12px; margin-top: 4px; }
+.mem-bot { border-left-color: var(--accent) !important; }
