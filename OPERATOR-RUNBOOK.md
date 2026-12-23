@@ -894,3 +894,47 @@ terminal state resolves its linked issue card in the same mutation.
   RssWatermark::test_watermark_from_cgroup_limit, and
   test_specialist_flash_pick_inert_for_vp_seat (full-run order pollution;
   passes standalone).
+
+## 2026-12-23 (second entry)
+
+### Pilot-readiness wave 1 (commit e50fec9a)
+Assessment: library/assessment/commercial-readiness-2026-12-23/ (gaps
+G1-G8), disposition addendum: gap-remediation-wave1.md in the same dir.
+What operators gain:
+
+- Pilot customer registry: GET/POST /api/pilot/customers,
+  POST /api/pilot/customers/{id}/status, /{id}/revenue
+  (player session). Each customer: id, name, villageId,
+  budgetMonthUsd, status, libraryNs. Inbound revenue is bookkept in
+  pilot_customer_revenue (Postgres, never the state blob).
+- Per-customer cost + budget enforcement: spend from a customer's
+  village also lands in a __customer__/<id> rollup bucket of kv_spend;
+  over-budget pauses that village's model calls only (429
+  customerBudgetExhausted). Wired at /api/chat, sublow, jev lanes and
+  village art.
+- Client-library delivery gate: every /api/library/file write into
+  clients/ or villages/*/clients/ is injection-scanned, hashed into
+  pilot_customer_deliverables, and must pass the resale checklist
+  (world/core/resale_check.py: quotes, cited-URL trust bands;
+  fail-closed 409). External-source writes stay quarantined to
+  pending_review/ before the gate.
+- Village kill switch: POST /api/ops/villages/{id}/disable|enable.
+  Disabled village: relay refused, directives withheld, own sim pauses
+  itself. villages_registry.disabled column.
+- Agent quarantine: POST /api/ops/agents/{id}/quarantine|unquarantine|
+  revoke-key. Quarantine sets agents[id].quarantined (blocks assignment
+  and pins) AND wipes standing credentials (agent_keys, temp grants,
+  capability handles). All three ops endpoints are
+  confirmation-gated (428 propose/confirm flow).
+- Provisioning: tools/village_new.py now does DB init -> registry
+  register -> env file (0600, with --seed-roster/--seed-admin-ids) ->
+  optional pilot customer (--customer/--budget) -> optional launchd
+  (--launchd, macOS) -> --wait polls until heartbeat reads alive.
+
+Deferred (documented, with cause, in the addendum): G7 scale ceilings
+(kv_spend still one row; sim tick still O(N) under one lock), payment
+rails, customer download portal, per-digest source manifests, key
+rotation.
+
+Post-deploy checks: receipts replay clean (usage_receipts applied=1),
+no boot errors, new endpoints 401 without session.
