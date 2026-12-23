@@ -28,6 +28,7 @@ import asyncio
 import json
 import os
 import time
+import urllib.request
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -162,6 +163,35 @@ async def _village_fire_returns():
             pass  # the parent owns the return from here
 
 
+def _village_flush_spend_outbox(token):
+    """Empty the village's priced-call outbox into the parent's customer
+    ledger (G5 for spun-out villages). One POST per beat; on any failure
+    the outbox is kept so the next beat retries. A capped drain bounds a
+    pathological backlog; older calls beyond the cap are dropped (the
+    village's own ledger still has them)."""
+    import serve as _serve
+    outbox = getattr(_serve, '_VILLAGE_SPEND_OUTBOX', None)
+    if not outbox:
+        return 0
+    batch = list(outbox)[:500]
+    del outbox[:len(batch)]
+    try:
+        req = urllib.request.Request(
+            f'{PARENT_URL}/api/villages/{VILLAGE_ID}/spend',
+            data=json.dumps({'calls': batch}).encode(),
+            method='POST',
+            headers={'Content-Type': 'application/json',
+                     'X-Parent-Token': token})
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+        return len(batch)
+    except Exception:
+        # Refill what we drained so nothing is silently lost on a
+        # transient parent error (at the head, preserving order).
+        outbox[:0] = batch
+        return 0
+
+
 async def _village_heartbeat_loop():
     import urllib.request
     # os.environ first, then the repo .env (194's _heartbeat_token_ok
@@ -198,8 +228,15 @@ async def _village_heartbeat_loop():
             import serve as _serve
             _serve._VILLAGE_PARENT_PAUSE = \
                 (reply or {}).get('enabled') is False
+            # The parent's per-customer budget status for THIS village
+            # (G5, spun-out villages): the village's own state has no
+            # pilotCustomers map, so its gate falls back to this snapshot.
+            # Same staleness as the pause flag: at most one beat.
+            _serve._VILLAGE_CUSTOMER_BUDGET = \
+                (reply or {}).get('customerBudget') or None
         except Exception:
             pass  # the parent being down must never take the village down
+        _village_flush_spend_outbox(token)
         # Consume the parent -> village outbox: org directives for THIS
         # village's people (chief-of-staff replies, routing decisions).
         # At-most-once: the parent deletes rows as it serves them.

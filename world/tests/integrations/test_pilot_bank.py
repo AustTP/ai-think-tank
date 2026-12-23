@@ -154,3 +154,61 @@ class PilotBankTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class VillageOutboxTests(PilotBankTests):
+    """Spun-out villages queue every priced call for the parent's ledger
+    (105 flushes over the heartbeat channel)."""
+
+    def setUp(self):
+        super().setUp()
+        ctx = mock.patch.object(serve, 'VILLAGE_MODE', True, create=True)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        ctx = mock.patch.object(serve, 'PARENT_URL', 'http://parent',
+                                create=True)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.outbox = serve._VILLAGE_SPEND_OUTBOX = []
+
+    def tearDown(self):
+        serve._VILLAGE_SPEND_OUTBOX = []
+        super().tearDown()
+
+    def test_accrue_appends_call_to_outbox(self):
+        bank._accrue_spend('m', 0.005, village_id='south', agent_id='a9')
+        self.assertEqual(len(self.outbox), 1)
+        call = self.outbox[0]
+        self.assertEqual(call['service'], 'm')
+        self.assertAlmostEqual(call['cost'], 0.005)
+        self.assertEqual(call['agentId'], 'a9')
+        self.assertTrue(call['key'])  # the receipt id, for idempotent replay
+
+    def test_no_accrual_no_outbox_entry(self):
+        bank._accrue_spend('m', 0)  # zero cost: nothing recorded
+        self.assertEqual(self.outbox, [])
+
+    def test_gate_uses_heartbeat_snapshot_in_village_mode(self):
+        # No local map entry for 'west'; the heartbeat snapshot governs.
+        snap = {'customerId': 'westco', 'name': 'West LLC',
+                'villageId': 'west', 'cap': 5.0, 'used': 5.0}
+        serve._VILLAGE_CUSTOMER_BUDGET = snap
+        self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGET')
+        self.assertEqual(bank._customer_spend_status('west'), snap)
+
+    def test_gate_ignores_snapshot_for_other_village(self):
+        serve._VILLAGE_CUSTOMER_BUDGET = {
+            'customerId': 'westco', 'villageId': 'west', 'cap': 5.0,
+            'used': 5.0}
+        self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGET')
+        self.assertIsNone(bank._customer_spend_status('southport'))
+
+    def test_gate_local_map_wins_over_snapshot(self):
+        # 'south' has a local customer at 10.0 cap; a stale snapshot must
+        # not override the live local ledger.
+        serve._VILLAGE_CUSTOMER_BUDGET = {
+            'customerId': 'other', 'villageId': 'south', 'cap': 1.0,
+            'used': 1.0}
+        self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGET')
+        status = bank._customer_spend_status('south')
+        self.assertIsNone(status)  # local ledger is under the cap

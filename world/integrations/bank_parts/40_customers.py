@@ -116,16 +116,31 @@ def _customer_spend_status(village_id):
     predicate the model chokepoints consult before a call goes out.
     Returns None when the village has no customer, the customer is not
     active, or the budget is unset -- never a false block. Otherwise
-    {'customerId', 'name', 'villageId', 'cap', 'used'} with used >= cap."""
+    {'customerId', 'name', 'villageId', 'cap', 'used'} with used >= cap.
+
+    SPUN-OUT villages (2026-12-23): the village process has no
+    pilotCustomers map of its own, so when the local map has no customer
+    for this village the status falls back to the snapshot the heartbeat
+    reply carries (serve._VILLAGE_CUSTOMER_BUDGET, refreshed every beat
+    by 105 -- the same staleness as the kill-switch pause flag)."""
     import serve as _serve
     if not village_id:
         return None
     try:
         customers = _pilot_customer_map()['customers']
     except Exception:
-        return None
+        customers = {}
     cid = _pilot_customer_for_village(village_id)
     if not cid:
+        # Spun-out village fallback: the local map is empty there, so the
+        # heartbeat-carried snapshot (the parent's numbers) governs. A
+        # village with a LOCAL map entry never consults it: the live
+        # local ledger wins over a stale snapshot.
+        if getattr(_serve, 'VILLAGE_MODE', False):
+            remote = getattr(_serve, '_VILLAGE_CUSTOMER_BUDGET', None)
+            if isinstance(remote, dict) and remote.get('customerId') \
+                    and remote.get('villageId') == str(village_id):
+                return remote
         return None
     rec = customers.get(cid)
     if not isinstance(rec, dict) or str(rec.get('status') or 'active') != 'active':

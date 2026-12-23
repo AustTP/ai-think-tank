@@ -10,6 +10,7 @@
 import asyncio
 import json
 import os
+import urllib.request
 import sqlite3
 import sys
 import tempfile
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
 import serve  # noqa: E402
+from integrations import bank as bank_mod  # noqa: E402
 import sim  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
@@ -105,14 +107,35 @@ class HeartbeatTests(_DbHarness):
     def test_reply_carries_enabled_true_when_live(self):
         resp = asyncio.run(serve.village_heartbeat(
             'north', _req({'ok': True})))
-        self.assertEqual(resp, {'ok': True, 'enabled': True})
+        self.assertEqual(resp, {'ok': True, 'enabled': True,
+                                'customerBudget': None})
 
     def test_reply_carries_enabled_false_when_disabled(self):
         self.conn.execute(
             'UPDATE villages_registry SET disabled = ?', ('1',))
         self.conn.commit()
         resp = asyncio.run(serve.village_heartbeat('south', _req({'ok': True})))
-        self.assertEqual(resp, {'ok': True, 'enabled': False})
+        self.assertEqual(resp, {'ok': True, 'enabled': False,
+                                'customerBudget': None})
+
+    def test_reply_carries_customer_budget_status(self):
+        with mock.patch.object(serve, '_customer_spend_status',
+                               create=True,
+                               return_value={'customerId': 'acme',
+                                             'villageId': 'north',
+                                             'cap': 5.0, 'used': 5.0}):
+            resp = asyncio.run(serve.village_heartbeat(
+                'north', _req({'ok': True})))
+        self.assertEqual(resp['customerBudget']['customerId'], 'acme')
+
+    def test_reply_budget_failure_never_breaks_the_beat(self):
+        with mock.patch.object(serve, '_customer_spend_status',
+                               create=True,
+                               side_effect=RuntimeError('boom')):
+            resp = asyncio.run(serve.village_heartbeat(
+                'north', _req({'ok': True})))
+        self.assertEqual(resp, {'ok': True, 'enabled': True,
+                                'customerBudget': None})
 
     def test_registry_view_reports_disabled(self):
         self.conn.execute("UPDATE villages_registry SET disabled = '1'"
@@ -231,3 +254,137 @@ class AgentQuarantineTests(_DbHarness):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SpendOutboxTests(_DbHarness):
+    def _outbox(self, *calls):
+        serve._VILLAGE_SPEND_OUTBOX = list(calls)
+        self.addCleanup(setattr, serve, '_VILLAGE_SPEND_OUTBOX', [])
+        return serve._VILLAGE_SPEND_OUTBOX
+
+    def test_flush_posts_batch_and_empties_outbox(self):
+        outbox = self._outbox({'service': 'm', 'cost': 0.01, 'agentId': 'a1',
+                               'key': 'r1'})
+        posted = {}
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def _fake_urlopen(req, timeout=10):
+            posted['url'] = req.full_url
+            posted['payload'] = json.loads(req.data)
+            posted['token'] = req.get_header('X-parent-token')
+            return _Resp()
+
+        with mock.patch.object(serve, 'VILLAGE_ID', 'north', create=True), \
+                mock.patch.object(serve, 'PARENT_URL', 'http://p',
+                                  create=True), \
+                mock.patch.object(serve, 'urllib', create=True) as urlmod:
+            urlmod.request.urlopen = mock.MagicMock(
+                side_effect=_fake_urlopen)
+            urlmod.request.Request = urllib.request.Request
+            n = serve._village_flush_spend_outbox('tok')
+        self.assertEqual(n, 1)
+        self.assertTrue(posted['url'].endswith('/api/villages/north/spend'))
+        self.assertEqual(posted['payload']['calls'][0]['key'], 'r1')
+        self.assertEqual(posted['token'], 'tok')
+        self.assertEqual(outbox, [])
+
+    def test_flush_failure_refills_outbox_in_order(self):
+        outbox = self._outbox({'service': 'm', 'cost': 0.01, 'key': 'r1'},
+                              {'service': 'n', 'cost': 0.02, 'key': 'r2'})
+
+        def _boom(req, timeout=10):
+            raise OSError('parent down')
+
+        with mock.patch.object(serve, 'VILLAGE_ID', 'north', create=True), \
+                mock.patch.object(serve, 'PARENT_URL', 'http://p',
+                                  create=True), \
+                mock.patch.object(serve, 'urllib', create=True) as urlmod:
+            urlmod.request.urlopen = mock.MagicMock(side_effect=_boom)
+            urlmod.request.Request = urllib.request.Request
+            n = serve._village_flush_spend_outbox('tok')
+        self.assertEqual(n, 0)
+        self.assertEqual([c['key'] for c in outbox], ['r1', 'r2'])
+
+    def test_flush_empty_outbox_is_a_noop(self):
+        self._outbox()
+        self.assertEqual(serve._village_flush_spend_outbox('tok'), 0)
+
+
+class VillageSpendEndpointTests(_DbHarness):
+    def _call(self, body, headers=None):
+        return asyncio.run(serve.village_spend_receipt(
+            'north', _req(body, headers=headers)))
+
+    def test_requires_parent_token(self):
+        with mock.patch.object(serve, '_parent_token_ok', create=True,
+                               return_value=False):
+            resp = self._call({'calls': [{'service': 'm', 'cost': 0.01}]})
+        self.assertEqual(resp.status_code, 401)
+
+    def test_unknown_village_404(self):
+        with mock.patch.object(serve, '_parent_token_ok', create=True,
+                               return_value=True), \
+                mock.patch.object(serve, '_village_known', create=True,
+                                  return_value=False):
+            resp = self._call({'calls': [{'service': 'm', 'cost': 0.01}]})
+        self.assertEqual(resp.status_code, 404)
+
+    def test_records_idempotent_receipts_and_warms_replay(self):
+        recorded = []
+        warmed = []
+        with mock.patch.object(serve, '_parent_token_ok', create=True,
+                               return_value=True), \
+                mock.patch.object(serve, '_village_known', create=True,
+                                  return_value=True), \
+                mock.patch.object(serve, '_record_usage_receipt',
+                                  create=True,
+                                  side_effect=lambda service, cost, **kw:
+                                  recorded.append((service, cost, kw))
+                                  or 'rid'), \
+                mock.patch.object(bank_mod, '_spend_ledger_read',
+                                  side_effect=lambda: warmed.append(1)):
+            resp = self._call({'calls': [
+                {'service': 'm', 'cost': 0.01, 'agentId': 'a1',
+                 'key': 'r1'},
+                {'service': 'n', 'cost': 0.02}]})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(json.loads(resp.body)['recorded'], 2)
+        self.assertEqual(recorded[0][2]['village_id'], 'north')
+        self.assertEqual(recorded[0][2]['agent_id'], 'a1')
+        self.assertEqual(recorded[0][2]['idempotency_key'],
+                         'village:north:r1')
+        self.assertEqual(warmed, [1])
+
+    def test_malformed_and_out_of_range_calls_skipped(self):
+        recorded = []
+        with mock.patch.object(serve, '_parent_token_ok', create=True,
+                               return_value=True), \
+                mock.patch.object(serve, '_village_known', create=True,
+                                  return_value=True), \
+                mock.patch.object(serve, '_record_usage_receipt',
+                                  create=True,
+                                  side_effect=lambda service, cost, **kw:
+                                  recorded.append(1) or 'rid'):
+            resp = self._call({'calls': [
+                {'service': 'm', 'cost': 'oops'},
+                {'service': 'm', 'cost': -1},
+                {'service': 'm', 'cost': 5_000},
+                {'service': '', 'cost': 1},
+                'not-a-dict',
+                {'service': 'ok', 'cost': 0.01}]})
+        self.assertEqual(json.loads(resp.body)['recorded'], 1)
+        self.assertEqual(len(recorded), 1)
+
+    def test_empty_calls_list_400(self):
+        with mock.patch.object(serve, '_parent_token_ok', create=True,
+                               return_value=True), \
+                mock.patch.object(serve, '_village_known', create=True,
+                                  return_value=True):
+            resp = self._call({'calls': []})
+        self.assertEqual(resp.status_code, 400)

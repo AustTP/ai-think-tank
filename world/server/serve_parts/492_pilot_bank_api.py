@@ -20,6 +20,7 @@ unlicensable output, and a passed write is hashed into the customer
 deliverables ledger (G2).
 """
 import hashlib
+import uuid
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -31,10 +32,70 @@ from integrations.bank import (
     _pilot_customers_view,
     _record_customer_deliverable,
     _record_customer_revenue,
+    _record_usage_receipt,
+    _spend_ledger_read,
     pilot_customer_cache_invalidate,
 )
 
 _CUSTOMER_APP = True  # marker for tests that assert the part exec'd
+
+
+@app.post('/api/villages/{village_id}/spend')
+async def village_spend_receipt(village_id: str, request: Request):
+    """A SPUN-OUT village reports its priced calls so the parent's customer
+    ledger and budget view cover them too (2026-12-23, G5 for the remote
+    case). Each call is recorded as a usage receipt with an idempotency
+    key built from the village's own receipt id -- the existing replay
+    machinery applies it exactly once and resolves the __customer__
+    dimension; no second accounting path is created. Failures keep the
+    village's outbox (retry next beat); the village's own ledger stays
+    the system of record for its own operations either way."""
+    if not _parent_token_ok(request):
+        return JSONResponse({'error': 'bad village token'}, status_code=401)
+    if not _village_known(village_id):
+        return JSONResponse({'error': f'unknown village {village_id}'},
+                            status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({'error': 'malformed body'}, status_code=400)
+    calls = (body or {}).get('calls') if isinstance(body, dict) else None
+    if not isinstance(calls, list) or not calls:
+        return JSONResponse({'error': 'calls must be a non-empty list'},
+                            status_code=400)
+    recorded = 0
+    try:
+        for call in calls[:500]:
+            if not isinstance(call, dict):
+                continue
+            try:
+                cost = float(call.get('cost'))
+            except (TypeError, ValueError):
+                continue
+            if not cost or cost < 0 or cost > 1_000:
+                continue
+            service = str(call.get('service') or '')[:64]
+            if not service:
+                continue
+            key = str(call.get('key') or '')[:100]
+            _record_usage_receipt(
+                service, cost, village_id=village_id,
+                agent_id=str(call.get('agentId') or '')[:64] or None,
+                idempotency_key=(f'village:{village_id}:{key}'
+                                 if key else None))
+            recorded += 1
+    except Exception:
+        return JSONResponse({'error': 'receipt storage failed'},
+                            status_code=500)
+    # Warm the replay: the next ledger read applies what just landed, so
+    # the budget view (and the next heartbeat's budget status) is current
+    # without waiting for an unrelated priced call.
+    try:
+        from integrations.bank import _spend_ledger_read
+        _spend_ledger_read()
+    except Exception:
+        pass
+    return JSONResponse({'ok': True, 'recorded': recorded})
 
 
 def _customer_budget_gate(agent_id, model, service, authorized, lane):

@@ -127,6 +127,20 @@ def _accrue_spend(service, cost, village_id=None, agent_id=None):
         _serve._spend_ledger_write(ledger)
         if receipt_id:
             _mark_usage_receipt_applied(receipt_id)
+        # Spun-out village: queue this call for the parent's customer
+        # ledger (105 flushes the batch over the heartbeat channel). The
+        # village's own accrual above is unchanged and always first.
+        if getattr(_serve, 'VILLAGE_MODE', False) \
+                and getattr(_serve, 'PARENT_URL', ''):
+            try:
+                _serve._VILLAGE_SPEND_OUTBOX.append({
+                    'service': str(service)[:64],
+                    'cost': cost,
+                    'agentId': str(agent_id or '')[:64],
+                    'key': str(receipt_id or '')[:100],
+                })
+            except Exception:
+                pass  # reporting is best-effort; accrual already landed
     except Exception:
         # Spend accounting must never take the think tank down: a failed read or
         # write just means this call's cost isn't reflected in the ledger.
@@ -141,8 +155,8 @@ def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now,
     own byDay series like the agent rollup) so a per-customer monthly budget
     cap can be enforced. Resolved before this call by `_accrue_spend` via
     `_pilot_customer_for_village`; the receipts-replay path in 20_receipts
-    passes None and the dimension is simply absent for replayed rows (same
-    tolerance the pre-agent-era receipts have)."""
+    resolves the same way (village -> customer via the parent's registry
+    map), so a replayed call keeps its customer dimension too."""
     bucket = ledger.setdefault(service, {'used': 0.0, 'calls': 0})
     bucket['used'] = float(bucket.get('used', 0) or 0) + cost
     bucket['calls'] = int(bucket.get('calls', 0) or 0) + 1

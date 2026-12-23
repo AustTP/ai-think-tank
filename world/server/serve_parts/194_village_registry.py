@@ -206,7 +206,16 @@ async def village_heartbeat(village_id: str, request: Request):
     # Kill switch rides the same reply the village already waits on: a
     # disabled village's loop sees enabled=false and pauses its own sim
     # (105_village_mode) -- the parent's doors are closed anyway.
-    return {'ok': True, 'enabled': not _village_disabled(village_id)}
+    # The customer budget status rides the same reply (G5, spun-out
+    # villages): the village's gate enforces the parent's numbers because
+    # its own state has no pilotCustomers map. None means no active
+    # customer or under budget -- never a false block.
+    try:
+        budget = _customer_spend_status(village_id)
+    except Exception:
+        budget = None
+    return {'ok': True, 'enabled': not _village_disabled(village_id),
+            'customerBudget': budget}
 
 
 @app.get('/api/villages/registry')

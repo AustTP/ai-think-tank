@@ -54,6 +54,13 @@ READ_ONLY_MODE = bool(os.environ.get('THINK_TANK_READ_ONLY'))
 VILLAGE_ID = (os.environ.get('THINK_TANK_VILLAGE') or '').strip() or None
 VILLAGE_MODE = VILLAGE_ID is not None
 PARENT_URL = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip().rstrip('/')
+# Village -> parent spend reporting (G5, spun-out villages): every priced
+# call in a village process appends here; the heartbeat loop (105) flushes
+# the batch to the parent, whose usage-receipt replay lands it in the
+# parent's customer ledger. In-memory on purpose: a crash loses at most
+# one beat of forwarding, while the village's own kv_spend keeps the
+# complete record for its own operations.
+_VILLAGE_SPEND_OUTBOX = []
 if READ_ONLY_MODE:
     try:
         import db_backend as _db_backend_ro
