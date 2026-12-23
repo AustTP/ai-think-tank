@@ -167,6 +167,30 @@ async def pilot_customers_status(customer_id: str, request: Request):
     return JSONResponse({'ok': True, 'id': customer_id, 'status': status})
 
 
+@app.delete('/api/pilot/customers/{customer_id}')
+@_state_writer
+async def pilot_customers_remove(customer_id: str, request: Request):
+    """Operator correction: drop a mis-registered customer. Its revenue
+    and deliverable rows stay in Postgres (accounting history is never
+    deleted); only the registry record and its budget gate go."""
+    from serve import SESSION_COOKIE_NAME, log_action, verify_session
+    if not verify_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return JSONResponse({'error': 'player session required'}, status_code=401)
+    state = _state_begin()
+    if not state:
+        return JSONResponse({'error': 'state unavailable'}, status_code=503)
+    customers = state.get('pilotCustomers')
+    if not isinstance(customers, dict) or customer_id not in customers:
+        return JSONResponse({'error': f'unknown customer: {customer_id}'},
+                            status_code=404)
+    customers.pop(customer_id)
+    save_state_to_db(state)
+    pilot_customer_cache_invalidate()
+    log_action('player', 'pilot_customer_remove', {'id': customer_id},
+               authorized=True)
+    return JSONResponse({'ok': True, 'removed': customer_id})
+
+
 @app.post('/api/pilot/customers/{customer_id}/revenue')
 async def pilot_customers_revenue(customer_id: str, request: Request):
     from serve import SESSION_COOKIE_NAME, log_action, verify_session

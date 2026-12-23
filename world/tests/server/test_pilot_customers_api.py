@@ -109,6 +109,20 @@ class CustomerEndpointTests(_Harness):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(calls), 1)
 
+    def test_remove_drops_record_but_keeps_history(self):
+        st = _state()
+        st['pilotCustomers'] = {'globex3': {'id': 'globex3',
+                                            'villageId': 'east'}}
+        with mock.patch.object(serve, '_state_begin', return_value=st), \
+                mock.patch.object(serve, 'save_state_to_db', create=True):
+            resp = asyncio.run(serve.pilot_customers_remove(
+                'globex3', _FakeRequest({})))
+            self.assertEqual(resp.status_code, 200)
+            self.assertNotIn('globex3', st['pilotCustomers'])
+            resp = asyncio.run(serve.pilot_customers_remove(
+                'globex3', _FakeRequest({})))
+        self.assertEqual(resp.status_code, 404)
+
     def test_register_rejects_bad_budget(self):
         with mock.patch.object(serve, '_state_begin', return_value=_state()):
             resp = asyncio.run(serve.pilot_customers_register(_FakeRequest(
