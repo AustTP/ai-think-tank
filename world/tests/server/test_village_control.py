@@ -347,7 +347,7 @@ class VillageSpendEndpointTests(_DbHarness):
                                   side_effect=lambda service, cost, **kw:
                                   recorded.append((service, cost, kw))
                                   or 'rid'), \
-                mock.patch.object(bank_mod, '_spend_ledger_read',
+                mock.patch.object(bank_mod, '_replay_usage_receipts',
                                   side_effect=lambda: warmed.append(1)):
             resp = self._call({'calls': [
                 {'service': 'm', 'cost': 0.01, 'agentId': 'a1',

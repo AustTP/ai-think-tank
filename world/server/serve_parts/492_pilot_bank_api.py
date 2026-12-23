@@ -33,7 +33,6 @@ from integrations.bank import (
     _record_customer_deliverable,
     _record_customer_revenue,
     _record_usage_receipt,
-    _spend_ledger_read,
     pilot_customer_cache_invalidate,
 )
 
@@ -87,14 +86,15 @@ async def village_spend_receipt(village_id: str, request: Request):
     except Exception:
         return JSONResponse({'error': 'receipt storage failed'},
                             status_code=500)
-    # Warm the replay: the next ledger read applies what just landed, so
-    # the budget view (and the next heartbeat's budget status) is current
-    # without waiting for an unrelated priced call.
+    # Apply what just landed NOW: the boot replay pass runs once per
+    # process, so a plain ledger read would leave these receipts unapplied
+    # until the next restart. The replay applies only applied=0 rows
+    # exactly once, so calling it here is safe and idempotent.
     try:
-        from integrations.bank import _spend_ledger_read
-        _spend_ledger_read()
+        from integrations.bank import _replay_usage_receipts
+        _replay_usage_receipts()
     except Exception:
-        pass
+        pass  # the next priced call's first-read replay picks them up
     return JSONResponse({'ok': True, 'recorded': recorded})
 
 
