@@ -128,3 +128,36 @@ def test_task_budget_unpriced_error_fails_open(accounting_db, monkeypatch):
                         lambda: {'tasks': {'task-1': {'budgetUsd': 1.0}}})
     monkeypatch.setattr(serve, '_task_budget_spent', lambda task_id: (0.0, 0))
     assert serve._task_budget_exhausted('task-1') is False
+
+
+def test_receipt_marker_stays_within_the_window(accounting_db, monkeypatch):
+    monkeypatch.setattr(bank, '_RECEIPTS_MARKER_KEEP', 3)
+    receipts = [bank._record_usage_receipt('svc', 0.10 + i / 1000)
+                for i in range(5)]
+    for rid in receipts:
+        assert bank._apply_usage_receipt(rid) is True
+    ledger = serve._spend_ledger_read()
+    marker = ledger[bank._RECEIPTS_LEDGER_KEY]
+    assert len(marker) == 3
+    assert receipts[-1] in marker
+    assert receipts[0] not in marker
+    # Sums are unaffected: every receipt was projected regardless of the
+    # marker window.
+    assert ledger['svc']['used'] == pytest.approx(sum(
+        0.10 + i / 1000 for i in range(5)))
+
+
+def test_legacy_marker_shrinks_on_next_write(accounting_db, monkeypatch):
+    # A pre-window blob carries thousands of marker ids; the next
+    # projection write trims it without touching any bucket.
+    legacy = {f'r{i}': '0.001000000' for i in range(2500)}
+    serve._spend_ledger_write({'svc': {'used': 1.0, 'calls': 1},
+                               bank._RECEIPTS_LEDGER_KEY: legacy})
+    receipt = bank._record_usage_receipt('svc', 0.5)
+    assert bank._apply_usage_receipt(receipt) is True
+    ledger = serve._spend_ledger_read()
+    marker = ledger[bank._RECEIPTS_LEDGER_KEY]
+    assert len(marker) == bank._RECEIPTS_MARKER_KEEP
+    assert receipt in marker
+    assert ledger['svc']['used'] == pytest.approx(1.5)
+    assert 'svc' in ledger and 'calls' in ledger['svc']

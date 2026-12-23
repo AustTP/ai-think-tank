@@ -124,6 +124,7 @@ def _accrue_spend(service, cost, village_id=None, agent_id=None):
                              customer_id=_pilot_customer_for_village(village_id))
         if receipt_id:
             ledger.setdefault(_RECEIPTS_LEDGER_KEY, {})[receipt_id] = f'{cost:.9f}'
+            _trim_receipt_marker(ledger)
         _serve._spend_ledger_write(ledger)
         if receipt_id:
             _mark_usage_receipt_applied(receipt_id)

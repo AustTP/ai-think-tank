@@ -13,6 +13,14 @@ import os
 import time
 import uuid
 
+# The applied-receipt marker in the ledger keeps only this many most
+# recent ids (G7, 2026-12-23): the marker used to grow with every priced
+# call forever -- 3.26 MB of the blob at 63,895 receipts, re-serialized
+# on every accrual. The usage_receipts.applied flag (same transaction as
+# the projection write) is the real exactly-once guard; the window keeps
+# the crash guard for the recent horizon only.
+_RECEIPTS_MARKER_KEEP = 1000
+
 _RECEIPT_STATUSES = ('reported', 'estimated', 'unpriced')
 
 
@@ -76,8 +84,12 @@ def _mark_usage_receipt_applied(receipt_id):
 
 def _apply_usage_receipt(receipt_id):
     """Apply one unapplied priced receipt exactly once. The kv_spend write and
-    the applied flag share one SQLite transaction, and the ledger carries the
-    receipt id as a second guard against replay after a crash."""
+    the applied flag share one SQLite transaction; the ledger's receipt-id
+    marker is a second guard against replay after a crash, kept as a
+    ROLLING WINDOW of the most recent ids only (2026-12-23, G7): it used
+    to grow unbounded -- 63,895 ids, 3.26 MB of the kv_spend blob,
+    re-serialized on every priced call. The window keeps the guard for the
+    realistic re-crash horizon while the blob stops growing with history."""
     import serve as _serve
     with _serve._db() as conn:
         _ensure_usage_receipts(conn)
@@ -103,6 +115,7 @@ def _apply_usage_receipt(receipt_id):
             customer_id=_pilot_customer_for_village(village_id))
         receipts = ledger.setdefault(_RECEIPTS_LEDGER_KEY, {})
         receipts[receipt_id] = cost_text
+        _trim_receipt_marker(ledger)
         conn.execute(
             '''INSERT INTO kv_spend (id, blob, updated_at) VALUES (1, ?, ?)
                ON CONFLICT(id) DO UPDATE SET blob = excluded.blob,
@@ -112,6 +125,15 @@ def _apply_usage_receipt(receipt_id):
             'UPDATE usage_receipts SET applied = 1, applied_at = ? WHERE id = ?',
             (time.time(), receipt_id))
     return True
+
+
+def _trim_receipt_marker(ledger):
+    """Bound the ledger's applied-receipt marker to the most recent ids.
+    A legacy blob (pre-window) shrinks to the window on its next write."""
+    receipts = (ledger or {}).get(_RECEIPTS_LEDGER_KEY)
+    if isinstance(receipts, dict) and len(receipts) > _RECEIPTS_MARKER_KEEP:
+        ledger[_RECEIPTS_LEDGER_KEY] = dict(
+            list(receipts.items())[-_RECEIPTS_MARKER_KEEP:])
 
 
 def _replay_usage_receipts():
