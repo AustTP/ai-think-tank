@@ -853,3 +853,26 @@ Three panels, all reusing existing state - no new write surface:
   executeBlocks with counts, classifier-unavailable tally, failed-action
   count, health alerts. The panel uses the leadership API; it does not
   widen its auth.
+
+### Full card-surface close-out (2026-12-23, operator-directed)
+The 1,230 open issue cards were reduced to a clean surface via
+POST /api/intent/issues/{key}/status (player session):
+- 447 set to `done` (their linked archived task genuinely completed)
+- 779 set to `closed` (linked work failed/cancelled, or never queued:
+  scan/report output and backlog debris)
+- 3 left open on purpose: DEV-381, JUNE-121, JUNE-138 -- each still has a
+  live blocked task behind it
+Mechanism notes learned here:
+- The status endpoint is a plain state edit plus a linked-request resolve;
+  it does NOT mint outcome cards or mail teammates, so 1,229 closes
+  produced zero chatter (verified: no task_assigned/telegram_sent/
+  issue_created deltas in the following 30 min).
+- Closing cards canNOT be done by direct SQL: mc_issues rows are a
+  projection of the sim state blob and get rewritten by the next save. The
+  API is the only durable path.
+- Linkage truth lives on the task side: task blobs carry issueKey; issues
+  do not carry taskId. Terminality joins are done from task_live +
+  task_archive onto issue ids.
+- The tank's other mechanism is unchanged: nothing auto-closes issue
+  cards on task completion; keep the surface honest by closing on the
+  same visit that lands the work.
