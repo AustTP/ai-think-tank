@@ -300,6 +300,11 @@ def test_operator_freeze_lift_admits_minting(monkeypatch):
     the operator has fixed the underlying contract defect (live: the work
     sandbox image lacked the repo's requirements, so every worker died on
     `import serve`; the fix shipped before the 24h window aged out)."""
+    # Hermetic against the ambient env: the container carried
+    # CARD_PATTERN_FREEZE_LIFT=Land one PR from the live incident, and
+    # monkeypatch.context() restores TO that ambient value, re-arming the
+    # valve inside the test. Clear it for the whole test first.
+    monkeypatch.delenv('CARD_PATTERN_FREEZE_LIFT', raising=False)
     now = int(time.time() * 1000)
     state = {'tasks': {
         'task-1': _failed('task-1', now, title='Land one PR dropping Muse from rotation'),

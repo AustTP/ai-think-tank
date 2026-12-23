@@ -303,7 +303,11 @@ class FundingForecastView(unittest.TestCase):
             serve._provider_spend_key('nous'):
                 _bucket(5.0, by_month={'2026-10': 5.0}),
         })
-        view = self._view(ledger)
+        # The cap constant is an import-time read of the live .env: the
+        # promo was spent 2026-12-15 and the operator stubbed it to 0.01,
+        # which made this promo-credit test read a $0.01 "credit". Pin it
+        # to the promo value the test is about.
+        view = self._view(ledger, NOUS_SPEND_CAP_USD=20.0)
         by_name = {r['name']: r for r in view['providers']}
         self.assertEqual(by_name['nous']['prepaid'], by_name['nous']['cap'])
         self.assertEqual(by_name['nous']['topup'], 0.0)

@@ -109,8 +109,12 @@ class RssWatermark(DispatchGovernor):
         sim._RSS_GUARD_WATERMARK = self._old_wm
 
     def test_watermark_from_cgroup_limit(self):
-        # 22GiB cgroup limit at the 70% share -> ~15GiB watermark.
-        wm = sim._rss_watermark_from_limit(22 * 1024**3)
+        # 22GiB cgroup limit at the 70% share -> ~15GiB watermark. Pin the
+        # share: the container env carries TANK_RSS_GUARD_FRACTION=60 (the
+        # operator tuned the watermark under the 22g container limit).
+        with unittest.mock.patch.dict(os.environ,
+                                      {'TANK_RSS_GUARD_FRACTION': '70'}):
+            wm = sim._rss_watermark_from_limit(22 * 1024**3)
         self.assertGreater(wm, 15 * 1024**3)
         self.assertLess(wm, 16 * 1024**3)
         # Absurd/absent limits fall back to the 16GiB default.

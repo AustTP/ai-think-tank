@@ -692,10 +692,17 @@ class CloudflareSolver(unittest.TestCase):
         self.assertIsNone(browser_driver._cf_challenge_type(page))
 
     def test_solver_off_by_default(self):
-        page = _FakePage()
-        page.html = "<script>cType: 'interactive'</script>"
-        page.cf_frame = _FakeFrame()
-        result, page = self._run({'op': 'read'}, page=page)
+        # Pin the knob: the container env carries
+        # CAPTCHA_AUTO_SOLVE=cloudflare (the operator's 2026-11-21
+        # autonomy setting), and _cf_mode reads the env as the fallback.
+        # 'off by default' means off when NEITHER the action nor the env
+        # asks for it.
+        with unittest.mock.patch.dict(os.environ,
+                                      {'CAPTCHA_AUTO_SOLVE': ''}):
+            page = _FakePage()
+            page.html = "<script>cType: 'interactive'</script>"
+            page.cf_frame = _FakeFrame()
+            result, page = self._run({'op': 'read'}, page=page)
         self.assertNotIn('captchaSolver', result)
         self.assertEqual(page.mouse.clicks, [])
 

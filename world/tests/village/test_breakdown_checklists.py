@@ -101,6 +101,19 @@ class Sanitize(unittest.TestCase):
 
 
 class BreakdownEmitsChecklists(unittest.TestCase):
+    """These tests are about the sanitizer and the prompt contract, not the
+    per-card detail pass. Pin the refiner off: with a leaked model-tier
+    config from an earlier test file the default decider resolves a tier
+    and makes a REAL model call, whose reply then rewrites the checklists
+    these tests assert on (observed as an order-pollution failure,
+    2026-12-23)."""
+
+    def setUp(self):
+        self._no_refine = unittest.mock.patch.object(
+            serve, '_resolve_model_tier', return_value=None)
+        self._no_refine.start()
+        self.addCleanup(self._no_refine.stop)
+
     def test_prompt_teaches_the_checklist_contract(self):
         captured = {}
 

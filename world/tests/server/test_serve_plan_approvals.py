@@ -151,6 +151,11 @@ class PlanApprovalApi(unittest.TestCase):
         patches, _, state = _patches()
         for p in patches:
             p.start(); self.addCleanup(p.stop)
+        # Pin the tank cap: production .env carries SPEND_CAP_USD=0 (no
+        # cap), which turns the over-cap rejection off and made this
+        # over-budget 400 read as a 200 (2026-12-23).
+        cap_patch = unittest.mock.patch.object(serve, 'SPEND_CAP_USD', 500)
+        cap_patch.start(); self.addCleanup(cap_patch.stop)
         r = self._propose(constraints={'budgetUsd': 9999})
         self.assertEqual(r.status_code, 400)
         state['agents']['faye']['busy'] = True
