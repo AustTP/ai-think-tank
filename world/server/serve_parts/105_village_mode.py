@@ -164,7 +164,12 @@ async def _village_fire_returns():
 
 async def _village_heartbeat_loop():
     import urllib.request
-    token = os.environ.get('THINK_TANK_PARENT_TOKEN') or ''
+    # os.environ first, then the repo .env (194's _heartbeat_token_ok
+    # convention: a key added to .env after boot still counts without a
+    # restart). A village launched without the env var keeps working off
+    # the same file the parent validates against.
+    token = (os.environ.get('THINK_TANK_PARENT_TOKEN')
+             or _load_env().get('THINK_TANK_PARENT_TOKEN', ''))
     while True:
         await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
         if not PARENT_URL:
