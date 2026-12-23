@@ -802,3 +802,22 @@ tooling (reference copies in library/projects/systemd/):
   exit path re-arms both watchdogs; post-upgrade.sh re-arms on boot.
 - Standing maintenance ownership belongs to the chief of staff per the
   2026-12-22 operator directive above.
+
+### Slack bridge hardening (2026-12-23, commit 9e456fe8)
+
+Four holes closed, all from live incidents 2026-12-22:
+- Turn ledger: `book['asked']` entries are now {state, at} (running/done/
+  failed/stale). Sweep overlap dedupes on running/done/failed; a STALE entry
+  (turn lost to a restart, no reply ever landed) is re-askable.
+- Lost-turn reporting: `_slack_sweep_stale_turns` posts one honest
+  "turn was lost -- re-send" note to the thread when a running turn ages
+  past 2x the deadline (process restart mid-turn), then flips it stale.
+  No more silent orphaned waits.
+- Two-stage deadline: soft deadline posts one "Still working (Ns)" note;
+  the answer still lands when the turn finishes; hard kill at 3x exists
+  only for a wedged provider call. Env dial: SLACK_ASK_TURN_TIMEOUT_S
+  (soft; hard is 3x, not separately configurable).
+- Cursor-on-success + pending replies: read cursors advance only past
+  messages whose ask spawned (spawn failure re-reads next sweep); a reply
+  post that fails entirely is queued and retried (3 attempts) instead of
+  dropped. Reply chunking returns all-or-nothing success.
