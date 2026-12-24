@@ -2056,6 +2056,7 @@ def _retry_reasoning_starved(body, first, provider=None):
     already burned (the starved original + any failed retry) is merged into
     the winner's usage.cost so callers' spend accrual stays exact."""
     wasted = ((first.get('usage') or {}).get('cost') or 0.0)
+    base_tokens = int(body.get('max_tokens') or 0)
     for payload in ({'enabled': False}, {'max_tokens': 64}):
         try:
             retry = _openrouter_chat_post(dict(body, reasoning=payload),
@@ -2069,6 +2070,26 @@ def _retry_reasoning_starved(body, first, provider=None):
             usage['cost'] = (usage.get('cost') or 0.0) + wasted
             return retry
         wasted += retry_cost
+    # Final attempt: some reasoning models ignore small reasoning caps and
+    # starve at ANY budget they are given (live 2026-12-24: z-ai/glm-4.5-air
+    # via straitly starved the disabled, then the 64-token-cap retry at the
+    # chat lane's 150-token default). Give the model room to think AND
+    # answer: quadruple the token budget with reasoning off, capped at 4096
+    # so a runaway budget cannot bill unbounded.
+    if base_tokens and base_tokens < 4096:
+        try:
+            retry = _openrouter_chat_post(
+                dict(body, reasoning={'enabled': False},
+                     max_tokens=min(4096, base_tokens * 4)),
+                provider=provider)
+        except Exception:
+            return None
+        msg = ((retry.get('choices') or [{}])[0].get('message') or {})
+        if (msg.get('content') or '').strip():
+            usage = retry.setdefault('usage', {})
+            usage['cost'] = (usage.get('cost') or 0.0) + wasted
+            return retry
+        wasted += ((retry.get('usage') or {}).get('cost') or 0.0)
     return None
 
 
