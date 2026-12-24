@@ -257,6 +257,83 @@ async def pilot_customers_status(customer_id: str, request: Request):
     return JSONResponse({'ok': True, 'id': customer_id, 'status': status})
 
 
+@app.post('/api/pilot/customers/{customer_id}/credentials')
+async def pilot_customer_credentials_store(customer_id: str,
+                                           request: Request):
+    """Customer-provided API keys (2026-12-24): the operator stores a key
+    the customer handed over, encrypted at rest, SCOPED to that
+    customer's estate. Only that customer's bound agents can resolve it
+    (`_credential_payload_for_agent`); the tank's own staff are refused;
+    the plaintext never lands in logs or digests (the credential store
+    never logs values). Values arrive in the request body and are sealed
+    immediately."""
+    from serve import SESSION_COOKIE_NAME, log_action, verify_session
+    if not verify_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return JSONResponse({'error': 'player session required'}, status_code=401)
+    state = _state_begin()
+    if not state:
+        return JSONResponse({'error': 'state unavailable'}, status_code=503)
+    try:
+        if customer_id not in (state.get('pilotCustomers') or {}):
+            _state_abort(state)
+            return JSONResponse({'error': f'unknown customer: {customer_id}'},
+                                status_code=404)
+        _state_abort(state)
+    except Exception:
+        _state_abort(state)
+        raise
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({'error': 'malformed body'}, status_code=400)
+    name = str((body or {}).get('name') or '').strip()[:100]
+    service = str((body or {}).get('service') or '').strip()[:64]
+    if not name or not service:
+        return JSONResponse({'error': 'name and service are required'},
+                            status_code=400)
+    value = (body or {}).get('value')
+    if not isinstance(value, (str, dict)) or not value:
+        return JSONResponse({'error': 'value is required (string or '
+                                      '{kind, token/username/password})'},
+                            status_code=400)
+    from serve import _store_credential
+    _store_credential(name, service, value, status='active',
+                      proposed_by='player', customer_id=customer_id)
+    log_action('player', 'pilot_customer_credential_stored',
+               {'customerId': customer_id, 'name': name,
+                'service': service}, authorized=True)
+    return JSONResponse({'ok': True, 'name': name, 'service': service,
+                         'customerId': customer_id,
+                         'note': 'encrypted at rest; scoped to this '
+                                 "customer's estate"})
+
+
+@app.get('/api/pilot/customers/{customer_id}/credentials')
+async def pilot_customer_credentials_view(customer_id: str,
+                                          request: Request):
+    """Names + services + statuses only -- NEVER values (the same
+    contract as the tank's own credential listing)."""
+    from serve import SESSION_COOKIE_NAME, verify_session
+    if not verify_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return JSONResponse({'error': 'player session required'}, status_code=401)
+    state = _state_begin()
+    if not state:
+        return JSONResponse({'error': 'state unavailable'}, status_code=503)
+    try:
+        if customer_id not in (state.get('pilotCustomers') or {}):
+            _state_abort(state)
+            return JSONResponse({'error': f'unknown customer: {customer_id}'},
+                                status_code=404)
+        _state_abort(state)
+    except Exception:
+        _state_abort(state)
+        raise
+    from serve import _list_credentials
+    rows = [r for r in _list_credentials()
+            if _credential_customer(r['name']) == customer_id]
+    return JSONResponse({'customerId': customer_id, 'credentials': rows})
+
+
 @app.delete('/api/pilot/customers/{customer_id}')
 @_state_writer
 async def pilot_customers_remove(customer_id: str, request: Request):

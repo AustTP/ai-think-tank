@@ -66,3 +66,35 @@ A renter's misbehaving worker feeds the same pattern suppressor, failure
 breaker, and daily scan as everyone else's. Slice 1 keeps that honest:
 the ledger shows exactly whose worker did what, so an incident is
 billable and attributable even though the machinery is communal.
+
+## The estate model (2026-12-24, operator directive)
+
+A CUSTOMER is the tenant. Their estate = their villages (one customer
+may own several) + their workers. Estates are closed to outsiders.
+
+1. **Multi-village estates**: customer records gain a `villageIds` list
+   and the registry gains a `customer_id` owner stamp per village
+   (`_village_customer_id` is the authoritative map). Provisioning with
+   an explicit customerId binds the new village into that estate
+   (villageIds grows, registry stamped) instead of minting a new
+   single-tenant customer. The bank's village->customer map honors
+   villageIds; two customers claiming one village stays ambiguous for
+   unbound agents (never bills a renter).
+2. **Customer-provided API keys**: `external_credentials` gains a
+   `customer_id` scope. The operator stores a key the customer handed
+   over (`POST /api/pilot/customers/{id}/credentials`); it is encrypted
+   at rest and resolves ONLY for that customer's bound agents
+   (`_credential_payload_for_agent`) -- the tank's own unbound staff are
+   refused. Revocation bites at the read chokepoint as before; values
+   never land in logs or digests. Tank-internal rows keep the legacy
+   path (capability handles unchanged).
+3. **Intra-estate travel**: a bound agent may only VISIT villages in
+   their own customer's estate (`_perform_visit` gate, registry-keyed);
+   the tank's unbound staff visit anywhere.
+4. **Customer resources (images, files, etc.)**: they land in the
+   customer's `libraryNs` namespace and the clearance machinery gates
+   reads as it does today. Known gap, deliberately deferred: a
+   multi-village estate's libraries are per-village filesystems, so
+   shared resources need a distribution path (parent outbox or
+   provision-time copy) before a multi-village customer shares one
+   resource set across their villages.

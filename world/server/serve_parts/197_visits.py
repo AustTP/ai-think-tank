@@ -270,6 +270,28 @@ def _perform_visit(state, agent_id, village_id, hours, reason, actor):
     """The whole visit surgery, run under the caller's held state lock.
     Returns a result dict, or a JSONResponse on refusal/failure."""
     from serve import log_action, save_state_to_db
+    # Estate gate (2026-12-24): a customer's BOUND agent may only visit
+    # villages in the SAME customer's estate (the registry's
+    # village->owner map). The tank's own unbound staff visit anywhere,
+    # unchanged -- they serve every estate.
+    try:
+        from integrations.bank import _pilot_customer_for_agent
+        _bound = _pilot_customer_for_agent(agent_id)
+    except Exception:
+        _bound = None
+    if _bound:
+        from serve import _village_customer_id
+        _target_owner = _village_customer_id(village_id)
+        if _target_owner != _bound:
+            log_action(actor or agent_id, 'visit_estate_refused',
+                       {'agent': agent_id, 'village': village_id,
+                        'agentCustomer': _bound,
+                        'villageCustomer': _target_owner},
+                       authorized=True)
+            return JSONResponse(
+                {'error': f'{agent_id} belongs to customer {_bound}; '
+                          f'village {village_id} is not in that estate'},
+                status_code=403)
     try:
         transport = _village_transport(village_id)
         if transport is None:

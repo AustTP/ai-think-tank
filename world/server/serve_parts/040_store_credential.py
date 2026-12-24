@@ -1,11 +1,16 @@
-
-
-def _store_credential(name, service, value, status='active', proposed_by=None):
+def _store_credential(name, service, value, status='active', proposed_by=None,
+                      customer_id=None):
     """Store (or replace) a credential, encrypted at rest. `value` is either a
     raw token string (legacy callers) or a structured dict payload
     ({'kind': 'token', 'token': ...} / {'kind': 'login', 'username': ...,
     'password': ...}). The encrypted blob is the ONLY copy ever persisted; the
-    plaintext exists only inside the process for the instant it is used."""
+    plaintext exists only inside the process for the instant it is used.
+
+    `customer_id` scopes a credential to ONE customer's estate (2026-12-24):
+    a key the customer provided for THEIR workers/villages. Resolution then
+    goes through `_credential_payload_for_agent`, which refuses every agent
+    outside that estate -- the tank's own unbound staff included. NULL (the
+    default) keeps the tank-internal path unchanged."""
     if isinstance(value, dict):
         payload = dict(value)
         kind = payload.get('kind') if payload.get('kind') in ('token', 'login') else 'token'
@@ -14,13 +19,28 @@ def _store_credential(name, service, value, status='active', proposed_by=None):
         kind = 'token'
     now = time.time()
     with _db() as conn:
+        # Estate scoping (2026-12-24): customer-scoped credentials carry
+        # the owning customer id alongside the encrypted value.
+        try:
+            cols = [r[1] for r in conn.execute(
+                'PRAGMA table_info(external_credentials)')]
+            if 'customer_id' not in cols:
+                conn.execute(
+                    'ALTER TABLE external_credentials ADD COLUMN'
+                    ' customer_id TEXT')  # nosec B608 -- fixed internal name
+        except Exception:
+            pass  # best-effort migration; the read side degrades to unscoped
         conn.execute(
-            'INSERT INTO external_credentials (name, service, kind, encrypted_value, status, proposed_by, created_at, updated_at) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
-            'ON CONFLICT(name) DO UPDATE SET service=excluded.service, kind=excluded.kind, '
-            'encrypted_value=excluded.encrypted_value, status=excluded.status, '
-            'proposed_by=excluded.proposed_by, updated_at=excluded.updated_at',
-            (name, service, kind, _seal_secret(json.dumps(payload)), status, proposed_by, now, now),
+            'INSERT INTO external_credentials (name, service, kind,'
+            ' encrypted_value, status, proposed_by, created_at, updated_at,'
+            ' customer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            ' ON CONFLICT(name) DO UPDATE SET service=excluded.service,'
+            ' kind=excluded.kind, encrypted_value=excluded.encrypted_value,'
+            ' status=excluded.status, proposed_by=excluded.proposed_by,'
+            ' updated_at=excluded.updated_at,'
+            ' customer_id=excluded.customer_id',
+            (name, service, kind, _seal_secret(json.dumps(payload)), status,
+             proposed_by, now, now, customer_id or None),
         )
 
 
@@ -40,6 +60,41 @@ def _credential_status(name):
         row = conn.execute('SELECT status FROM external_credentials WHERE name = ?',
                            (name,)).fetchone()
         return row[0] if row else None
+
+
+def _credential_customer(name):
+    """The owning customer id of one credential row, or None (tank-
+    internal). Names-only read: the encrypted value is never touched."""
+    with _db() as conn:
+        try:
+            row = conn.execute(
+                'SELECT customer_id FROM external_credentials'
+                ' WHERE name = ?', (name,)).fetchone()
+        except Exception:
+            return None
+    return str(row[0]) if row and row[0] else None
+
+
+def _credential_payload_for_agent(name, agent_id, require_active=True):
+    """The agent-aware resolution gate (2026-12-24): a customer-scoped
+    credential resolves ONLY for agents bound to that customer's estate
+    (the bank's agent->customer binding). The tank's own unbound staff
+    are REFUSED on customer credentials -- "no one else should have
+    access" includes the house. Tank-internal rows (customer_id NULL)
+    keep the legacy path: every caller that already gates them
+    (capability handles, admin flows) sees no change. Returns None on
+    any refusal; the caller's failure shape is unchanged."""
+    if not _credential_customer(name):
+        return _credential_payload(name, require_active=require_active)
+    if not agent_id:
+        return None
+    try:
+        from integrations.bank import _pilot_customer_for_agent
+    except Exception:
+        return None
+    if _pilot_customer_for_agent(agent_id) != _credential_customer(name):
+        return None
+    return _credential_payload(name, require_active=require_active)
 
 
 def _credential_payload(name, require_active=True):

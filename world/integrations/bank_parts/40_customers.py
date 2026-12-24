@@ -73,8 +73,13 @@ def _pilot_customer_map(state=None):
             for cid, rec in customers.items():
                 if not isinstance(rec, dict):
                     continue
-                vid = str(rec.get('villageId') or '')
-                if vid:
+                vids = []
+                for v in ([rec.get('villageId')] +
+                          list(rec.get('villageIds') or [])):
+                    vs = str(v or '').strip()
+                    if vs and vs not in vids:
+                        vids.append(vs)
+                for vid in vids:
                     # Shared tenancy: a village claimed by MULTIPLE
                     # customers is ambiguous for unbound agents, and
                     # ambiguity never bills a renter -- the tank's own

@@ -42,12 +42,43 @@ def _ensure_village_registry_table():
         # G4 kill switch (2026-12-23): a DISABLED village gets no relay
         # cards and no directives, and its heartbeat reply carries
         # enabled=false so its own sim pauses. ''/'0'/NULL = enabled.
-        for col in ('launchd_label', 'db_url', 'disabled'):
+        for col in ('launchd_label', 'db_url', 'disabled', 'customer_id'):
             try:
                 conn.execute(f'ALTER TABLE villages_registry'
                              f' ADD COLUMN {col} TEXT')
             except Exception:
                 pass  # column already exists
+
+
+def _village_customer_id(village_id):
+    """The customer id that owns a village per the registry, or None.
+    The estate binding (2026-12-24): a customer may own MULTIPLE
+    villages; the registry row is the authoritative village -> owner
+    map for access decisions (visits, manifests, credentials)."""
+    _ensure_village_registry_table()
+    try:
+        with _db() as conn:
+            row = conn.execute(
+                'SELECT customer_id FROM villages_registry WHERE id = ?',
+                (str(village_id or ''),)).fetchone()
+        return str(row[0]) if row and row[0] else None
+    except Exception:
+        return None
+
+
+def _bind_village_customer(village_id, customer_id):
+    """Stamp one village's owning customer into the registry row.
+    Best-effort: a binding failure is reported, never fatal to the beat
+    that calls it."""
+    _ensure_village_registry_table()
+    try:
+        with _db() as conn:
+            conn.execute(
+                'UPDATE villages_registry SET customer_id = ? WHERE id = ?',
+                (str(customer_id or '') or None, str(village_id or '')))
+        return None
+    except Exception as exc:
+        return str(exc)
 
 
 def _village_disabled(village_id):

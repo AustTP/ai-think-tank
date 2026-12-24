@@ -340,27 +340,47 @@ def _register_village_row(vid, name, api_base, db_url):
             (vid, name, api_base, time.time(), db_url))
 
 
-def _register_pilot_customer(cid, customer_name, budget):
+def _register_pilot_customer(cid, customer_name, budget,
+                             customer_id=None):
     """The customer record through the state blob, same clamps as 492's
-    endpoint (budget 0..10000, rounded to cents)."""
+    endpoint (budget 0..10000, rounded to cents). With an explicit
+    `customer_id` (2026-12-24: one customer, many villages) the call
+    BINDS the new village into that customer's estate instead: the
+    registry row gets the authoritative owner stamp and the record's
+    villageIds list grows -- name and budget are untouched."""
     state = _state_begin()
     if not state:
         return 'state unavailable'
     customers = state.setdefault('pilotCustomers', {})
     if not isinstance(customers, dict):
         return 'pilotCustomers is not a map'
-    rec = customers.get(cid) if isinstance(customers.get(cid), dict) else {}
-    rec['id'] = cid
-    rec['name'] = (customer_name or '').strip() or cid
-    rec['villageId'] = cid
-    try:
-        rec['budgetMonthUsd'] = round(max(0.0, min(10_000.0,
-                                                   float(budget))), 2)
-    except (TypeError, ValueError):
-        return 'budgetMonthUsd must be a number'
-    rec.setdefault('status', 'active')
-    rec.setdefault('createdAt', int(time.time() * 1000))
-    customers[cid] = rec
+    if customer_id:
+        rec = customers.get(customer_id)
+        if not isinstance(rec, dict):
+            return f'unknown customer {customer_id}'
+        estate = [str(v) for v in (rec.get('villageIds') or [])
+                  if isinstance(v, str) and v.strip()]
+        if cid not in estate:
+            estate.append(cid)
+        rec['villageIds'] = estate
+        # The parts share one namespace: 194's registry helper is global.
+        err = _bind_village_customer(cid, customer_id)
+        if err:
+            return f'registry customer bind failed: {err}'
+        customers[customer_id] = rec
+    else:
+        rec = customers.get(cid) if isinstance(customers.get(cid), dict) else {}
+        rec['id'] = cid
+        rec['name'] = (customer_name or '').strip() or cid
+        rec['villageId'] = cid
+        try:
+            rec['budgetMonthUsd'] = round(max(0.0, min(10_000.0,
+                                                       float(budget))), 2)
+        except (TypeError, ValueError):
+            return 'budgetMonthUsd must be a number'
+        rec.setdefault('status', 'active')
+        rec.setdefault('createdAt', int(time.time() * 1000))
+        customers[cid] = rec
     save_state_to_db(state)
     pilot_customer_cache_invalidate()
     return None
@@ -581,10 +601,11 @@ async def ops_village_provision(request: Request):
                             f'{env_path} if unwanted'},
                 status_code=500)
 
-        if body.get('customerName'):
+        if body.get('customerName') or body.get('customerId'):
             err = _register_pilot_customer(
-                vid, str(body.get('customerName')),
-                body.get('budgetMonthUsd', 500.0))
+                vid, str(body.get('customerName') or ''),
+                body.get('budgetMonthUsd', 500.0),
+                customer_id=str(body.get('customerId') or '') or None)
             steps['customer'] = err or 'registered'
             if err:
                 log_action('player', 'village_provision_customer_failed',
