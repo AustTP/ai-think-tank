@@ -1346,3 +1346,28 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   second after the 120s wait expired.
 - **Probe tenant s4probe** retired via the S2 API (dropDatabase=true,
   env file removed); its registry row stays disabled for audit.
+
+### Truncated card URLs fixed + credits pivot + starve recovery (2026-12-24, commits a7187925, f0df0464, 3b2acc24, f860c7aa)
+- **Why the card alert's URL was cut**: the workflow card minter built
+  multi-step titles as `{step label}: {goal[:90]}`, which sliced
+  `[https://github.com/AustT` mid-URL on the auto-closed CI card, and
+  the card carried no goal field -- the assignee had no clickable run
+  URL at all. Titles now cut BEFORE a URL and keep it whole
+  (`_url_safe_goal_slice` in 135_workflow_templates.py), and every
+  minted card stores the full goal.
+- **Credits pivot** (operator directive: "should it not have retried
+  with a paid model when the free failed -- straitly has budget"):
+  when the free-pool degrade finds no healthy route AND the call's own
+  provider is credits-dry, the dial now pivots to Straitly when its
+  budget is live (`_credits_pivot_when_free_gone` in
+  130_run_browser_act_sync.py, both raise sites) instead of parking
+  the call. Live-verified: `[credits-pivot] free pool down and explabs
+  dry -> straitly:z-ai/glm-4.5-air` served a call that previously
+  failed. Straitly pausing itself changes nothing.
+- **Reasoning-starve recovery escalation**: z-ai/glm-4.5-air starved
+  the chat lane's 150-token default (all reasoning, empty content) and
+  defeated the disabled/64-cap retries. The recovery's final attempt
+  now re-POSTs with reasoning disabled and a 4x token budget (cap
+  4096), so starved replies return real text.
+- Note: /api/chat's token cap key is `max_tokens` (default 150,
+  CHAT_MAX_TOKENS_CAP ceiling) -- `maxTokens` is ignored.
