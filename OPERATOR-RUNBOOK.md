@@ -1121,3 +1121,33 @@ Drill learnings for next time:
 - Village sessions are DB rows (`sessions` table, 1h default expiry);
   mint with an INSERT into think_tank_pilotdemo.sessions and keep the
   id in /tmp/opencode/village-session.
+
+### Village deploy fix: env file + roster seed (2026-12-24, commit 1f40e802)
+The pilotdemo village container had been created WITHOUT its env file
+(world/.env.village-pilotdemo carries THINK_TANK_SEED_ROSTER=pd1|Pia
+Demo|#7c4dff|Director|small plus the DB/parent vars). Consequences of
+the seedless boot, all observed live:
+- kv_state stayed empty; get_state_from_db returned None.
+- The model-tier refresh loop crashed every cycle on
+  _admin_agent_id(None) ("'NoneType' object has no attribute 'get'"),
+  so low/mid/high/sublow tiers were never picked (only the vision row
+  exists; benchmark scores are absent too -- data sources unset,
+  pyarrow missing in the image).
+- The village roster (pd1) did not exist; agents idled by accident.
+
+Fixes:
+- Recreated the container with --env-file
+  /home/ubuntu/think-tank/world/.env.village-pilotdemo (same run/mount
+  flags as the runbook recipe).
+- The roster seed only fires on the first AUTHENTICATED GET /api/state
+  (cold-start path); triggered it with the drill session cookie. pd1
+  now exists, the sim ticks, and the tier refresh no longer crashes
+  (state non-None). Belt-and-braces guard added in _tier_refresh_logged
+  (state = get_state_from_db() or {}) so a seedless village keeps
+  refreshing instead of crashing (commit 1f40e802).
+
+Open follow-up: the village's model_tiers table still lacks
+low/mid/high/sublow picks (no benchmark scores on file in a fresh
+village DB, and the score sources are unset). Chat callers must pass a
+real slug (as the drill did) until the tiers populate; the UI falls
+back to hiring.js literals.
