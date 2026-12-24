@@ -73,8 +73,25 @@ and the parent's own DB as the control-plane store.
   no-container warning; recovery dashboard-only), routed per tenant
   via FLEET_ALERT_ROUTE_<VID> ('off' silences drill/retired tenants).
   Live-verified running clean; unit tests cover every transition.
-- **S4: second host.** Placement parameter (docker context / remote API);
-  api_base already abstracts the address.
+- **S4 slice 1 (SHIPPED 2026-12-24, commits 214e5ec4, ff709234):
+  placement registry.** Provisioning takes a host: FLEET_HOSTS maps
+  {name: {docker, repoRoot, dbHost, dbPort, publicHost}}; 'local' is
+  byte-identical to today (request Host header still governs). Remote
+  entries ride docker -H, point the village DSN at the entry's dbHost,
+  and advertise that host's own public address. Also fixed in the same
+  series: the roster seed now fires whenever a wait was requested (the
+  s4probe drill hit the heartbeat-lands-a-second-late race). The
+  cross-host launch itself needs a second host to drill (slice 2).
+- **S5 (SHIPPED 2026-12-24, commit 0802ce3b): receipts partitioned by
+  month.** 110,731 rows migrated live to RANGE (created_at); PK (id,
+  created_at); index names preserved so the write path's IF NOT EXISTS
+  stays a no-op; DEFAULT partition covers gaps; the old flat table kept
+  as usage_receipts_old_flat until the operator confirms. Midnight
+  maintenance keeps current+next partitions and applies retention via
+  THINK_TANK_RECEIPTS_RETENTION_MONTHS (default keep-everything; a
+  month drops only when it holds no unapplied/unpriced receipts).
+  Verified: a live village call's receipt landed in
+  usage_receipts_p_202612.
 - **S5+: receipts partitioning; per-tenant sim scaling when a real tenant
   needs it.**
 

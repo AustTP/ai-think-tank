@@ -1322,3 +1322,27 @@ the retired drill tenant.
   runbook entries above.
 Fleet now: pilotdemo (container-managed, ok) + north (disabled audit
 row). Next slices: S4 second host, S5 receipts partitioning.
+
+### 80k redesign S4 slice 1 + S5 shipped (2026-12-24, commits 0802ce3b, 214e5ec4, ff709234)
+- **S5, receipts partitioning**: `usage_receipts` is now RANGE-partitioned
+  by month (110,731 rows migrated live; old flat table kept as
+  `usage_receipts_old_flat` -- droppable by hand once you're satisfied:
+  `DROP TABLE usage_receipts_old_flat;`). Midnight maintenance creates
+  the current+next month's partitions; retention is opt-in via
+  `THINK_TANK_RECEIPTS_RETENTION_MONTHS` (default keep-everything; a
+  month drops only when it holds zero unapplied/unpriced receipts, so
+  the replay can never lose an unresolved receipt). Write path verified
+  live: a village chat receipt landed in `usage_receipts_p_202612`.
+- **S4 slice 1, placement registry**: provisioning accepts `host`;
+  `FLEET_HOSTS` in the repo .env maps remote hosts
+  ({docker: 'ssh://host'|'tcp://host:port', repoRoot, dbHost, dbPort,
+  publicHost}). 'local' is byte-identical to the current flow. A remote
+  village's DSN points at the entry's dbHost and it advertises that
+  host's own address. The cross-host launch needs an actual second host
+  to drill; add its FLEET_HOSTS entry when it exists.
+- **Provisioning seed fix**: the roster seed now fires whenever a wait
+  was requested (not only when the heartbeat beat the timer) -- the
+  s4probe probe came up seedless when its first heartbeat landed one
+  second after the 120s wait expired.
+- **Probe tenant s4probe** retired via the S2 API (dropDatabase=true,
+  env file removed); its registry row stays disabled for audit.
