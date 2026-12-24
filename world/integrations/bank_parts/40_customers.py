@@ -135,12 +135,16 @@ def _customer_spend_status(village_id):
         # Spun-out village fallback: the local map is empty there, so the
         # heartbeat-carried snapshot (the parent's numbers) governs. A
         # village with a LOCAL map entry never consults it: the live
-        # local ledger wins over a stale snapshot.
+        # local ledger wins over a stale snapshot. The snapshot is keyed
+        # by the parent's REGISTRY village id; a spun-out deployment's sim
+        # world keeps its own village id ('main'), a different namespace,
+        # so the deployment id the village boots with matches too.
         if getattr(_serve, 'VILLAGE_MODE', False):
             remote = getattr(_serve, '_VILLAGE_CUSTOMER_BUDGET', None)
-            if isinstance(remote, dict) and remote.get('customerId') \
-                    and remote.get('villageId') == str(village_id):
-                return remote
+            if isinstance(remote, dict) and remote.get('customerId'):
+                deployed = str(getattr(_serve, 'VILLAGE_ID', '') or '')
+                if remote.get('villageId') in (deployed, str(village_id)):
+                    return remote
         return None
     rec = customers.get(cid)
     if not isinstance(rec, dict) or str(rec.get('status') or 'active') != 'active':

@@ -196,6 +196,30 @@ class VillageOutboxTests(PilotBankTests):
         self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGET')
         self.assertEqual(bank._customer_spend_status('west'), snap)
 
+    def test_gate_snapshot_matches_deployment_village_id(self):
+        # A spun-out deployment's sim world keeps its own village id
+        # ('main') while the parent's registry id is 'pilotdemo'; the
+        # snapshot is registry-keyed, so the deployment id matches too
+        # (live village drill, 2026-12-24).
+        snap = {'customerId': 'pilotdemo', 'name': 'Pilot Demo LLP',
+                'villageId': 'pilotdemo', 'cap': 0.01, 'used': 0.02}
+        serve._VILLAGE_CUSTOMER_BUDGET = snap
+        self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGET')
+        ctx = mock.patch.object(serve, 'VILLAGE_ID', 'pilotdemo', create=True)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.assertEqual(bank._customer_spend_status('main'), snap)
+
+    def test_gate_snapshot_wrong_deployment_id_still_ignored(self):
+        serve._VILLAGE_CUSTOMER_BUDGET = {
+            'customerId': 'westco', 'villageId': 'west', 'cap': 5.0,
+            'used': 5.0}
+        self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGET')
+        ctx = mock.patch.object(serve, 'VILLAGE_ID', 'pilotdemo', create=True)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.assertIsNone(bank._customer_spend_status('main'))
+
     def test_gate_ignores_snapshot_for_other_village(self):
         serve._VILLAGE_CUSTOMER_BUDGET = {
             'customerId': 'westco', 'villageId': 'west', 'cap': 5.0,
