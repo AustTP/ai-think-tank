@@ -51,6 +51,60 @@ def _fleet_health(row, container_present, customer):
     return 'ok'
 
 
+def _fleet_village_row(r, customers_by_village, now):
+    """One registry row -> the fleet's per-tenant record (shared by the
+    view endpoint and the alert loop, so the dashboard and the alerts
+    can never disagree about what health means)."""
+    vid = r[0]
+    hb = r[4]
+    disabled = str(r[6] or '').strip().lower() in \
+        ('1', 'true', 'yes', 'on')
+    status = None
+    try:
+        status = json.loads(r[5]) if r[5] else None
+    except Exception:
+        status = None
+    # A db_url on the row means the village owns a database
+    # (provisioned); an env file without one is a container-
+    # managed village registered by the old tool flow (the
+    # pilotdemo shape). Only those two get a docker probe.
+    row = {
+        'id': vid,
+        'name': r[1],
+        'apiBase': r[2],
+        'createdAt': r[3],
+        'lastHeartbeatAt': hb,
+        'secondsSinceHeartbeat': (now - hb) if hb else None,
+        'liveness': ('alive' if hb and now - hb < _REGISTRY_STALE_S
+                     else 'STALE'),
+        'status': status,
+        'disabled': disabled,
+        'source': ('provisioned' if r[7] else
+                   'container-managed'
+                   if _fleet_env_file_present(vid)
+                   else 'registry-only'),
+    }
+    # Legacy sim villages (no db_url, no env file) never had a
+    # container: the docker probe is skipped there, reporting
+    # None rather than a misleading false negative.
+    container_present = (
+        _fleet_container_present(f'ai-village-{vid}')
+        if row['source'] != 'registry-only' else None)
+    customer = customers_by_village.get(vid)
+    row['containerPresent'] = container_present
+    row['envFilePresent'] = _fleet_env_file_present(vid) \
+        if row['source'] != 'registry-only' else None
+    row['customer'] = ({
+        'id': customer['id'],
+        'name': customer['name'],
+        'budgetMonthUsd': customer.get('budgetMonthUsd'),
+        'monthUsed': customer.get('monthUsed'),
+        'status': customer.get('status'),
+    } if customer else None)
+    row['health'] = _fleet_health(row, container_present, customer)
+    return row
+
+
 @app.get('/api/ops/fleet')
 async def ops_fleet_view(request: Request):
     from serve import SESSION_COOKIE_NAME, verify_session
@@ -73,53 +127,7 @@ async def ops_fleet_view(request: Request):
                 'SELECT id, name, api_base, created_at, last_heartbeat_at,'
                 ' last_status, disabled, db_url FROM villages_registry'
                 ' ORDER BY id'):
-            vid = r[0]
-            hb = r[4]
-            disabled = str(r[6] or '').strip().lower() in \
-                ('1', 'true', 'yes', 'on')
-            status = None
-            try:
-                status = json.loads(r[5]) if r[5] else None
-            except Exception:
-                status = None
-            # A db_url on the row means the village owns a database
-            # (provisioned); an env file without one is a container-
-            # managed village registered by the old tool flow (the
-            # pilotdemo shape). Only those two get a docker probe.
-            row = {
-                'id': vid,
-                'name': r[1],
-                'apiBase': r[2],
-                'createdAt': r[3],
-                'lastHeartbeatAt': hb,
-                'secondsSinceHeartbeat': (now - hb) if hb else None,
-                'liveness': ('alive' if hb and now - hb < _REGISTRY_STALE_S
-                             else 'STALE'),
-                'status': status,
-                'disabled': disabled,
-                'source': ('provisioned' if r[7] else
-                           'container-managed'
-                           if _fleet_env_file_present(vid)
-                           else 'registry-only'),
-            }
-            # Legacy sim villages (no db_url, no env file) never had a
-            # container: the docker probe is skipped there, reporting
-            # None rather than a misleading false negative.
-            container_present = (
-                _fleet_container_present(f'ai-village-{vid}')
-                if row['source'] != 'registry-only' else None)
-            customer = customers_by_village.get(vid)
-            row['containerPresent'] = container_present
-            row['envFilePresent'] = _fleet_env_file_present(vid)
-            row['customer'] = ({
-                'id': customer['id'],
-                'name': customer['name'],
-                'budgetMonthUsd': customer.get('budgetMonthUsd'),
-                'monthUsed': customer.get('monthUsed'),
-                'status': customer.get('status'),
-            } if customer else None)
-            row['health'] = _fleet_health(row, container_present, customer)
-            rows.append(row)
+            rows.append(_fleet_village_row(r, customers_by_village, now))
     return JSONResponse({'villages': rows,
                          'staleAfterS': _REGISTRY_STALE_S,
                          'generatedAt': now})

@@ -105,6 +105,7 @@ async def _lifespan(app):
     # sweep cadence.
     freepool_reconcile_task = asyncio.create_task(_freepool_reconcile_loop())
     score_ingest_task = asyncio.create_task(_score_ingest_loop())
+    fleet_alert_task = asyncio.create_task(_fleet_alert_loop())
     # External watches (owner expansion, 2026-10-27): dead-man switch ping,
     # new free-model discovery, weekly OSV dependency audit, GitHub CI/issue
     # watcher, owner calendar ICS sync. Each loop is env-gated and fails open.
@@ -277,6 +278,7 @@ async def _lifespan(app):
     tier_refresh_task.cancel()
     score_ingest_task.cancel()
     freepool_reconcile_task.cancel()
+    fleet_alert_task.cancel()
     tier_boot_backfill_task.cancel()
     if photo_watch_task is not None:
         photo_watch_task.cancel()
