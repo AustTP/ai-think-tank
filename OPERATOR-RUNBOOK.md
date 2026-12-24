@@ -1172,3 +1172,28 @@ back to hiring.js literals.
   gap, only relevant when the lock lifts: the village's score ingest
   has no data sources set and the image lacks pyarrow, so a fresh
   village DB cannot re-pick on its own yet.
+
+### Village score self-serve closed (2026-12-24)
+The last gap from the deploy fix is closed:
+- Seeded the village's data_sources registry with the parent's seven
+  operator-registered leaderboard URLs (aa, mmmu + mmmu_pro_eval,
+  frontiercode2, kingbench4, livecodebench, terminalbench41). One
+  ingest pass landed 1,395 benchmark rows (intelligence_index 448,
+  coding_index 258, MMMU 253 via the AA MMMU-Pro fallback, livecodebench,
+  terminal_bench_4_1, kingbench4) -- every band's benchmark chain now
+  has scores on file in a fresh village DB.
+- pyarrow 27.0.0 installed into the image (throwaway container +
+  docker commit, CMD preserved) and pinned in requirements.txt. The
+  HF Open LLM fallback now imports; it stays dormant until the operator
+  registers hf_contents_parquet_url (unset on the parent too -- an
+  operator decision, not a code gap).
+- Proof the loop is closed: within minutes of the scores landing, the
+  village's own price watch re-picked bands from the new scores
+  (free-pool verify probes in the logs), and a manual full re-pick
+  confirmed all six bands resolve score-grounded picks (sublow even
+  improved to a cheaper qualifier). The seeded baseline rows were
+  replaced by the village's own picks -- the tier table is now the
+  village's, not a copy of the parent's.
+- Note: the operator's standing per-band lock still governs resolution
+  (z-ai/glm-5.3-flash@straitly); the table picks are the failover when
+  a pinned model's circuit opens.

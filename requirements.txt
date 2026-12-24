@@ -24,6 +24,12 @@ playwright==1.60.0
 # see browser-grade ClientHellos. When absent the lane falls back to the
 # urllib path unchanged.
 curl_cffi==0.17.0
+# Benchmark-score ingest (panel 190's _ingest_hf_open_llm_fallback): the HF
+# Open LLM Leaderboard parquet fallback for models the AA index never
+# measured. Optional by guard (the ingest skips it when absent), but a fresh
+# village DB needs it to score those models on its own -- installed into the
+# 2026-12-24 image via a committed throwaway container.
+pyarrow==27.0.0
 # Document ingestion (/api/library/ingest) -- optional, degrade with a clear
 # per-file error when absent (serve.py guards each import).
 openpyxl==3.0.10
