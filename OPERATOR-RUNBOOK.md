@@ -1056,3 +1056,13 @@ set of environment drifts:
 - Environment-dependent tests now pin their knobs (nous promo cap,
   SPEND_CAP_USD=0 uncapped plans, TANK_RSS_GUARD_FRACTION=60,
   CAPTCHA_AUTO_SOLVE=cloudflare, leaked _specialist_escalated state).
+
+### G7 slice 2a (2026-12-23, commits 320a6a3b + 722f553e)
+The ledger's byDay series now keep 45 days of day-level detail
+(`_SPEND_BYDAY_KEEP_DAYS`, bank_parts/00_header.py): every consumer
+reads the current month (caps, gauges, customer budgets) plus a
+7-day burn window; older day detail falls out on write, and a one-time
+boot sweep prunes every series. Month-level history stays in byMonth
+(funding forecast averages unaffected); `used` totals never touched.
+The remaining blob bulk is 6,544 per-task `__task__/*` buckets (slice
+2b, scoped in the assessment addendum, deferred with cause).
