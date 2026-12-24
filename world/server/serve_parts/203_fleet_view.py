@@ -46,7 +46,7 @@ def _fleet_health(row, container_present, customer):
             and customer.get('monthUsed', 0.0) >= \
             customer['budgetMonthUsd']:
         return 'over-budget'
-    if container_present is False and row['source'] == 'provisioned':
+    if container_present is False:
         return 'no-container'
     return 'ok'
 
@@ -83,8 +83,9 @@ async def ops_fleet_view(request: Request):
             except Exception:
                 status = None
             # A db_url on the row means the village owns a database
-            # (provisioned or registered with one): its absence marks a
-            # registry-only entry such as a legacy sim village.
+            # (provisioned); an env file without one is a container-
+            # managed village registered by the old tool flow (the
+            # pilotdemo shape). Only those two get a docker probe.
             row = {
                 'id': vid,
                 'name': r[1],
@@ -96,14 +97,17 @@ async def ops_fleet_view(request: Request):
                              else 'STALE'),
                 'status': status,
                 'disabled': disabled,
-                'source': 'provisioned' if r[7] else 'registry-only',
+                'source': ('provisioned' if r[7] else
+                           'container-managed'
+                           if _fleet_env_file_present(vid)
+                           else 'registry-only'),
             }
-            # Legacy sim villages (no db_url) never had a container: the
-            # docker probe is skipped there, reporting None rather than a
-            # misleading false negative.
+            # Legacy sim villages (no db_url, no env file) never had a
+            # container: the docker probe is skipped there, reporting
+            # None rather than a misleading false negative.
             container_present = (
                 _fleet_container_present(f'ai-village-{vid}')
-                if r[7] else None)
+                if row['source'] != 'registry-only' else None)
             customer = customers_by_village.get(vid)
             row['containerPresent'] = container_present
             row['envFilePresent'] = _fleet_env_file_present(vid)

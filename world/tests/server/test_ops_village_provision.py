@@ -464,17 +464,49 @@ class FleetViewTests(_ProvisionHarness):
         self.assertEqual(rows['spender']['health'], 'over-budget')
 
     def test_registry_only_row_without_container_is_ok(self):
-        # north-style legacy sim village: no db_url, no container; the
-        # fleet must not cry wolf about a container that never existed.
+        # north-style legacy sim village: no db_url, no env file, no
+        # container; the fleet must not cry wolf about a container that
+        # never existed (and must not even probe docker for it).
         self._insert('north', serve._time.time() - 10, db_url=None)
+        probe = mock.Mock(side_effect=AssertionError('probed'))
         with mock.patch.object(serve, '_pilot_customers_view', create=True,
                                return_value=[]), \
                 mock.patch.object(serve, '_container_exists', create=True,
-                                  return_value=False):
+                                  side_effect=probe), \
+                mock.patch.object(serve, '_fleet_env_file_present',
+                                  create=True, return_value=False):
             rows = {v['id']: v for v in self._fleet()['villages']}
         self.assertEqual(rows['north']['source'], 'registry-only')
         self.assertEqual(rows['north']['health'], 'ok')
         self.assertIsNone(rows['north']['containerPresent'])
+        probe.assert_not_called()
+
+    def test_env_file_managed_village_is_probed(self):
+        # The pilotdemo shape: registered by the old tool flow (no
+        # db_url) but container-managed via its env file.
+        self._insert('pdx', serve._time.time() - 10, db_url=None)
+        with mock.patch.object(serve, '_pilot_customers_view', create=True,
+                               return_value=[]), \
+                mock.patch.object(serve, '_container_exists', create=True,
+                                  return_value=True), \
+                mock.patch.object(serve, '_fleet_env_file_present',
+                                  create=True, return_value=True):
+            rows = {v['id']: v for v in self._fleet()['villages']}
+        self.assertEqual(rows['pdx']['source'], 'container-managed')
+        self.assertTrue(rows['pdx']['containerPresent'])
+        self.assertEqual(rows['pdx']['health'], 'ok')
+
+    def test_provisioned_without_container_is_flagged(self):
+        self._insert('gone', serve._time.time() - 10)
+        with mock.patch.object(serve, '_pilot_customers_view', create=True,
+                               return_value=[]), \
+                mock.patch.object(serve, '_container_exists', create=True,
+                                  return_value=False), \
+                mock.patch.object(serve, '_fleet_env_file_present',
+                                  create=True, return_value=True):
+            rows = {v['id']: v for v in self._fleet()['villages']}
+        self.assertEqual(rows['gone']['source'], 'provisioned')
+        self.assertEqual(rows['gone']['health'], 'no-container')
 
 
 if __name__ == '__main__':

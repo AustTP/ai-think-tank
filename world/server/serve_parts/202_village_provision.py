@@ -266,16 +266,18 @@ def _launch_village_container(vid, port, env_path, image, bind_host):
     return name, argv
 
 
-def _register_village_row(vid, name, api_base):
-    """Same upsert 194's POST endpoint performs, called in-process."""
+def _register_village_row(vid, name, api_base, db_url):
+    """Same upsert 194's POST endpoint performs, called in-process. The
+    DSN rides the row's db_url: the fleet view uses it to tell
+    provisioned villages from registry-only entries."""
     _ensure_village_registry_table()
     with _db() as conn:
         conn.execute(
             'INSERT INTO villages_registry (id, name, api_base,'
-            ' created_at, last_heartbeat_at, last_status)'
-            ' VALUES (?, ?, ?, ?, NULL, NULL)'
+            ' created_at, last_heartbeat_at, last_status, db_url)'
+            ' VALUES (?, ?, ?, ?, NULL, NULL, ?)'
             ' ON CONFLICT(id) DO NOTHING',
-            (vid, name, api_base, time.time()))
+            (vid, name, api_base, time.time(), db_url))
 
 
 def _register_pilot_customer(cid, customer_name, budget):
@@ -492,7 +494,7 @@ async def ops_village_provision(request: Request):
         try:
             api_base = f'http://{advertised}:{port}'
             _register_village_row(vid, str(body.get('name') or '').strip()
-                                  or vid, api_base)
+                                  or vid, api_base, dsn)
             steps['registry'] = api_base
         except Exception as exc:
             # The container was seconds old and served nothing: remove it
