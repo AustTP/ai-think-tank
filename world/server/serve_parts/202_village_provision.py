@@ -187,7 +187,8 @@ def _container_exists(name):
     out = _docker('container', 'inspect', '-s', name)
     if out.returncode == 0:
         return True
-    if 'No such object' in (out.stderr or ''):
+    if ('No such object' in (out.stderr or '')
+            or 'No such container' in (out.stderr or '')):
         return False
     raise RuntimeError(f'docker inspect failed: {(out.stderr or "")[-200:]}')
 
