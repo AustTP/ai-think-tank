@@ -1412,3 +1412,12 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   cadence/title/instructions migrate once (`_villageScanDailyMigrated`
   marker; operator edits after that are kept). /api/ops/failures default
   window 12h -> 24h (scan prompt freshness rules retuned to 24h).
+- **Cross-village work manifest (commit `c6ab8ce1`, 2026-12-24)**: every
+  village's heartbeat carries a bounded active-work manifest (agent, task,
+  title, status, started-at; 25 rows max, unassigned cards skipped) and the
+  parent stores it as a per-village snapshot (`villages_work`, replaced
+  wholesale every beat). `GET /api/ops/fleet/work` (operator session) reads
+  the whole fleet's who-is-on-what in one query with heartbeat age and a
+  staleness flag. Operator-facing only: a buyer's village view stays inside
+  their village. Southwest-style: units report on a fixed beat to one
+  system of record; queries fan out from that one place.
