@@ -66,9 +66,13 @@ and the parent's own DB as the control-plane store.
   view.** GET /api/ops/fleet: per-tenant liveness, kill-switch state,
   container + env-file presence, owning customer's budget position, and
   a derived health field. Live on first boot it flagged the known
-  drift: north stale since 2026-11-15 and still enabled. Remaining S3
-  work: alert routing per tenant (Slack digest per failure class), not
-  one thread.
+  drift: north stale since 2026-11-15 and still enabled. S3 slice 2 (SHIPPED
+  2026-12-24, commit 4b78bae3): the fleet alert loop -- the same
+  per-tenant health the view shows, pushed tenant-tagged on
+  transitions (stale-heartbeat warning, over-budget critical,
+  no-container warning; recovery dashboard-only), routed per tenant
+  via FLEET_ALERT_ROUTE_<VID> ('off' silences drill/retired tenants).
+  Live-verified running clean; unit tests cover every transition.
 - **S4: second host.** Placement parameter (docker context / remote API);
   api_base already abstracts the address.
 - **S5+: receipts partitioning; per-tenant sim scaling when a real tenant

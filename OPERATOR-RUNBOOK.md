@@ -1286,3 +1286,21 @@ deprovision decision for the operator. drillv remains registered and
 disabled as the audit trail of the S1/S2 lifecycle drill. Remaining
 S3 work: per-tenant alert routing (Slack per failure class) instead of
 one thread.
+
+### 80k redesign S3 slice 2: fleet alert routing (2026-12-24, commit 4b78bae3)
+A parent-side loop (every 300s; FLEET_ALERT_INTERVAL_S floor 60)
+computes the same per-tenant health the fleet view shows (shared
+helper in 203) and pushes a tenant-tagged alert on transitions:
+- ok -> stale-heartbeat (warning) / over-budget (critical) /
+  no-container (warning): pushed to the tenant's channels AND written
+  to health_alerts with category `village:<id>`.
+- bad -> ok: an info row in health_alerts only (dashboard); no push.
+- disabled transitions: never alerted (the operator made that change).
+Routing per tenant: `FLEET_ALERT_ROUTE_<VID>` in the repo .env, a
+comma list of `telegram,email` or `off` (default both). Telegram/email
+pushes reuse the health loop's channels; unconfigured channels are
+no-ops. First observation after a restart baselines silently (no
+recovery spam); a failed sweep retries next tick. Village processes
+never run the loop. Config for the current fleet: pilotdemo and north
+default (both channels); add `FLEET_ALERT_ROUTE_DRILLV=off` to silence
+the retired drill tenant.
