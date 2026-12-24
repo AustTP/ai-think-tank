@@ -890,12 +890,14 @@ def _rework_metrics(now):
             looped[key] = d
     loop_cost = 0.0
     if looped:
+        # Task buckets live in their own per-task table now (G7 slice 2b);
+        # the merged ledger no longer carries `__task__/*` keys.
         ledger = _spend_ledger_read() or {}
         for d in looped.values():
             used = 0.0
             tid = d.get('taskId')
             if tid:
-                used = float((ledger.get(_task_spend_key(tid)) or {}).get('used', 0) or 0)
+                used = _task_budget_spent(tid)[0]
             if not used and d.get('title'):
                 used = float((ledger.get(d['title']) or {}).get('used', 0) or 0)
             loop_cost += used

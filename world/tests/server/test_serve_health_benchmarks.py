@@ -298,9 +298,10 @@ class HealthSnapshot(unittest.TestCase):
                     'INSERT INTO action_log (agent_id, action, details, ts) VALUES (?, ?, ?, ?)',
                     ('a', 'task_review_requeued',
                      json.dumps({'taskId': 't9', 'title': 'Loop me'}), now - 100))
-        ledger = {'__task__/t9': {'used': 2.5, 'calls': 3}}
-        with unittest.mock.patch.object(serve, '_spend_ledger_read', return_value=ledger):
-            m = serve._rework_metrics(now)
+        # G7 slice 2b: the per-task bucket lives in its own table now;
+        # seed it through the real write path instead of a ledger mock.
+        serve._spend_ledger_write({'__task__/t9': {'used': 2.5, 'calls': 3}})
+        m = serve._rework_metrics(now)
         self.assertEqual(m['loops'], 4)
         self.assertEqual(m['looped_tasks'], 1)
         self.assertAlmostEqual(m['loop_cost_usd'], 2.5)

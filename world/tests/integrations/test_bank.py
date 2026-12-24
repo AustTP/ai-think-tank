@@ -852,12 +852,16 @@ class BestEffortGuards(unittest.TestCase):
             self.assertEqual(bank._village_spend_view(), {})
 
     def test_task_spent_survives_ledger_failure(self):
-        with unittest.mock.patch.object(serve, '_spend_ledger_read',
+        # G7 slice 2b: task buckets live in their own per-task table, so
+        # the failure surface is the DB connection, not the merged-ledger
+        # read. Break _db itself (the batch run proved this test passes
+        # alone but reads a leaked _db patch otherwise).
+        with unittest.mock.patch.object(serve, '_db',
                                         side_effect=RuntimeError('db down')):
             self.assertEqual(bank._task_budget_spent('t1'), (0.0, 0))
 
     def test_accrue_task_spend_survives_ledger_failure(self):
-        with unittest.mock.patch.object(serve, '_spend_ledger_read',
+        with unittest.mock.patch.object(serve, '_db',
                                         side_effect=RuntimeError('db down')):
             bank._accrue_task_spend('t1', 1.5)  # must not raise
 

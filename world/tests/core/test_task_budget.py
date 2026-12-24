@@ -30,8 +30,14 @@ def tearDownModule():
 
 
 def _leak():
-    """Replace kv_spend persistence with an in-memory dict; returns the holder."""
-    holder = {}
+    """Replace kv_spend persistence with an in-memory dict; returns the holder.
+    G7 slice 2b: task buckets live in their own per-task table now, so the
+    per-task accrual/read helpers are backed by the same holder (keyed by
+    bare task id). The bank-internal reference (`_task_budget_exhausted`
+    calling `_task_budget_spent` from its own module globals) must be
+    patched on integrations.bank, not on serve."""
+    import integrations.bank as _bank
+    holder = {'tasks': {}}
 
     def read():
         return json.loads(json.dumps(holder['ledger'])) if 'ledger' in holder else {}
@@ -39,11 +45,31 @@ def _leak():
     def write(ledger):
         holder['ledger'] = json.loads(json.dumps(ledger))
 
+    def task_spent(task_id):
+        if not task_id:
+            return 0.0, 0
+        bucket = holder['tasks'].get(task_id) or {}
+        return float(bucket.get('used', 0) or 0), int(bucket.get('calls', 0) or 0)
+
+    def accrue_task(task_id, cost):
+        import datetime as _dt
+        if not task_id or not isinstance(cost, (int, float)) or not cost:
+            return
+        bucket = holder['tasks'].setdefault(task_id, {'used': 0.0, 'calls': 0})
+        bucket['used'] = float(bucket.get('used', 0) or 0) + float(cost)
+        bucket['calls'] = int(bucket.get('calls', 0) or 0) + 1
+        bucket['lastAt'] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
     read_patch = unittest.mock.patch.object(serve, '_spend_ledger_read', side_effect=read)
     write_patch = unittest.mock.patch.object(serve, '_spend_ledger_write', side_effect=write)
-    read_patch.start()
-    write_patch.start()
-    return read_patch, write_patch
+    spent_patch = unittest.mock.patch.object(_bank, '_task_budget_spent', side_effect=task_spent)
+    accrue_patch = unittest.mock.patch.object(_bank, '_accrue_task_spend', side_effect=accrue_task)
+    serve_spent_patch = unittest.mock.patch.object(serve, '_task_budget_spent', side_effect=task_spent)
+    serve_accrue_patch = unittest.mock.patch.object(serve, '_accrue_task_spend', side_effect=accrue_task)
+    for patch in (read_patch, write_patch, spent_patch, accrue_patch,
+                  serve_spent_patch, serve_accrue_patch):
+        patch.start()
+    return read_patch, write_patch, spent_patch, accrue_patch
 
 
 def _state_with_task(task_id, budget_usd, spent=0.0, status='working', budget_exhausted=False):
@@ -64,16 +90,20 @@ def _state_with_task(task_id, budget_usd, spent=0.0, status='working', budget_ex
 
 class BankPerTaskLedger(unittest.TestCase):
     def setUp(self):
-        self.read_patch, self.write_patch = _leak()
-        self.addCleanup(self.read_patch.stop)
-        self.addCleanup(self.write_patch.stop)
+        patches = _leak()
+        for patch in patches:
+            self.addCleanup(patch.stop)
 
     def test_accrue_task_spend_buckets_under_reserved_key(self):
+        # G7 slice 2b: task buckets land in the per-task table, NOT the
+        # merged ledger row.
         serve._accrue_task_spend('task-1', 1.25)
         serve._accrue_task_spend('task-1', 0.75)
+        used, calls = serve._task_budget_spent('task-1')
+        self.assertAlmostEqual(used, 2.0)
+        self.assertEqual(calls, 2)
         ledger = serve._spend_ledger_read()
-        self.assertAlmostEqual(ledger['__task__/task-1']['used'], 2.0)
-        self.assertEqual(ledger['__task__/task-1']['calls'], 2)
+        self.assertNotIn('__task__/task-1', ledger)
         # A service bucket is never conflated with a task bucket.
         self.assertNotIn('task-1', ledger)
 
@@ -81,6 +111,7 @@ class BankPerTaskLedger(unittest.TestCase):
         serve._accrue_task_spend('', 5.0)
         serve._accrue_task_spend('task-1', 0)
         serve._accrue_task_spend('task-1', 'oops')  # noqa: B156 # defensive no-op
+        self.assertEqual(serve._task_budget_spent('task-1'), (0.0, 0))
         self.assertEqual(serve._spend_ledger_read(), {})
 
     def test_task_budget_spent_reads_own_bucket(self):
@@ -138,9 +169,9 @@ class BankPerTaskLedger(unittest.TestCase):
 
 class ChatGate(unittest.TestCase):
     def setUp(self):
-        self.read_patch, self.write_patch = _leak()
-        self.addCleanup(self.read_patch.stop)
-        self.addCleanup(self.write_patch.stop)
+        patches = _leak()
+        for patch in patches:
+            self.addCleanup(patch.stop)
 
     def _post(self, state, body):
         from fastapi.testclient import TestClient
@@ -202,9 +233,9 @@ class ChatGate(unittest.TestCase):
 
 class AgentToolLoopGate(unittest.TestCase):
     def setUp(self):
-        self.read_patch, self.write_patch = _leak()
-        self.addCleanup(self.read_patch.stop)
-        self.addCleanup(self.write_patch.stop)
+        patches = _leak()
+        for patch in patches:
+            self.addCleanup(patch.stop)
 
     def test_loop_returns_early_when_task_budget_exhausted(self):
         serve._accrue_task_spend('task-1', 0.30)
@@ -267,9 +298,9 @@ class ContentErrorResult(unittest.TestCase):
 
 class DirectorReopen(unittest.TestCase):
     def setUp(self):
-        self.read_patch, self.write_patch = _leak()
-        self.addCleanup(self.read_patch.stop)
-        self.addCleanup(self.write_patch.stop)
+        patches = _leak()
+        for patch in patches:
+            self.addCleanup(patch.stop)
 
     def _grant(self, state, task_id, new_budget, director='nora'):
         import sim

@@ -282,3 +282,47 @@ class ByDayRetentionTests(PilotBankTests):
                                 for d in range(1, 29)}
         bank._prune_byday(ledger['m']['byDay'], '2026-12-23')
         self.assertEqual(ledger['m']['used'], used_before)
+
+
+class TaskBucketSplitTests(PilotBankTests):
+    """G7 slice 2b: `__task__/*` buckets live in their own per-task table;
+    the main ledger row is task-free and task accrual is a one-row RMW."""
+
+    def test_migrates_task_buckets_out_of_the_main_row(self):
+        serve._spend_ledger_write({
+            'svc': {'used': 1.0, 'calls': 1},
+            '__task__/t-old': {'used': 0.5, 'calls': 2},
+        })
+        bank._TASK_MIGRATED['done'] = False
+        ledger = serve._spend_ledger_read()
+        self.assertNotIn('__task__/t-old', ledger)
+        self.assertIn('svc', ledger)
+        # The bucket moved: the per-task read sees it.
+        self.assertEqual(bank._task_budget_spent('t-old'), (0.5, 2))
+        # And the main row stays task-free on a re-read.
+        self.assertNotIn('__task__/t-old', serve._spend_ledger_read())
+
+    def test_task_accrual_is_a_per_row_rmw(self):
+        bank._accrue_task_spend('t-1', 0.25)
+        bank._accrue_task_spend('t-1', 0.25)
+        self.assertEqual(bank._task_budget_spent('t-1'), (0.5, 2))
+        # The main ledger row never gains a task key from accrual.
+        self.assertNotIn('__task__/t-1', serve._spend_ledger_read())
+
+    def test_seeding_task_keys_through_the_ledger_write_routes_to_the_table(self):
+        serve._spend_ledger_write({'__task__/t-seed': {'used': 1.5, 'calls': 3}})
+        self.assertEqual(bank._task_budget_spent('t-seed'), (1.5, 3))
+        # Not in the main row: the merged view is task-free.
+        self.assertNotIn('__task__/t-seed', serve._spend_ledger_read())
+
+    def test_stale_task_rows_are_evicted(self):
+        import time as _time
+        serve._spend_ledger_write({'__task__/t-old': {'used': 9.0}})
+        serve._spend_ledger_write({'__task__/t-new': {'used': 1.0}})
+        with serve._db() as conn:
+            old = _time.time() - (bank._TASK_SPEND_KEEP_DAYS + 1) * 86400
+            conn.execute('UPDATE kv_task_spend SET updated_at = ? '
+                         'WHERE task_id = ?', (old, 't-old'))
+        bank._evict_stale_task_buckets()
+        self.assertEqual(bank._task_budget_spent('t-old'), (0.0, 0))
+        self.assertEqual(bank._task_budget_spent('t-new'), (1.0, 0))

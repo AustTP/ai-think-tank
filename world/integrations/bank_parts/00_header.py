@@ -402,17 +402,96 @@ def _village_spend_view():
 _RECEIPTS_REPLAYED = {'done': False}
 
 
+# Per-task spend buckets live in their OWN table (G7 slice 2b, 2026-12-23):
+# one row per task, so the unbounded class (6,544 `__task__/*` buckets had
+# accumulated in the merged blob -- width, not depth) stops bloating the
+# main ledger row and stale task history ages out by row. The main kv_spend
+# row is task-free after the one-time boot migration. Retention: 60 days
+# past a task's last accrual; the budget gate only reads live tasks and the
+# provenance audit reads recent ones.
+_TASK_SPEND_KEEP_DAYS = 60
+_TASK_MIGRATED = {'done': False}
+
+
+def _ensure_task_spend_table(conn):
+    conn.execute('''CREATE TABLE IF NOT EXISTS kv_task_spend (
+        task_id TEXT PRIMARY KEY,
+        blob TEXT NOT NULL,
+        updated_at REAL NOT NULL
+    )''')
+
+
+def _migrate_task_buckets():
+    """One-time (per process boot): move `__task__/*` buckets out of the
+    main kv_spend row into kv_task_spend, one row per task. Re-runs are
+    no-ops: after the move the main row holds no task keys."""
+    import serve as _serve
+    with _serve._db() as conn:
+        _ensure_task_spend_table(conn)
+        row = conn.execute(
+            'SELECT blob FROM kv_spend WHERE id = 1').fetchone()
+        if not row:
+            return
+        ledger = json.loads(row[0]) or {}
+        task_keys = [k for k in ledger if _is_task_spend_key(k)]
+        if not task_keys:
+            return
+        now = time.time()
+        for k in task_keys:
+            conn.execute(
+                'INSERT INTO kv_task_spend (task_id, blob, updated_at) '
+                'VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET '
+                'blob = excluded.blob, updated_at = excluded.updated_at',
+                (k[len(_TASK_SPEND_PREFIX) + 1:], json.dumps(ledger[k]), now))
+            del ledger[k]
+        conn.execute(
+            'INSERT INTO kv_spend (id, blob, updated_at) VALUES (1, ?, ?) '
+            'ON CONFLICT(id) DO UPDATE SET blob = excluded.blob, '
+            'updated_at = excluded.updated_at',
+            (json.dumps(ledger), now))
+
+
+def _evict_stale_task_buckets():
+    """Drop task-spend rows whose last accrual is older than the retention
+    horizon. The budget gate only reads live tasks; a task still running
+    past 60 days re-creates its bucket on its next accrual (its ceiling
+    enforcement restarts from 0 -- accepted: no task lane runs that long)."""
+    import serve as _serve
+    cutoff = time.time() - _TASK_SPEND_KEEP_DAYS * 86400
+    with _serve._db() as conn:
+        _ensure_task_spend_table(conn)
+        conn.execute('DELETE FROM kv_task_spend WHERE updated_at < ?', (cutoff,))
+
+
+def _ensure_task_spend_boot():
+    """Run the task-bucket migration + eviction once per process. On a
+    transient failure the flag stays unset and the next accounting call
+    retries (same shape as the receipts-replay gate)."""
+    if _TASK_MIGRATED['done']:
+        return
+    try:
+        _migrate_task_buckets()
+        _evict_stale_task_buckets()
+        _TASK_MIGRATED['done'] = True
+    except Exception:
+        pass
+
+
 def _spend_ledger_read():
     """Read the spend ledger from its own kv_spend row. Never the whole-think tank
     blob -- see the kv_spend DDL comment for why accounting is independent.
 
     The first read in a process replays any priced receipt that was recorded
-    before an interrupted projection write."""
+    before an interrupted projection write. Task buckets (`__task__/*`) do
+    NOT appear here: they live in their own per-task table (G7 slice 2b)
+    and are read through `_task_spend_usage`. Every view that iterates the
+    ledger excluded task keys anyway."""
     import serve as _serve
     if not _RECEIPTS_REPLAYED['done']:
         try:
             _replay_usage_receipts()
             _RECEIPTS_REPLAYED['done'] = True
+            _ensure_task_spend_boot()
             # One-time boot sweep (G7 slice 2a, 2026-12-23): legacy byDay
             # series in buckets that no longer accrue would otherwise keep
             # their stale keys forever -- only accruing buckets prune
@@ -453,12 +532,35 @@ def _spend_ledger_read():
 
 
 def _spend_ledger_write(ledger):
+    """Persist the ledger. Task keys (`__task__/*`) are routed to their own
+    per-task table (G7 slice 2b) and stripped from the main row, so a stale
+    whole-ledger write can neither resurrect task buckets into the main row
+    nor lose fresher per-task rows: the upsert only touches the task ids
+    PRESENT in this dict (live writers post-migration never carry task keys;
+    tests seed buckets through this path)."""
     import serve as _serve
+    task_keys = [k for k in ledger if _is_task_spend_key(k)]
+    main = ledger
+    now = time.time()
+    if task_keys:
+        main = {k: v for k, v in ledger.items() if not _is_task_spend_key(k)}
     with _serve._db() as conn:
+        conn.execute('''CREATE TABLE IF NOT EXISTS kv_spend (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            blob TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        )''')
+        _ensure_task_spend_table(conn)
+        for k in task_keys:
+            conn.execute(
+                'INSERT INTO kv_task_spend (task_id, blob, updated_at) '
+                'VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET '
+                'blob = excluded.blob, updated_at = excluded.updated_at',
+                (k[len(_TASK_SPEND_PREFIX) + 1:], json.dumps(ledger[k]), now))
         conn.execute(
             'INSERT INTO kv_spend (id, blob, updated_at) VALUES (1, ?, ?) '
             'ON CONFLICT(id) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at',
-            (json.dumps(ledger), time.time()),
+            (json.dumps(main), time.time()),
         )
 
 
@@ -489,12 +591,20 @@ def _is_task_spend_key(key):
 def _task_budget_spent(task_id):
     """(used, calls) accrued against a task's own ledger bucket, or (0.0, 0)
     when it has never spent anything. Best-effort read: a ledger failure is
-    (0.0, 0), i.e. never refuses on its own."""
+    (0.0, 0), i.e. never refuses on its own. G7 slice 2b: the bucket lives
+    in its own per-task row, so this read is O(1) and the migration runs
+    here too (the gate can be a process's first accounting call)."""
     import serve as _serve
     if not task_id:
         return 0.0, 0
+    _ensure_task_spend_boot()
     try:
-        bucket = (_serve._spend_ledger_read() or {}).get(_task_spend_key(task_id)) or {}
+        with _serve._db() as conn:
+            _ensure_task_spend_table(conn)
+            row = conn.execute(
+                'SELECT blob FROM kv_task_spend WHERE task_id = ?',
+                (str(task_id),)).fetchone()
+        bucket = json.loads(row[0]) if row else {}
         used = float(bucket.get('used', 0) or 0)
         calls = int(bucket.get('calls', 0) or 0)
         return used, calls
@@ -506,18 +616,28 @@ def _task_budget_spent(task_id):
 def _accrue_task_spend(task_id, cost):
     """Accrue one real model call's cost against a task's own ledger bucket.
     Best-effort exactly like _accrue_spend: an accounting failure must never
-    break the call itself."""
+    break the call itself. G7 slice 2b: a per-task-row read-modify-write --
+    the whole-ledger serialization is gone; the lock still serializes
+    concurrent accruals of the same task."""
     import serve as _serve
     if not task_id or not isinstance(cost, (int, float)) or not cost:
         return
     cost = float(cost)
     try:
-        ledger = _serve._spend_ledger_read()
-        bucket = ledger.setdefault(_task_spend_key(task_id), {'used': 0.0, 'calls': 0})
-        bucket['used'] = float(bucket.get('used', 0) or 0) + cost
-        bucket['calls'] = int(bucket.get('calls', 0) or 0) + 1
-        bucket['lastAt'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        _serve._spend_ledger_write(ledger)
+        with _serve._db() as conn:
+            _ensure_task_spend_table(conn)
+            row = conn.execute(
+                'SELECT blob FROM kv_task_spend WHERE task_id = ?',
+                (str(task_id),)).fetchone()
+            bucket = json.loads(row[0]) if row else {'used': 0.0, 'calls': 0}
+            bucket['used'] = float(bucket.get('used', 0) or 0) + cost
+            bucket['calls'] = int(bucket.get('calls', 0) or 0) + 1
+            bucket['lastAt'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            conn.execute(
+                'INSERT INTO kv_task_spend (task_id, blob, updated_at) '
+                'VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET '
+                'blob = excluded.blob, updated_at = excluded.updated_at',
+                (str(task_id), json.dumps(bucket), time.time()))
     except Exception:
         pass
 
