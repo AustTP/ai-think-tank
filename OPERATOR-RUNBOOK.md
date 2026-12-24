@@ -1304,3 +1304,21 @@ recovery spam); a failed sweep retries next tick. Village processes
 never run the loop. Config for the current fleet: pilotdemo and north
 default (both channels); add `FLEET_ALERT_ROUTE_DRILLV=off` to silence
 the retired drill tenant.
+
+### Fleet decisions executed (2026-12-24, operator direction)
+- **north retired** via the S2 deprovision API (dropDatabase=true):
+  container was already gone from this host, the registry row is
+  disabled and retained for audit, the old-host DSN made the DROP a
+  no-op (think_tank_north never existed on tank-pg), and no env file
+  existed (it predates that convention). The stale enabled tenant the
+  fleet view flagged is now explicitly disabled.
+- **drillv audit row purged** (operator authorized): registry row and
+  its pilotCustomers record removed by direct surgery (deprovision
+  retains rows by design; a purge flag on a destructive endpoint would
+  invite casual history deletion, so this stays a deliberate manual
+  step). The append-only ledger bucket `__customer__/drillv`
+  ($0.000069 of drill spend) is retained -- ledger history is never
+  rewritten. The S1/S2 lifecycle drill's full story lives in the
+  runbook entries above.
+Fleet now: pilotdemo (container-managed, ok) + north (disabled audit
+row). Next slices: S4 second host, S5 receipts partitioning.
