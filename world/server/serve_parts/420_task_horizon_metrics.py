@@ -1161,6 +1161,6 @@ async def decide(request: Request):
         log_action(agent_id, 'decide', {'model': model, 'confidence': confidence, 'cost': cost, 'choice': _choice})
         return JSONResponse(data)
     except urllib.error.HTTPError as e:
-        return JSONResponse({'error': e.read().decode()}, status_code=e.code)
+        return JSONResponse({'error': _http_error_text(e)}, status_code=e.code)
     except Exception as e:
         return JSONResponse({'error': str(e)}, status_code=500)

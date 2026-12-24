@@ -573,6 +573,23 @@ def _fetch_page_sync(url, proxy=None):
 _RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 
 
+def _http_error_text(e):
+    """Best-available body text for an upstream HTTPError. The stream may
+    already be consumed by an intermediate handler -- the OpenRouter POST
+    path reads it for breaker/quota bookkeeping and re-raises -- so fall
+    back to the stashed decode, then to a non-empty generic message. No
+    consumer should ever surface {"error": ""} (the 2026-11-02 timeout
+    case, seen again live 2026-12-24 with a provider 400)."""
+    text = ''
+    try:
+        text = e.read().decode('utf-8', 'replace')
+    except Exception:
+        pass
+    if not (text or '').strip():
+        text = (getattr(e, 'read_body_text', '') or '').strip()
+    return text or f'upstream {e.code} error'
+
+
 def _urlopen_with_resilience(req, timeout, max_attempts=3, base_delay=0.5):
     last_exc = None
     for attempt in range(max_attempts):
@@ -1429,11 +1446,16 @@ def _openrouter_chat_post(body, provider=None):
     try:
         return _post_once_tracked(body)
     except urllib.error.HTTPError as e:
-        detail = ''
+        raw_body = ''
         try:
-            detail = e.read().decode('utf-8', 'ignore').lower()
+            raw_body = e.read().decode('utf-8', 'ignore')
         except Exception:
             pass
+        detail = raw_body.lower()
+        # The body stream is consumed here; downstream HTTPError handlers
+        # (e.g. /api/chat's error response) read it again and would surface
+        # {"error": ""}. Stash the decoded text for _http_error_text.
+        e.read_body_text = raw_body
         if e.code == 429 and provider and provider.get('free'):
             # A quota rejection from a free endpoint: cool it down so the
             # picker routes the next calls around it (the in-flight call

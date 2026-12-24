@@ -959,7 +959,7 @@ async def chat(request: Request):
                 'error': 'Model credits are exhausted on the paused provider. Paid work is paused and will resume automatically when credits are added.',
                 'creditsPaused': True,
             }, status_code=503)
-        return JSONResponse({'error': e.read().decode()}, status_code=e.code)
+        return JSONResponse({'error': _http_error_text(e)}, status_code=e.code)
     except Exception as e:
         return JSONResponse({'error': str(e)}, status_code=500)
     finally:

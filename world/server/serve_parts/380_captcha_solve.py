@@ -555,7 +555,7 @@ async def sublow_inference(request: Request):
         reply = data['choices'][0]['message'].get('content') or ''
         usage_cost = (data.get('usage') or {}).get('cost', 0.0)
     except urllib.error.HTTPError as e:
-        return JSONResponse({'error': e.read().decode()}, status_code=e.code)
+        return JSONResponse({'error': _http_error_text(e)}, status_code=e.code)
     except Exception as e:
         return JSONResponse({'error': str(e)}, status_code=500)
     if isinstance(usage_cost, (int, float)) and usage_cost:
@@ -773,7 +773,7 @@ async def jev_inference(request: Request):
         reply = data['choices'][0]['message'].get('content') or ''
         usage_cost = (data.get('usage') or {}).get('cost', 0.0)
     except urllib.error.HTTPError as e:
-        return JSONResponse({'error': e.read().decode()}, status_code=e.code)
+        return JSONResponse({'error': _http_error_text(e)}, status_code=e.code)
     except Exception as e:
         return JSONResponse({'error': str(e)}, status_code=500)
     if isinstance(usage_cost, (int, float)) and usage_cost:
