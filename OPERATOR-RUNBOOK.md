@@ -1197,3 +1197,23 @@ The last gap from the deploy fix is closed:
 - Note: the operator's standing per-band lock still governs resolution
   (z-ai/glm-5.3-flash@straitly); the table picks are the failover when
   a pinned model's circuit opens.
+
+### Per-band tier lock lifted (2026-12-24, operator decision)
+The operator lifted the standing MODEL_TIER_OVERRIDE_* pins (repo .env,
+lines ~393-402, now commented with a restore note; backup at
+/tmp/opencode/.env.bak-tier-overrides): they existed to keep the tank
+running cheaply while the tier machinery settled. Both processes re-read
+.env per call (_load_env has no cache), so the lift needed no restart.
+
+Resolution after the lift (verified live, both resolve their own table
+picks and serve real calls):
+- parent: low=hy4-flash $0.351/M (explabs), mid/high=gemini-4-carbon
+  $9.6/M, coding=claude-haiku-5-5 $0.36/M, sublow=ling-3.0-flash
+  $0.084/M, vision=qwen/qwen3.5-flash $0.19/M.
+- village (score-grounded, cheaper): low=google/gemini-4-hydrogen
+  $0.266/M, mid=openai/gpt-6.2-astra $1.86/M, high=claude-opus-4.6
+  $5.48/M, coding=gpt-6.2-sol $0.46/M, sublow=mistral-5-nano $0.025/M,
+  vision=kimi-k3.1-pro $0.17/M.
+Both drill calls returned usage.cost 0.0 (provider-side free pricing),
+so no accrual moved; the lanes and resolution were the items under test.
+Re-pin by uncommenting the .env block (no restart needed).
