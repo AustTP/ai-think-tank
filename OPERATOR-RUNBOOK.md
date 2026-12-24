@@ -1077,3 +1077,47 @@ ledger row is bounded in both width and depth; the G7 growth problem
 is closed. Slices shipped across 2026-12-23: rolling receipt-marker
 window (b2502408), byDay retention (320a6a3b), task-bucket table
 (6be864a8).
+
+### Village budget-gate fix + live end-to-end drill (2026-12-24, commit 427a162b)
+The live drill against the pilotdemo village caught a real G5 bug: the
+village's customer-budget gate compares the heartbeat snapshot's
+`villageId` against the SIM-LOCAL village id. A spun-out deployment's
+sim world keeps its own id (`main`); the parent's registry id is
+`pilotdemo`. The snapshot could never match, so lowering the budget to
+0.01 with 0.02 spent did NOT block calls. Fixed in
+`bank_parts/40_customers.py`: the fallback now also matches the
+deployment id (`VILLAGE_ID`); local-map entries still win over the
+snapshot. Regression tests in `test_pilot_bank.py`
+(`VillageOutboxTests`).
+
+Drill verdict (all over real HTTP, pilotdemo village -> parent):
+1. Real priced call (`muse-ember-1.1`, agent pd1, operator session
+   cookie): 200 with `usage.cost` (3.25e-05 USD).
+2. Village ledger accrued `__general__`, `__village__/main`,
+   `__agent__/pd1`; receipt stored with the OpenRouter cost.
+3. One 60s heartbeat later the outbox flushed to the parent:
+   idempotency-keyed receipt (`village:pilotdemo:<id>`), applied to the
+   `__customer__/pilotdemo` bucket; `GET /api/pilot/customers`
+   monthUsed updated (0.019981).
+4. Budget set to 0.005 (rounds to 0.01, under spend): next village call
+   returned 429 `customerBudgetExhausted` with the parent's name/cap/
+   used. The snapshot rides the heartbeat reply; one beat of staleness.
+5. Budget restored to 25: the gate released within one beat.
+
+Drill learnings for next time:
+- The chat payload needs a real model slug (`MODEL_TIERS.small.slug`),
+  not the tier name: `model: "small"` reaches OpenRouter verbatim and
+  dies with a 400 ("not a valid model ID") that surfaces as
+  `{"error": ""}` (the HTTPError body is already consumed by the
+  resilience layer; fixing the empty-string fallback is a small
+  follow-up).
+- A TestClient call inside the village container accrues in the shared
+  DB but its in-memory outbox dies with the process -- only real HTTP
+  traffic through the live server exercises the flush.
+- Fresh village deploys currently boot with an empty `model_tiers`
+  (only vision seeded) and the tier refresh fails with
+  "'NoneType' object has no attribute 'get'" -- the UI falls back to
+  hiring.js slugs. Investigating the refresh failure is a follow-up.
+- Village sessions are DB rows (`sessions` table, 1h default expiry);
+  mint with an INSERT into think_tank_pilotdemo.sessions and keep the
+  id in /tmp/opencode/village-session.
