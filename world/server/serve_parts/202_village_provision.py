@@ -81,26 +81,26 @@ def _base_dsn():
     return _config('THINK_TANK_DB_URL')
 
 
-def _parent_url():
-    return _config('THINK_TANK_PARENT_URL') or (
-        f'http://{_parent_advertised_host()}:{_parent_port()}')
+def _advertised_origin(host_header):
+    """The parent's dialable origin, for village env files and api_base.
+    The live drill's finding: the parent process carries no PARENT_URL
+    config (it IS the parent), and it binds its public interface only --
+    a village pointed at 127.0.0.1 gets connection-refused on every beat.
+    The request's own Host header is the address the operator actually
+    dialed; the repo .env's SELF_BASE_URL is the standing public address;
+    THINK_TANK_PARENT_URL is the last config fallback."""
+    hh = (host_header or '').strip()
+    if hh:
+        return f'http://{hh}'
+    for key in ('SELF_BASE_URL', 'THINK_TANK_PARENT_URL'):
+        val = _config(key)
+        if val:
+            return val.rstrip('/')
+    return 'http://127.0.0.1:8936'
 
 
-def _parent_advertised_host():
-    """The address the PARENT is dialable on -- villages bind the same
-    interface so the parent can reach their api_base (the recipe's rule:
-    api_base MUST be an address the parent can dial)."""
-    url = _config('THINK_TANK_PARENT_URL')
-    host = (urllib.parse.urlparse(url).hostname or '') if url else ''
-    return host or '127.0.0.1'
-
-
-def _parent_port():
-    url = _config('THINK_TANK_PARENT_URL')
-    try:
-        return int(urllib.parse.urlparse(url).port or 8936)
-    except ValueError:
-        return 8936
+def _origin_host(origin):
+    return urllib.parse.urlparse(origin).hostname or '127.0.0.1'
 
 
 def _village_dsn(vid, password):
@@ -176,13 +176,13 @@ def _village_env_dir():
     return _ENV_DIR or os.path.dirname(os.path.abspath(__file__))
 
 
-def _write_village_env_file(vid, dsn, seeds):
+def _write_village_env_file(vid, dsn, seeds, parent_origin):
     """The village env file, mode 0600, ALWAYS written: the container
     boots with --env-file and a seedless boot was the live drill's bug."""
     path = os.path.join(_village_env_dir(), f'.env.village-{vid}')
     if os.path.exists(path):
         return None, f'{path} already exists'
-    parent_url = _parent_url()
+    parent_url = parent_origin
     token = _config('THINK_TANK_PARENT_TOKEN')
     lines = [
         f'THINK_TANK_DB_URL={dsn}',
@@ -245,13 +245,12 @@ def _pick_village_port(preferred, registry_taken):
     return None
 
 
-def _launch_village_container(vid, port, env_path, image):
+def _launch_village_container(vid, port, env_path, image, bind_host):
     """docker run with the flags the live recipe verified: host network,
     restart unless-stopped, uid 1001, the repo + /tmp bind mounts, and
     --env-file (a village container without its env file is the bug this
     week's drill caught)."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    bind_host = _parent_advertised_host()
     name = f'ai-village-{vid}'
     argv = ['docker', 'run', '-d', '--name', name,
             '--network', 'host', '--restart', 'unless-stopped',
@@ -334,6 +333,8 @@ async def ops_village_provision(request: Request):
     except Exception:
         return JSONResponse({'error': 'malformed body'}, status_code=400)
     body = body if isinstance(body, dict) else {}
+    origin = _advertised_origin(request.headers.get('host'))
+    advertised = _origin_host(origin)
     vid = str(body.get('id') or '').strip()
     if not _VILLAGE_ID_RE.fullmatch(vid):
         return JSONResponse(
@@ -396,7 +397,7 @@ async def ops_village_provision(request: Request):
         _init_village_schema(dsn)
         steps['db'] += ' + schema initialized'
 
-        env_path, err = _write_village_env_file(vid, dsn, body)
+        env_path, err = _write_village_env_file(vid, dsn, body, origin)
         if err:
             return JSONResponse(
                 {'error': err,
@@ -409,7 +410,8 @@ async def ops_village_provision(request: Request):
         try:
             container, _argv = _launch_village_container(
                 vid, port, env_path,
-                str(body.get('image') or _CONTAINER_IMAGE_DEFAULT))
+                str(body.get('image') or _CONTAINER_IMAGE_DEFAULT),
+                advertised)
             steps['container'] = container
         except Exception as exc:
             # Nothing to roll back yet beyond the env file + database,
@@ -421,7 +423,7 @@ async def ops_village_provision(request: Request):
                 status_code=500)
 
         try:
-            api_base = f'http://{_parent_advertised_host()}:{port}'
+            api_base = f'http://{advertised}:{port}'
             _register_village_row(vid, str(body.get('name') or '').strip()
                                   or vid, api_base)
             steps['registry'] = api_base

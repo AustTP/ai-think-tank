@@ -36,10 +36,10 @@ def _state(*args, **kwargs):
 
 
 class _FakeRequest:
-    def __init__(self, body=None):
+    def __init__(self, body=None, host='100.88.51.79:8936'):
         self._body = body or {}
         self.cookies = {}
-        self.headers = {}
+        self.headers = {'host': host} if host else {}
 
     async def json(self):
         return self._body
@@ -59,7 +59,7 @@ class ProvisionTests(unittest.TestCase):
         self.addCleanup(conn.close)
         self.launched_argv = []
 
-        def fake_launch(vid, port, env_path, image):
+        def fake_launch(vid, port, env_path, image, bind_host):
             name = f'ai-village-{vid}'
             self.launched_argv.append([
                 'docker', 'run', '-d', '--name', name,
@@ -119,8 +119,10 @@ class ProvisionTests(unittest.TestCase):
             else:
                 os.environ[key] = val
 
-    def _provision(self, body):
-        return asyncio.run(serve.ops_village_provision(_FakeRequest(body)))
+    def _provision(self, body, host='100.88.51.79:8936'):
+        return asyncio.run(
+            serve.ops_village_provision(_FakeRequest(body, host)))
+
 
     def _registry_rows(self):
         self.conn.commit()
@@ -258,6 +260,22 @@ class ProvisionTests(unittest.TestCase):
         resp = self._provision({'id': 'vtest', 'waitSeconds': 5})
         body = json.loads(resp.body)
         self.assertEqual(body['steps']['liveness'], 'alive')
+
+    def test_no_host_header_falls_back_to_self_base_url(self):
+        os.environ.pop('SELF_BASE_URL', None)
+        saved = os.environ.get('SELF_BASE_URL')
+        try:
+            os.environ['SELF_BASE_URL'] = 'http://10.9.9.9:8936'
+            resp = self._provision({'id': 'vtest', 'waitSeconds': 0},
+                                   host=None)
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(json.loads(resp.body)['steps']['registry'],
+                             'http://10.9.9.9:8938')
+        finally:
+            if saved is None:
+                os.environ.pop('SELF_BASE_URL', None)
+            else:
+                os.environ['SELF_BASE_URL'] = saved
 
     def test_village_dsn_reuses_the_parent_server(self):
         with mock.patch.dict(os.environ, {
