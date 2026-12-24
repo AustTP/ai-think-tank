@@ -148,6 +148,28 @@ def _accrue_spend(service, cost, village_id=None, agent_id=None):
         pass
 
 
+def _prune_byday(series, today):
+    """Drop byDay keys older than the retention horizon, in place. Every
+    consumer reads at most the current month (the caps, gauges and customer
+    budgets) plus a trailing 7-day burn window (forecast, morning report,
+    research desk) -- 38 days worst case. 45 keeps a margin and turns the
+    byDay series from an ever-growing blob into a bounded one (G7 slice 2).
+    Month-level history stays in each bucket's byMonth series, so the
+    funding forecast's multi-month averages are untouched. `used` totals
+    are never touched."""
+    try:
+        import datetime as _dt
+        d = _dt.date(int(today[:4]), int(today[5:7]), int(today[8:10]))
+        cutoff = (d - _dt.timedelta(days=_SPEND_BYDAY_KEEP_DAYS)).isoformat()
+    except Exception:
+        return  # a malformed date never eats a series
+    for k in [k for k in series if isinstance(k, str) and k < cutoff]:
+        del series[k]
+
+
+_SPEND_BYDAY_KEEP_DAYS = 45
+
+
 def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now,
                          customer_id=None):
     """Mutate a ledger dict with one priced call. Pure; no DB access.
@@ -167,6 +189,7 @@ def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now,
     series = bucket.setdefault('byDay', {})
     day = now.strftime('%Y-%m-%d')
     series[day] = float(series.get(day, 0) or 0) + cost
+    _prune_byday(series, day)
     if village_id:
         vkey = _village_spend_key(village_id)
         vbucket = ledger.setdefault(vkey, {'used': 0.0, 'calls': 0})
@@ -181,6 +204,7 @@ def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now,
         abucket['lastAt'] = now.isoformat()
         aseries = abucket.setdefault('byDay', {})
         aseries[day] = float(aseries.get(day, 0) or 0) + cost
+        _prune_byday(aseries, day)
     if customer_id:
         ckey = _customer_spend_key(customer_id)
         cbucket = ledger.setdefault(ckey, {'used': 0.0, 'calls': 0})
@@ -189,6 +213,7 @@ def _apply_spend_buckets(ledger, service, cost, village_id, agent_id, now,
         cbucket['lastAt'] = now.isoformat()
         cseries = cbucket.setdefault('byDay', {})
         cseries[day] = float(cseries.get(day, 0) or 0) + cost
+        _prune_byday(cseries, day)
     # A DIRECTOR dimension rides along on every agent call: the cost also
     # lands in `__director__/<director_id>` so each director's team burn
     # is visible at the bank and a per-director monthly ceiling can be

@@ -236,3 +236,49 @@ class DirectorDimensionTests(PilotBankTests):
         ledger = _ledger()
         self.assertIn('__director__/dir-1', ledger)
         self.assertIn('m', ledger)
+
+
+class ByDayRetentionTests(PilotBankTests):
+    """G7 slice 2: the byDay series is bounded (45-day retention). Every
+    consumer reads the current month plus a 7-day burn window; older day
+    detail falls out, `used` totals and byMonth history never do."""
+
+    def test_accrual_prunes_days_older_than_the_horizon(self):
+        bank._accrue_spend('m', 0.010, village_id='south', agent_id='a1')
+        ledger = _ledger()
+        # Seed fake old days, then accrue again "today".
+        for stale in ('2000-01-01', '2000-01-02', '2000-01-03'):
+            ledger['m']['byDay'][stale] = 0.001
+            ledger['__agent__/a1']['byDay'][stale] = 0.001
+            ledger['__customer__/acme']['byDay'][stale] = 0.001
+        serve._spend_ledger_write(ledger)
+        bank._accrue_spend('m', 0.020, village_id='south', agent_id='a1')
+        ledger = _ledger()
+        for bucket_key in ('m', '__agent__/a1', '__customer__/acme'):
+            series = ledger[bucket_key]['byDay']
+            self.assertNotIn('2000-01-01', series)
+            self.assertNotIn('2000-01-02', series)
+            # The current day survives.
+            self.assertTrue(any(k >= '2026-12' for k in series))
+
+    def test_current_month_slice_is_never_pruned(self):
+        bank._accrue_spend('m', 2.0, village_id='south')
+        ledger = _ledger()
+        month = serve._spend_cap_period()
+        bank._prune_byday(ledger['m']['byDay'], '2026-12-23')
+        self.assertGreaterEqual(
+            bank._service_month_to_date(ledger, 'm'), 2.0)
+
+    def test_prune_leaves_small_series_alone(self):
+        series = {'2026-12-01': 1.0, '2026-12-02': 1.0}
+        bank._prune_byday(series, '2026-12-23')
+        self.assertEqual(series, {'2026-12-01': 1.0, '2026-12-02': 1.0})
+
+    def test_used_totals_are_never_touched_by_pruning(self):
+        bank._accrue_spend('m', 0.5, village_id='south', agent_id='a1')
+        ledger = _ledger()
+        used_before = ledger['m']['used']
+        ledger['m']['byDay'] = {f'2000-01-{d:02d}': 0.01
+                                for d in range(1, 29)}
+        bank._prune_byday(ledger['m']['byDay'], '2026-12-23')
+        self.assertEqual(ledger['m']['used'], used_before)
