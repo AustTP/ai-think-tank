@@ -632,7 +632,10 @@ async def _tier_refresh_logged(reason):
         # a re-pick (comparing refresh's empty RETURN value against the table
         # would write a bogus "tiers changed to {}" governance entry).
         print('[model-tiers] re-pick found no live candidates (all models unavailable?) -- keeping current tiers', flush=True)
-    state = get_state_from_db()
+    # A seedless village starts with no state blob at all (empty kv_state):
+    # get_state_from_db returns None there, and the actor lookup must skip
+    # instead of crashing the refresh loop (live village drill, 2026-12-24).
+    state = get_state_from_db() or {}
     actor = _admin_agent_id(state) or _senior_most_director_id(state)
     # Compare the TABLE after the write, not refresh's return value: a
     # partial refresh (some bands picked, others skipped by failed verify)
