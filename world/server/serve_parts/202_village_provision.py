@@ -598,7 +598,13 @@ async def ops_village_provision(request: Request):
         steps['liveness'] = ('alive' if alive else
                              f'no heartbeat within {wait_s}s' if wait_s
                              else 'not waited')
-        if alive:
+        if wait_s:
+            # Seed whenever a wait was requested, alive or not: the
+            # s4probe drill hit the race where the heartbeat lands a
+            # second AFTER the wait gives up -- the village comes up but
+            # never gets its roster. The seed's own retries absorb a
+            # not-yet-listening village; a failure is reported, never
+            # fatal.
             steps['seed'] = (_trigger_roster_seed(steps['registry'], dsn)
                              or 'roster seeded')
         log_action('player', 'village_provisioned',
