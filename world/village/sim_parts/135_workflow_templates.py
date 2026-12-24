@@ -402,6 +402,8 @@ def _url_safe_goal_slice(text, cap):
     for match in re.finditer(r'https?://\S+', text):
         if match.start() < cap < match.end():
             head = text[:match.start()].rstrip()
+            if head.endswith('['):
+                head = head[:-1].rstrip()  # the URL's own bracket wrapper
             url = match.group(0).rstrip('.,)]')
             return (head + ' ' + url) if head else url
     return cut
