@@ -150,13 +150,17 @@ def _init_village_schema(dsn):
     """Full schema via serve.init_db() in a subprocess with the village
     DSN (the same shape tools/village_new.py runs). In-process would leak
     the parent's own DB env into the new database's first boot."""
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    root = os.path.dirname(root)
+    # Parts are exec'd into serve's namespace WITHOUT their own __file__
+    # (serve.py compiles each part with only a filename), so __file__ here
+    # is world/serve.py: one dirname is the world dir, two is the repo
+    # root. The live drill caught the three-dirname version writing
+    # /home/ubuntu/world.
+    world_dir = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(world_dir)
     env = dict(os.environ)
     env['THINK_TANK_DB_URL'] = dsn
     code = ('import sys; sys.path.insert(0, %r); '
-            'import serve; serve.init_db(); print("schema ok")'
-            % os.path.join(root, 'world'))
+            'import serve; serve.init_db(); print("schema ok")' % world_dir)
     out = subprocess.run([sys.executable, '-c', code], env=env,
                          capture_output=True, text=True, cwd=root,
                          timeout=_SCHEMA_INIT_TIMEOUT_S)
@@ -246,8 +250,7 @@ def _launch_village_container(vid, port, env_path, image):
     restart unless-stopped, uid 1001, the repo + /tmp bind mounts, and
     --env-file (a village container without its env file is the bug this
     week's drill caught)."""
-    root = os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bind_host = _parent_advertised_host()
     name = f'ai-village-{vid}'
     argv = ['docker', 'run', '-d', '--name', name,
