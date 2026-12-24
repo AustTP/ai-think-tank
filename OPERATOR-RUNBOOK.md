@@ -1217,3 +1217,42 @@ picks and serve real calls):
 Both drill calls returned usage.cost 0.0 (provider-side free pricing),
 so no accrual moved; the lanes and resolution were the items under test.
 Re-pin by uncommenting the .env block (no restart needed).
+
+### 80k redesign S1: provisioning control plane (2026-12-24, commits 3cdfa4b1..020b09be)
+Operator direction: proceed with the redesign. Program note at
+library/assessment/80k-redesign-2026-12-24/ reframes the four
+bottlenecks: the spun-out village already IS shard-local scheduling +
+per-shard ledgers at rest, so the path is completing and automating
+that architecture -- tenants as village processes, the parent as a
+control plane.
+
+S1 shipped and live-drilled: `POST /api/ops/villages/provision`
+(operator session; confirmation-gated under
+REQUIRE_CONFIRMATION_FOR_EXECUTION) does, in one call: village DB
+(role + database + full schema), env file (0600, always written -- the
+container boots with --env-file), container launch through the parent's
+docker socket, registry row, optional pilot customer with budget,
+liveness wait, and the cold-start roster seed (a provisioned village
+whose UI is never opened stays seedless; the parent mints a short-lived
+session in the village DB and opens /api/state once). Every step
+reports its outcome; refusals are 409 on pre-existing artifacts; a
+failure after container creation removes that container again.
+
+Live drill findings the endpoint absorbed (all fixed in the same series):
+- docker inspect's absence message is "No such container".
+- The parent carries its DSN/parent-URL/token in the repo .env, not in
+  os.environ; _config applies the env-then-.env precedence.
+- psycopg2's autocommit is a connection attribute, not a connect kwarg.
+- Parts are exec'd without their own __file__ (it is serve.py's), so
+  one dirname is world/, two is the repo root.
+- The parent binds its public interface only and has no PARENT_URL
+  config: the request's Host header (then SELF_BASE_URL) is the
+  advertised origin -- a village pointed at 127.0.0.1 was
+  connection-refused on every heartbeat.
+
+Acceptance verdict: village `drillv` went from nothing to alive in one
+API call (DB + schema, env file, container on port 8939, registry
+api_base http://100.88.51.79:8939, customer "Drill Tenant LLC" $10/mo,
+heartbeat alive, roster dv1 seeded via the parent-minted session). A
+second provision call for the same id 409s. drillv stays registered as
+the S1 demo tenant; S2 (deprovision) will retire it.
