@@ -107,6 +107,8 @@ class ProvisionTests(unittest.TestCase):
                                   return_value=True),
                 mock.patch.object(serve, '_wait_for_first_heartbeat',
                                   create=True, return_value=True),
+                mock.patch.object(serve, '_trigger_roster_seed',
+                                  create=True, return_value=None),
         ]:
             patch.start()
             self.addCleanup(patch.stop)
@@ -193,6 +195,7 @@ class ProvisionTests(unittest.TestCase):
                          'http://100.88.51.79:8938')
         self.assertIn('registered', steps['customer'])
         self.assertEqual(steps['liveness'], 'not waited')
+        self.assertIsNone(steps['seed'])  # waitSeconds=0 skips the seed
         rows = self._registry_rows()
         self.assertEqual(rows['vtest'][1], 'http://100.88.51.79:8938')
         state = serve._state_begin()
@@ -259,6 +262,16 @@ class ProvisionTests(unittest.TestCase):
     def test_liveness_waited_when_requested(self):
         resp = self._provision({'id': 'vtest', 'waitSeconds': 5})
         body = json.loads(resp.body)
+        self.assertEqual(body['steps']['liveness'], 'alive')
+        self.assertEqual(body['steps']['seed'], 'roster seeded')
+
+    def test_seed_failure_is_reported_not_fatal(self):
+        with mock.patch.object(serve, '_trigger_roster_seed', create=True,
+                               return_value='state fetch failed after 5 tries'):
+            resp = self._provision({'id': 'vtest', 'waitSeconds': 5})
+        self.assertEqual(resp.status_code, 200)
+        body = json.loads(resp.body)
+        self.assertIn('failed', body['steps']['seed'])
         self.assertEqual(body['steps']['liveness'], 'alive')
 
     def test_no_host_header_falls_back_to_self_base_url(self):

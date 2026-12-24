@@ -61,7 +61,8 @@ _SCHEMA_INIT_TIMEOUT_S = 180
 
 def _provision_steps_reset():
     return {'db': None, 'env': None, 'container': None,
-            'registry': None, 'customer': None, 'liveness': None}
+            'registry': None, 'customer': None, 'liveness': None,
+            'seed': None}
 
 
 def _config(key):
@@ -303,6 +304,43 @@ def _register_pilot_customer(cid, customer_name, budget):
     return None
 
 
+def _trigger_roster_seed(api_base, dsn, tries=5):
+    """Cold-start seeding only fires on a village's first AUTHENTICATED
+    GET /api/state (the 2026-12-24 pilotdemo finding: a provisioned
+    village whose UI was never opened idles seedless forever). The parent
+    holds the village's own DSN, so it mints a short-lived session row and
+    opens the state endpoint once. Best-effort: a failure is reported,
+    never fatal."""
+    sid = secrets.token_hex(16)
+    now = time.time()
+    import psycopg2
+    conn = psycopg2.connect(dsn)
+    try:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute('INSERT INTO sessions (session_id, created_at,'
+                        ' expires_at) VALUES (%s, %s, %s)',
+                        (sid, now, now + 600))
+    except Exception as exc:
+        return f'session insert failed: {exc}'
+    finally:
+        conn.close()
+    import urllib.request
+    last = ''
+    for _ in range(tries):
+        try:
+            req = urllib.request.Request(
+                f'{api_base}/api/state',
+                headers={'Cookie': f'ai_think_tank_session={sid}'})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status == 200:
+                    return None
+        except Exception as exc:
+            last = str(exc)
+        time.sleep(3)
+    return f'state fetch failed after {tries} tries: {last}'
+
+
 def _wait_for_first_heartbeat(vid, deadline_s):
     """Poll the registry table (in-process) until this village's first
     heartbeat lands. Best-effort: a timeout is reported, never fatal --
@@ -459,6 +497,9 @@ async def ops_village_provision(request: Request):
         steps['liveness'] = ('alive' if alive else
                              f'no heartbeat within {wait_s}s' if wait_s
                              else 'not waited')
+        if alive:
+            steps['seed'] = (_trigger_roster_seed(steps['registry'], dsn)
+                             or 'roster seeded')
         log_action('player', 'village_provisioned',
                    {'villageId': vid, 'port': port, 'apiBase': steps[
                        'registry'], 'customer': steps['customer'],
