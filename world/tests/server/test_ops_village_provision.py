@@ -45,7 +45,7 @@ class _FakeRequest:
         return self._body
 
 
-class ProvisionTests(unittest.TestCase):
+class _ProvisionHarness(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -131,6 +131,7 @@ class ProvisionTests(unittest.TestCase):
         return {r[0]: r for r in self.conn.execute(
             'SELECT id, api_base FROM villages_registry').fetchall()}
 
+class ProvisionTests(_ProvisionHarness):
     def test_requires_session(self):
         with mock.patch.object(serve, 'verify_session', create=True,
                                return_value=False):
@@ -297,6 +298,94 @@ class ProvisionTests(unittest.TestCase):
             dsn = serve._village_dsn('acme', 'secret')
         self.assertEqual(
             dsn, 'postgresql://acme:secret@10.0.0.9:5433/think_tank_acme')
+
+
+
+class DeprovisionTests(_ProvisionHarness):
+    """Retire path: container gone, registry disabled (row retained),
+    database kept unless dropDatabase is explicit."""
+
+    def _insert_village(self):
+        self.conn.execute(
+            'INSERT INTO villages_registry (id, name, api_base, created_at)'
+            " VALUES ('vtest', 'vtest', 'http://h:8938', 1)")
+        self.conn.commit()
+
+    def _deprovision(self, vid='vtest', body=None):
+        payload = dict(body or {})
+        return asyncio.run(
+            serve.ops_village_deprovision(vid, _FakeRequest(payload)))
+
+    def test_unknown_village_404(self):
+        resp = self._deprovision('ghost')
+        self.assertEqual(resp.status_code, 404)
+
+    def test_container_removed_and_registry_disabled(self):
+        self._insert_village()
+        removed = []
+        with mock.patch.object(serve, '_container_exists', create=True,
+                               return_value=True), \
+                mock.patch.object(serve, '_docker', create=True,
+                                  side_effect=lambda *a:
+                                  removed.append(a)
+                                  or type('R', (), {'returncode': 0,
+                                                    'stderr': ''})()):
+            resp = self._deprovision()
+        self.assertEqual(resp.status_code, 200, json.loads(resp.body))
+        body = json.loads(resp.body)
+        self.assertEqual(body['steps']['container'],
+                         'ai-village-vtest removed')
+        self.assertIn(('rm', '-f', 'ai-village-vtest'), removed)
+        self.conn.commit()
+        row = self.conn.execute(
+            "SELECT disabled FROM villages_registry WHERE id = 'vtest'"
+        ).fetchone()
+        self.assertEqual(row[0], '1')
+
+    def test_database_retained_by_default(self):
+        self._insert_village()
+        with mock.patch.object(serve, '_container_exists', create=True,
+                               return_value=False), \
+                mock.patch.object(serve, '_drop_village_database',
+                                  create=True) as drop:
+            resp = self._deprovision()
+        self.assertEqual(resp.status_code, 200)
+        drop.assert_not_called()
+        body = json.loads(resp.body)
+        self.assertIn('retained', body['steps']['database'])
+
+    def test_database_dropped_only_when_explicit(self):
+        self._insert_village()
+        with mock.patch.object(serve, '_container_exists', create=True,
+                               return_value=False), \
+                mock.patch.object(serve, '_drop_village_database',
+                                  create=True,
+                                  return_value=None) as drop:
+            resp = self._deprovision(body={'dropDatabase': True})
+        self.assertEqual(resp.status_code, 200)
+        drop.assert_called_once_with('vtest')
+        body = json.loads(resp.body)
+        self.assertIn('dropped', body['steps']['database'])
+
+    def test_container_removal_failure_is_a_500(self):
+        self._insert_village()
+        with mock.patch.object(serve, '_container_exists', create=True,
+                               return_value=True), \
+                mock.patch.object(serve, '_docker', create=True,
+                                  return_value=type('R', (), {
+                                      'returncode': 1,
+                                      'stderr': 'device busy'})()):
+            resp = self._deprovision()
+        self.assertEqual(resp.status_code, 500)
+
+    def test_confirmation_gate_covers_deprovision(self):
+        self._insert_village()
+        with mock.patch.object(serve, '_load_env', create=True,
+                               return_value={
+                                   'REQUIRE_CONFIRMATION_FOR_EXECUTION':
+                                       '1'}):
+            resp = self._deprovision(body={'dropDatabase': True})
+        self.assertEqual(resp.status_code, 428)
 
 
 if __name__ == '__main__':

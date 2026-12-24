@@ -341,6 +341,35 @@ def _trigger_roster_seed(api_base, dsn, tries=5):
     return f'state fetch failed after {tries} tries: {last}'
 
 
+def _drop_village_database(vid):
+    """DROP DATABASE + DROP ROLE for a retired village. Only ever called
+    when the operator explicitly asked for it (dropDatabase=true) -- a
+    village's ledger history is never dropped implicitly."""
+    base = urllib.parse.urlparse(_base_dsn())
+    if not base.hostname:
+        return 'THINK_TANK_DB_URL is not a postgres DSN'
+    import psycopg2
+    admin_dsn = urllib.parse.ParseResult(
+        scheme=base.scheme, netloc=f'{base.username}:{base.password or ""}'
+        f'@{base.hostname}:{base.port or 5432}', path='/postgres',
+        params='', query='', fragment='').geturl()
+    conn = psycopg2.connect(admin_dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            # Terminate the village's connections first: a live backend
+            # holds the database and DROP DATABASE would fail.
+            cur.execute(
+                'SELECT pg_terminate_backend(pid) FROM pg_stat_activity'
+                ' WHERE datname = %s AND pid <> pg_backend_pid()',
+                (f'think_tank_{vid}',))
+            cur.execute('DROP DATABASE IF EXISTS think_tank_%s' % vid)
+            cur.execute('DROP ROLE IF EXISTS %s' % vid)
+    finally:
+        conn.close()
+    return None
+
+
 def _wait_for_first_heartbeat(vid, deadline_s):
     """Poll the registry table (in-process) until this village's first
     heartbeat lands. Best-effort: a timeout is reported, never fatal --
@@ -510,3 +539,77 @@ async def ops_village_provision(request: Request):
     except Exception as exc:
         return JSONResponse({'error': f'provision failed: {exc}',
                              'steps': steps}, status_code=500)
+
+@app.post('/api/ops/villages/{village_id}/deprovision')
+async def ops_village_deprovision(village_id: str, request: Request):
+    """Retire a tenant village: stop + remove its container, disable its
+    registry row (retained for audit), and -- ONLY on an explicit
+    dropDatabase=true -- drop its database and role. Ledger history is
+    never dropped implicitly."""
+    from serve import (SESSION_COOKIE_NAME, log_action, verify_session)
+    if not verify_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return JSONResponse({'error': 'player session required'},
+                            status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    confirmation_error, confirmation_id = _confirmation_gate_or_response(
+        body, 'player', 'villageDeprovision', {'villageId': village_id},
+        {'dropDatabase': bool(body.get('dropDatabase')),
+         'reason': body.get('reason') or ''})
+    if confirmation_error:
+        return confirmation_error
+
+    _ensure_village_registry_table()
+    with _db() as conn:
+        row = conn.execute(
+            'SELECT id FROM villages_registry WHERE id = ?',
+            (village_id,)).fetchone()
+    if not row:
+        return JSONResponse({'error': f'unknown village: {village_id}'},
+                            status_code=404)
+    steps = {}
+    name = f'ai-village-{village_id}'
+    try:
+        if _container_exists(name):
+            out = _docker('rm', '-f', name)
+            if out.returncode != 0:
+                return JSONResponse(
+                    {'error': f'container removal failed: '
+                              f'{(out.stderr or "")[-200:]}',
+                     'steps': steps}, status_code=500)
+            steps['container'] = f'{name} removed'
+        else:
+            steps['container'] = f'{name} not present (already gone)'
+    except RuntimeError as exc:
+        return JSONResponse({'error': str(exc), 'steps': steps},
+                            status_code=500)
+
+    with _db() as conn:
+        conn.execute(
+            'UPDATE villages_registry SET disabled = ? WHERE id = ?',
+            ('1', village_id))
+    steps['registry'] = 'disabled (row retained for audit)'
+
+    if body.get('dropDatabase'):
+        err = _drop_village_database(village_id)
+        if err:
+            return JSONResponse({'error': err, 'steps': steps},
+                                status_code=500)
+        steps['database'] = (f'think_tank_{village_id} + role dropped '
+                             '(operator-requested)')
+    else:
+        steps['database'] = (f'think_tank_{village_id} retained '
+                             '(dropDatabase not requested)')
+    log_action('player', 'village_deprovisioned',
+               {'villageId': village_id,
+                'dropDatabase': bool(body.get('dropDatabase')),
+                'reason': str(body.get('reason') or '')[:300]},
+               authorized=True)
+    gate_finish(confirmation_id)
+    return JSONResponse({'ok': True, 'villageId': village_id,
+                         'steps': steps,
+                         'note': 'env file .env.village-'
+                                 f'{village_id} retained; delete by hand'})
