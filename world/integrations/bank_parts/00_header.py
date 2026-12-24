@@ -121,7 +121,8 @@ def _accrue_spend(service, cost, village_id=None, agent_id=None):
     try:
         _apply_spend_buckets(ledger, service, cost, village_id, agent_id,
                              datetime.datetime.now(datetime.timezone.utc),
-                             customer_id=_pilot_customer_for_village(village_id))
+                             customer_id=(_pilot_customer_for_agent(agent_id)
+                                          or _pilot_customer_for_village(village_id)))
         if receipt_id:
             ledger.setdefault(_RECEIPTS_LEDGER_KEY, {})[receipt_id] = f'{cost:.9f}'
             _trim_receipt_marker(ledger)

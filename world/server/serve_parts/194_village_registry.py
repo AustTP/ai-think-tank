@@ -214,8 +214,48 @@ async def village_heartbeat(village_id: str, request: Request):
         budget = _customer_spend_status(village_id)
     except Exception:
         budget = None
+    # Shared tenancy (2026-12-24): a SHARED village hosts several
+    # customers' workers, so the reply also carries per-customer records
+    # (each with its agents binding) for the village's agent-keyed gate.
+    # Records whose budget is unset or under cap are still delivered (the
+    # village's own gate re-checks under-cap itself); over-cap ones
+    # already say so.
+    budgets = []
+    try:
+        from integrations.bank import (
+            _pilot_customer_map, _customer_month_used, _spend_ledger_read)
+        customers = _pilot_customer_map()['customers']
+        for cid, rec in customers.items():
+            if not isinstance(rec, dict) \
+                    or str(rec.get('villageId') or '') != str(village_id):
+                continue
+            agents = [str(a).strip() for a in (rec.get('agents') or [])
+                      if isinstance(a, str) and a.strip()]
+            if not agents:
+                continue  # single-tenant binding: `customerBudget` covers it
+            try:
+                cap = float(rec.get('budgetMonthUsd'))
+            except (TypeError, ValueError):
+                continue
+            try:
+                ledger_read = _spend_ledger_read()
+                used = _customer_month_used(ledger_read, cid)
+            except Exception:
+                used = 0.0
+            budgets.append({
+                'customerId': cid,
+                'name': rec.get('name') or cid,
+                'villageId': str(village_id),
+                'cap': cap,
+                'used': used,
+                'agents': agents,
+                'overBudget': bool(cap > 0 and used >= cap
+                                   and str(rec.get('status') or 'active') == 'active'),
+            })
+    except Exception:
+        budgets = []
     return {'ok': True, 'enabled': not _village_disabled(village_id),
-            'customerBudget': budget}
+            'customerBudget': budget, 'customerBudgets': budgets}
 
 
 @app.get('/api/villages/registry')

@@ -234,6 +234,10 @@ async def _village_heartbeat_loop():
             # Same staleness as the pause flag: at most one beat.
             _serve._VILLAGE_CUSTOMER_BUDGET = \
                 (reply or {}).get('customerBudget') or None
+            # Shared tenancy (2026-12-24): per-customer records with their
+            # agents bindings, for the village's agent-keyed gate.
+            _serve._VILLAGE_CUSTOMER_BUDGETS = \
+                (reply or {}).get('customerBudgets') or []
         except Exception:
             pass  # the parent being down must never take the village down
         _village_flush_spend_outbox(token)

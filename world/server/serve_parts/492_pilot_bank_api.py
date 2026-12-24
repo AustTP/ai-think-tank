@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 
 from integrations.bank import (
     _customer_spend_status,
+    _customer_spend_status_for_agent,
     _list_customer_revenue,
     _pilot_customer_map,
     _pilot_customers_view,
@@ -106,20 +107,32 @@ def _customer_budget_gate(agent_id, model, service, authorized, lane):
     crosses the budget for the current month, FURTHER model calls for that
     village are refused -- other villages keep working. Returns the 429
     response to return, or None (no customer, budget unset, or under cap).
-    Best-effort like every bank gate: an accounting hiccup never blocks."""
+    Best-effort like every bank gate: an accounting hiccup never blocks.
+
+    Shared tenancy (2026-12-24): in a SHARED village several customers'
+    workers coexist, so the gate resolves the customer from the AGENT's
+    binding first (`_customer_spend_status_for_agent`); only an unbound
+    agent falls through to the village-keyed status (single-tenant
+    behavior, unchanged). One renter over budget pauses that renter's
+    workers, not the village."""
     if not agent_id:
-        return None
-    try:
-        village_id = _sim_village_for_agent(agent_id)
-    except Exception:
-        village_id = None
-    if not village_id:
         return None
     status = None
     try:
-        status = _customer_spend_status(village_id)
+        status = _customer_spend_status_for_agent(agent_id)
     except Exception:
         status = None
+    if not status:
+        try:
+            village_id = _sim_village_for_agent(agent_id)
+        except Exception:
+            village_id = None
+        if not village_id:
+            return None
+        try:
+            status = _customer_spend_status(village_id)
+        except Exception:
+            status = None
     if not status:
         return None
     log_action(agent_id, f'{lane}_customer_budget_blocked',
@@ -178,6 +191,22 @@ async def pilot_customers_register(request: Request):
             rec['villageId'] = str(body.get('villageId') or '').strip()
         if 'libraryNs' in body:
             rec['libraryNs'] = str(body.get('libraryNs') or '').strip()
+        if 'agents' in body:
+            # Shared-tenancy binding (2026-12-24): the agent ids this
+            # customer owns in the village. Each binding moves that
+            # agent's spend into THIS customer's ledger bucket and puts
+            # the agent under this customer's budget gate; unbound
+            # agents keep the village-keyed single-tenant behavior.
+            raw_agents = body.get('agents')
+            if isinstance(raw_agents, list):
+                rec['agents'] = sorted({str(a).strip()[:64]
+                                        for a in raw_agents
+                                        if isinstance(a, str) and a.strip()})
+            elif raw_agents is None:
+                rec.pop('agents', None)
+            else:
+                return JSONResponse({'error': 'agents must be a list of '
+                                              'agent ids'}, status_code=400)
         if 'budgetMonthUsd' in body:
             try:
                 val = float(body.get('budgetMonthUsd'))

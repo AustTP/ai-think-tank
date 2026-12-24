@@ -38,7 +38,12 @@ _customer_map_cache = {'at': 0.0, 'customers': {}, 'by_village': {}}
 
 def _pilot_customer_map(state=None):
     """{customerId: record} from state['pilotCustomers'], TTL-cached. A
-    malformed or missing map means no customers (never a false block)."""
+    malformed or missing map means no customers (never a false block).
+    The map also carries `by_agent` (agent id -> customer id) from each
+    record's `agents` list -- the shared-tenancy binding (2026-12-24): a
+    SHARED village hosts workers owned by different customers, so spend
+    attribution and the budget gate resolve the customer from the AGENT
+    first and fall back to the village binding only for unbound agents."""
     import serve as _serve
     now = time.time()
     if now - _customer_map_cache['at'] >= _CUSTOMER_MAP_TTL_S:
@@ -60,25 +65,59 @@ def _pilot_customer_map(state=None):
             records = (state or {}).get('pilotCustomers')
             customers = records if isinstance(records, dict) else {}
             by_village = {}
+            by_agent = {}
+            claimed = {}
             # Shared object: a concurrent writer may mutate it mid-loop,
             # so the iteration stays inside the guard (a torn read just
             # means an empty map for this cycle, never a false block).
             for cid, rec in customers.items():
-                if isinstance(rec, dict) and rec.get('villageId'):
-                    by_village[str(rec.get('villageId'))] = str(cid)
+                if not isinstance(rec, dict):
+                    continue
+                vid = str(rec.get('villageId') or '')
+                if vid:
+                    # Shared tenancy: a village claimed by MULTIPLE
+                    # customers is ambiguous for unbound agents, and
+                    # ambiguity never bills a renter -- the tank's own
+                    # (unbound) workers accrue to no customer bucket. A
+                    # village claimed by exactly one customer keeps the
+                    # single-tenant village binding.
+                    claimed[vid] = claimed.get(vid) + [cid] \
+                        if isinstance(claimed.get(vid), list) else [cid]
+                for aid in rec.get('agents') or []:
+                    if isinstance(aid, str) and aid.strip():
+                        by_agent[aid.strip()] = str(cid)
+            for vid, cids in claimed.items():
+                by_village[vid] = cids[0] if len(cids) == 1 else None
         except Exception:
             records = None
             customers = {}
             by_village = {}
+            by_agent = {}
         _customer_map_cache.update({
-            'at': now, 'customers': customers, 'by_village': by_village})
+            'at': now, 'customers': customers, 'by_village': by_village,
+            'by_agent': by_agent})
     return _customer_map_cache
 
 
 def pilot_customer_cache_invalidate():
     """Drop the TTL cache so a budget/customer edit is visible at once.
     Called by the customer write endpoints."""
-    _customer_map_cache.update({'at': 0.0, 'customers': {}, 'by_village': {}})
+    _customer_map_cache.update({'at': 0.0, 'customers': {}, 'by_village': {},
+                                'by_agent': {}})
+
+
+def _pilot_customer_for_agent(agent_id):
+    """The customer id that owns one agent, or None. The shared-tenancy
+    resolver (2026-12-24): the agent->customer binding lives on the
+    customer record's `agents` list. None means the agent is unbound --
+    callers then fall back to the village binding (single-tenant
+    behavior), never a false block."""
+    if not agent_id:
+        return None
+    try:
+        return _pilot_customer_map()['by_agent'].get(str(agent_id))
+    except Exception:
+        return None
 
 
 def _pilot_customer_for_village(village_id):
@@ -147,6 +186,53 @@ def _customer_spend_status(village_id):
                     return remote
         return None
     rec = customers.get(cid)
+    return _customer_spend_status_for_record(cid, rec, village_id=village_id)
+
+
+def _customer_spend_status_for_agent(agent_id):
+    """The over-budget status for ONE AGENT's owner (shared tenancy,
+    2026-12-24): resolves the customer from the agent binding first, then
+    the heartbeat snapshot's per-customer records (a spun-out shared
+    village has no local map), then falls back to the village binding via
+    `_customer_spend_status` (single-tenant behavior, unchanged). Same
+    return shape and the same never-a-false-block contract."""
+    import serve as _serve
+    cid = _pilot_customer_for_agent(agent_id)
+    if cid:
+        try:
+            rec = _pilot_customer_map()['customers'].get(cid)
+        except Exception:
+            rec = None
+        status = _customer_spend_status_for_record(cid, rec,
+                                                   village_id=None)
+        if status:
+            return status
+        return None  # bound but under cap: never fall through to the village gate
+    # Unbound agent in village mode: the heartbeat snapshot's per-customer
+    # records may still bind this agent (a spun-out shared village's
+    # customer map lives on the parent, delivered every beat).
+    if getattr(_serve, 'VILLAGE_MODE', False):
+        for remote in (getattr(_serve, '_VILLAGE_CUSTOMER_BUDGETS', None)
+                       or []):
+            if not isinstance(remote, dict):
+                continue
+            if str(agent_id) in (remote.get('agents') or []):
+                # The parent delivers every bound record; only an
+                # over-budget one is a block (the parent's flag mirrors
+                # its own under-cap None contract).
+                if not remote.get('overBudget'):
+                    return None
+                deployed = str(getattr(_serve, 'VILLAGE_ID', '') or '')
+                if remote.get('villageId') in (deployed, 'main'):
+                    return remote
+    return None
+
+
+def _customer_spend_status_for_record(cid, rec, village_id=None):
+    """The over-budget predicate for one resolved customer record: None
+    under cap, the status dict at/over cap. Used by the village-keyed
+    status and the agent-keyed one alike."""
+    import serve as _serve
     if not isinstance(rec, dict) or str(rec.get('status') or 'active') != 'active':
         return None
     try:
@@ -163,7 +249,8 @@ def _customer_spend_status(village_id):
     if used < cap:
         return None
     return {'customerId': cid, 'name': rec.get('name') or cid,
-            'villageId': str(village_id), 'cap': cap, 'used': used}
+            'villageId': str(village_id or rec.get('villageId') or ''),
+            'cap': cap, 'used': used}
 
 
 # ---------------------------------------------------------------------------

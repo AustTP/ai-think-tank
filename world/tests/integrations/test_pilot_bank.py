@@ -9,7 +9,6 @@
 """
 import json
 import os
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -350,3 +349,122 @@ class TaskBucketSplitTests(PilotBankTests):
         bank._evict_stale_task_buckets()
         self.assertEqual(bank._task_budget_spent('t-old'), (0.0, 0))
         self.assertEqual(bank._task_budget_spent('t-new'), (1.0, 0))
+
+
+class SharedTenancyTests(PilotBankTests):
+    """Shared tenancy (2026-12-24): several customers' workers in ONE
+    village. The customer dimension resolves from the AGENT's binding
+    first and falls back to the village only for unbound agents; the
+    budget gate blocks the over-budget renter's workers without touching
+    the other renter's."""
+
+    def _bound(self):
+        state = _fresh_state()
+        state['pilotCustomers']['acme']['agents'] = ['a1']
+        state['pilotCustomers']['beta'] = {
+            'id': 'beta', 'name': 'Beta Inc', 'villageId': 'south',
+            'status': 'active', 'budgetMonthUsd': 100.0,
+            'agents': ['b1']}
+        return state
+
+    def test_agent_binding_moves_the_customer_dimension(self):
+        with mock.patch.object(serve, 'get_state_from_db',
+                               side_effect=lambda *a, **k: self._bound()):
+            bank.pilot_customer_cache_invalidate()
+            bank._accrue_spend('m', 0.010, village_id='south', agent_id='a1')
+        bank.pilot_customer_cache_invalidate()
+        ledger = _ledger()
+        # a1 is acme's; the village rollup still records south.
+        self.assertAlmostEqual(
+            ledger['__customer__/acme']['used'], 0.010, places=9)
+        self.assertAlmostEqual(
+            ledger['__village__/south']['used'], 0.010, places=9)
+        # b1 is beta's, in the same village, same service.
+        with mock.patch.object(serve, 'get_state_from_db',
+                               side_effect=lambda *a, **k: self._bound()):
+            bank.pilot_customer_cache_invalidate()
+            bank._accrue_spend('m', 0.020, village_id='south', agent_id='b1')
+        bank.pilot_customer_cache_invalidate()
+        ledger = _ledger()
+        self.assertAlmostEqual(
+            ledger['__customer__/beta']['used'], 0.020, places=9)
+        self.assertAlmostEqual(
+            ledger['__customer__/acme']['used'], 0.010, places=9)
+
+    def test_unbound_agent_in_a_shared_village_never_misbills_a_renter(self):
+        # 'south' is claimed by TWO customers (acme + beta), so the
+        # village binding is ambiguous for unbound agents: ambiguity
+        # never bills a renter -- the tank's own workers accrue to no
+        # customer bucket at all.
+        with mock.patch.object(serve, 'get_state_from_db',
+                               side_effect=lambda *a, **k: self._bound()):
+            bank.pilot_customer_cache_invalidate()
+            bank._accrue_spend('m', 0.030, village_id='south', agent_id='nobody')
+        bank.pilot_customer_cache_invalidate()
+        ledger = _ledger()
+        self.assertNotIn('__customer__/acme', ledger)
+        self.assertNotIn('__customer__/beta', ledger)
+        self.assertAlmostEqual(
+            ledger['__village__/south']['used'], 0.030, places=9)
+
+    def test_unbound_agent_in_a_single_tenant_village_keeps_the_binding(self):
+        state = _fresh_state()
+        state['pilotCustomers']['beta'] = {
+            'id': 'beta', 'name': 'Beta Inc', 'villageId': 'north',
+            'status': 'active', 'budgetMonthUsd': 100.0}
+        with mock.patch.object(serve, 'get_state_from_db',
+                               side_effect=lambda *a, **k: state):
+            bank.pilot_customer_cache_invalidate()
+            bank._accrue_spend('m', 0.030, village_id='south', agent_id='nobody')
+        bank.pilot_customer_cache_invalidate()
+        ledger = _ledger()
+        self.assertAlmostEqual(
+            ledger['__customer__/acme']['used'], 0.030, places=9)
+
+    def test_gate_blocks_only_the_over_budget_renters_agents(self):
+        with mock.patch.object(serve, 'get_state_from_db',
+                               side_effect=lambda *a, **k: self._bound()):
+            bank.pilot_customer_cache_invalidate()
+            # acme (cap 10): two calls push ITS agents over; beta (cap
+            # 100) is untouched by the same calls.
+            bank._accrue_spend('m', 6.0, village_id='south', agent_id='a1')
+            bank._accrue_spend('m', 6.0, village_id='south', agent_id='a1')
+            self.assertIsNotNone(
+                bank._customer_spend_status_for_agent('a1'))
+            self.assertIsNone(bank._customer_spend_status_for_agent('b1'))
+            self.assertIsNone(bank._customer_spend_status_for_agent('nobody'))
+
+    def test_gate_snapshot_binds_agents_in_a_shared_spun_out_village(self):
+        # A spun-out shared village has no local map; the heartbeat's
+        # per-customer records carry the agent bindings.
+        ctx_mode = mock.patch.object(serve, 'VILLAGE_MODE', True, create=True)
+        ctx_mode.start()
+        self.addCleanup(ctx_mode.stop)
+        serve._VILLAGE_CUSTOMER_BUDGETS = [
+            {'customerId': 'acme', 'name': 'Acme LLP', 'villageId': 'west',
+             'cap': 5.0, 'used': 5.0, 'agents': ['a1'], 'overBudget': True},
+            {'customerId': 'beta', 'name': 'Beta Inc', 'villageId': 'west',
+             'cap': 50.0, 'used': 1.0, 'agents': ['b1'], 'overBudget': False},
+        ]
+        self.addCleanup(delattr, serve, '_VILLAGE_CUSTOMER_BUDGETS')
+        ctx = mock.patch.object(serve, 'VILLAGE_ID', 'west', create=True)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.assertEqual(bank._customer_spend_status_for_agent('a1')['cap'], 5.0)
+        self.assertIsNone(bank._customer_spend_status_for_agent('b1'),
+                          'beta is under cap: never a false block')
+
+    def test_bound_under_cap_agent_never_falls_through_to_the_village(self):
+        # acme over budget via a1's village... a1 is BOUND and under cap
+        # here (beta-side call): the gate must not consult the village
+        # customer (acme's) on the agent's behalf.
+        state = self._bound()
+        state['pilotCustomers']['acme']['budgetMonthUsd'] = 0.001
+        with mock.patch.object(serve, 'get_state_from_db',
+                               side_effect=lambda *a, **k: state):
+            bank.pilot_customer_cache_invalidate()
+            bank._accrue_spend('m', 9.0, village_id='south', agent_id='b1')
+            bank.pilot_customer_cache_invalidate()
+            # b1's owner (beta, cap 100) is under cap: gate silent even
+            # though acme (the village customer) is over its cap.
+            self.assertIsNone(bank._customer_spend_status_for_agent('b1'))

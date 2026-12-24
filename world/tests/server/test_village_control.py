@@ -108,7 +108,8 @@ class HeartbeatTests(_DbHarness):
         resp = asyncio.run(serve.village_heartbeat(
             'north', _req({'ok': True})))
         self.assertEqual(resp, {'ok': True, 'enabled': True,
-                                'customerBudget': None})
+                                'customerBudget': None,
+                                'customerBudgets': []})
 
     def test_reply_carries_enabled_false_when_disabled(self):
         self.conn.execute(
@@ -116,7 +117,8 @@ class HeartbeatTests(_DbHarness):
         self.conn.commit()
         resp = asyncio.run(serve.village_heartbeat('south', _req({'ok': True})))
         self.assertEqual(resp, {'ok': True, 'enabled': False,
-                                'customerBudget': None})
+                                'customerBudget': None,
+                                'customerBudgets': []})
 
     def test_reply_carries_customer_budget_status(self):
         with mock.patch.object(serve, '_customer_spend_status',
@@ -128,6 +130,44 @@ class HeartbeatTests(_DbHarness):
                 'north', _req({'ok': True})))
         self.assertEqual(resp['customerBudget']['customerId'], 'acme')
 
+    def test_shared_village_heartbeat_carries_per_customer_agent_records(self):
+        # Shared tenancy (2026-12-24): customers bound to the village's
+        # agents ride the same heartbeat reply, each with its agents
+        # list, so the spun-out village's agent-keyed gate can enforce
+        # them. Single-tenant records (no agents list) stay out of the
+        # list -- the village-level `customerBudget` covers those.
+        state = {'pilotCustomers': {
+            'acme': {'id': 'acme', 'name': 'Acme LLP', 'villageId': 'north',
+                     'status': 'active', 'budgetMonthUsd': 5.0,
+                     'agents': ['a1', 'a2']},
+            'beta': {'id': 'beta', 'name': 'Beta Inc', 'villageId': 'north',
+                     'status': 'active', 'budgetMonthUsd': 50.0,
+                     'agents': ['b1']},
+            'solo': {'id': 'solo', 'name': 'Solo Ltd', 'villageId': 'north',
+                     'status': 'active', 'budgetMonthUsd': 5.0},
+            'elsewhere': {'id': 'elsewhere', 'name': 'Other', 'villageId':
+                          'faraway', 'status': 'active',
+                          'budgetMonthUsd': 5.0, 'agents': ['z9']},
+        }}
+        # The bank's TTL cache is warm from other tests' state mocks.
+        serve.pilot_customer_cache_invalidate()
+        self.addCleanup(serve.pilot_customer_cache_invalidate)
+        with mock.patch.object(serve, 'get_state_from_db', create=True,
+                               side_effect=lambda *a, **k: state), \
+             mock.patch.object(serve, '_spend_ledger_read', create=True,
+                               return_value={}), \
+             mock.patch.object(serve, '_customer_spend_status',
+                               create=True, return_value=None):
+            resp = asyncio.run(serve.village_heartbeat(
+                'north', _req({'ok': True})))
+        by_id = {b['customerId']: b for b in resp['customerBudgets']}
+        self.assertEqual(sorted(by_id), ['acme', 'beta'])
+        self.assertEqual(by_id['acme']['agents'], ['a1', 'a2'])
+        self.assertEqual(by_id['beta']['cap'], 50.0)
+        self.assertFalse(by_id['acme']['overBudget'])
+        self.assertNotIn('solo', by_id, 'no agents binding: village-level')
+        self.assertNotIn('elsewhere', by_id, 'other village: not ours')
+
     def test_reply_budget_failure_never_breaks_the_beat(self):
         with mock.patch.object(serve, '_customer_spend_status',
                                create=True,
@@ -135,7 +175,8 @@ class HeartbeatTests(_DbHarness):
             resp = asyncio.run(serve.village_heartbeat(
                 'north', _req({'ok': True})))
         self.assertEqual(resp, {'ok': True, 'enabled': True,
-                                'customerBudget': None})
+                                'customerBudget': None,
+                                'customerBudgets': []})
 
     def test_registry_view_reports_disabled(self):
         self.conn.execute("UPDATE villages_registry SET disabled = '1'"

@@ -112,7 +112,8 @@ def _apply_usage_receipt(receipt_id):
         _apply_spend_buckets(
             ledger, service, float(cost_text), village_id, agent_id,
             datetime.datetime.now(datetime.timezone.utc),
-            customer_id=_pilot_customer_for_village(village_id))
+            customer_id=(_pilot_customer_for_agent(agent_id)
+                         or _pilot_customer_for_village(village_id)))
         receipts = ledger.setdefault(_RECEIPTS_LEDGER_KEY, {})
         receipts[receipt_id] = cost_text
         _trim_receipt_marker(ledger)
