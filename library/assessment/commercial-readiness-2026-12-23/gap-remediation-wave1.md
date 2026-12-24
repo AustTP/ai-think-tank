@@ -143,3 +143,20 @@ predate this wave.
   NOT done in this session because it touches every write path
   (accrual, receipts replay, gates) and deserves a fresh session with
   the same care slice 1 got.
+
+## G7 addendum 3 (2026-12-23, later same day)
+
+* Shipped (slice 2b, commit 6be864a8): task-spend buckets moved to their
+  own per-task table (`kv_task_spend`), one row per task. The main
+  kv_spend row is task-free after a one-time boot migration; task
+  accrual (`_accrue_task_spend`) and the budget gate
+  (`_task_budget_spent`) are now one-row read-modify-writes instead of
+  whole-blob RMWs; task rows age out after 60 idle days (the budget
+  gate only reads live tasks; a longer-lived task re-creates its
+  bucket on its next accrual, and its ceiling enforcement restarts
+  from 0 -- accepted). Seeding through `_spend_ledger_write` still
+  routes task keys into the table, so test harnesses keep working.
+* Live effect: kv_spend row 877,801 -> 186,547 bytes (78% smaller),
+  7,007 -> 463 keys, 6,551 task rows migrated with history verified
+  (per-task reads return the moved values). The main ledger row is now
+  bounded in both dimensions; G7's growth problem is closed.
