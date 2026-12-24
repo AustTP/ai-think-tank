@@ -59,7 +59,8 @@ class _ProvisionHarness(unittest.TestCase):
         self.addCleanup(conn.close)
         self.launched_argv = []
 
-        def fake_launch(vid, port, env_path, image, bind_host):
+        def fake_launch(vid, port, env_path, image, bind_host,
+                        docker_endpoint=None, repo_root=None):
             name = f'ai-village-{vid}'
             self.launched_argv.append([
                 'docker', 'run', '-d', '--name', name,
@@ -507,6 +508,74 @@ class FleetViewTests(_ProvisionHarness):
             rows = {v['id']: v for v in self._fleet()['villages']}
         self.assertEqual(rows['gone']['source'], 'provisioned')
         self.assertEqual(rows['gone']['health'], 'no-container')
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+class PlacementTests(_ProvisionHarness):
+    """S4 slice 1: the placement registry. 'local' reproduces today's
+    behavior; a FLEET_HOSTS entry selects the docker endpoint, that
+    host's repo path, and the DB address a remote village dials."""
+
+    def _hosts(self, raw):
+        with mock.patch.object(serve, '_config', create=True,
+                               return_value=raw):
+            return serve._fleet_hosts()
+
+    def test_local_always_exists_and_is_default(self):
+        hosts = self._hosts(None)
+        self.assertEqual(hosts['local']['docker'], 'local')
+        placement = serve._host_placement('local', '10.1.1.1')
+        self.assertIsNone(placement['docker'])
+        self.assertEqual(placement['publicHost'], '10.1.1.1')
+
+    def test_malformed_json_falls_back_to_local(self):
+        hosts = self._hosts('{not json')
+        self.assertEqual(list(hosts), ['local'])
+
+    def test_remote_entry_resolves(self):
+        raw = json.dumps({'edge': {
+            'docker': 'ssh://edge.fleet',
+            'repoRoot': '/srv/think-tank',
+            'dbHost': '10.1.1.1',
+            'dbPort': 5433,
+            'publicHost': 'edge.fleet'}})
+        with mock.patch.object(serve, '_config', create=True,
+                               return_value=raw):
+            placement = serve._host_placement('edge', '10.9.9.9')
+        self.assertEqual(placement['docker'], 'ssh://edge.fleet')
+        self.assertEqual(placement['repoRoot'], '/srv/think-tank')
+        self.assertEqual(placement['dbHost'], '10.1.1.1')
+        self.assertEqual(placement['dbPort'], 5433)
+        self.assertEqual(placement['publicHost'], 'edge.fleet')
+
+    def test_unknown_host_is_400(self):
+        resp = self._provision({'id': 'vtest', 'host': 'moon',
+                                'waitSeconds': 0})
+        self.assertEqual(resp.status_code, 400)
+
+    def test_remote_launch_argv_carries_the_endpoint(self):
+        raw = json.dumps({'edge': {
+            'docker': 'ssh://edge.fleet',
+            'repoRoot': '/srv/think-tank',
+            'dbHost': '10.1.1.1',
+            'publicHost': 'edge.fleet'}})
+        captured = []
+        with mock.patch.object(serve, '_config', create=True,
+                               return_value=raw), \
+                mock.patch.object(serve, '_launch_village_container',
+                                  create=True,
+                                  side_effect=lambda *a, **k:
+                                  captured.append((a, k))
+                                  or (f'ai-village-{a[0]}', [])):
+            resp = self._provision({'id': 'vtest', 'host': 'edge',
+                                    'waitSeconds': 0})
+        self.assertEqual(resp.status_code, 200)
+        args, kwargs = captured[0]
+        self.assertEqual(kwargs['docker_endpoint'], 'ssh://edge.fleet')
+        self.assertEqual(kwargs['repo_root'], '/srv/think-tank')
+        self.assertEqual(args[4], 'edge.fleet')
 
 
 if __name__ == '__main__':

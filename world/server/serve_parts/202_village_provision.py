@@ -104,17 +104,70 @@ def _origin_host(origin):
     return urllib.parse.urlparse(origin).hostname or '127.0.0.1'
 
 
-def _village_dsn(vid, password):
+def _village_dsn(vid, password, db_host=None, db_port=None):
     """The new village's DSN on the same postgres server the parent uses,
-    swapping user/db/password and keeping the host:port."""
+    swapping user/db/password and keeping the host:port. db_host/db_port
+    come from the placement's host entry when provisioning onto another
+    host (a remote village cannot reach 127.0.0.1:5433)."""
     base = urllib.parse.urlparse(_base_dsn())
-    host = base.hostname or '127.0.0.1'
-    port = base.port or 5432
+    host = db_host or base.hostname or '127.0.0.1'
+    port = db_port or base.port or 5432
     return (f'postgresql://{vid}:{password}@{host}:{port}/'
             f'think_tank_{vid}')
 
 
-def _create_village_database(vid, password):
+def _fleet_hosts():
+    """The placement registry: FLEET_HOSTS in the repo .env (or env) as
+    JSON {name: {docker, repoRoot, dbHost, publicHost}}. 'local' always
+    exists and reproduces today's behavior byte for byte; unknown or
+    malformed JSON yields just the local entry (fail-open, never a
+    broken provision)."""
+    raw = _config('FLEET_HOSTS')
+    hosts = {}
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                hosts = {str(k): v for k, v in parsed.items()
+                         if isinstance(v, dict)}
+        except Exception:
+            hosts = {}
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    base = urllib.parse.urlparse(_base_dsn())
+    hosts.setdefault('local', {
+        'docker': 'local',
+        'repoRoot': root,
+        'dbHost': base.hostname or '127.0.0.1',
+        'dbPort': base.port or 5432,
+    })
+    return hosts
+
+
+def _host_placement(name, advertised):
+    """Resolve one placement: (docker endpoint or None-for-local,
+    repo root, db host, db port, public host). Local keeps the request's
+    Host header as the public address (the operator dialed it); remote
+    entries must declare their own publicHost -- a village on another
+    host advertises that host's address, not the parent's."""
+    entry = _fleet_hosts().get(str(name or 'local'))
+    if entry is None:
+        return None
+    docker = entry.get('docker') or 'local'
+    if docker == 'local':
+        docker = None
+    base = urllib.parse.urlparse(_base_dsn())
+    return {
+        'docker': docker,
+        'repoRoot': entry.get('repoRoot') or os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))),
+        'dbHost': entry.get('dbHost') or base.hostname or '127.0.0.1',
+        'dbPort': entry.get('dbPort') or base.port or 5432,
+        'publicHost': (entry.get('publicHost')
+                       if entry.get('publicHost') else advertised),
+    }
+
+
+def _create_village_database(vid, password, db_host=None, db_port=None):
     """CREATE ROLE + CREATE DATABASE on the parent's postgres server, then
     report the DSN. Refuses (returns (None, reason)) when the role or the
     database already exists -- provisioning never adopts an unknown
@@ -144,7 +197,7 @@ def _create_village_database(vid, password):
             cur.execute('CREATE DATABASE think_tank_%s OWNER %s' % (vid, vid))
     finally:
         conn.close()
-    return _village_dsn(vid, password), None
+    return _village_dsn(vid, password, db_host, db_port), None
 
 
 def _init_village_schema(dsn):
@@ -246,14 +299,21 @@ def _pick_village_port(preferred, registry_taken):
     return None
 
 
-def _launch_village_container(vid, port, env_path, image, bind_host):
+def _launch_village_container(vid, port, env_path, image, bind_host,
+                              docker_endpoint=None, repo_root=None):
     """docker run with the flags the live recipe verified: host network,
     restart unless-stopped, uid 1001, the repo + /tmp bind mounts, and
     --env-file (a village container without its env file is the bug this
-    week's drill caught)."""
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    week's drill caught). A placement's docker endpoint (tcp/ssh) rides
+    -H so the same recipe lands on any fleet host; repo_root is the path
+    ON THAT HOST (the bind mounts are host-local paths)."""
+    root = repo_root or os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))
     name = f'ai-village-{vid}'
-    argv = ['docker', 'run', '-d', '--name', name,
+    argv = ['docker']
+    if docker_endpoint:
+        argv += ['-H', docker_endpoint]
+    argv += ['run', '-d', '--name', name,
             '--network', 'host', '--restart', 'unless-stopped',
             '--user', '1001:1001', '--init', '--memory', '6g',
             '--env-file', env_path,
@@ -404,6 +464,11 @@ async def ops_village_provision(request: Request):
     body = body if isinstance(body, dict) else {}
     origin = _advertised_origin(request.headers.get('host'))
     advertised = _origin_host(origin)
+    placement = _host_placement(body.get('host'), advertised)
+    if placement is None:
+        return JSONResponse(
+            {'error': f"unknown placement host: {body.get('host')}"},
+            status_code=400)
     vid = str(body.get('id') or '').strip()
     if not _VILLAGE_ID_RE.fullmatch(vid):
         return JSONResponse(
@@ -411,7 +476,8 @@ async def ops_village_provision(request: Request):
     confirmation_error, confirmation_id = _confirmation_gate_or_response(
         body, 'player', 'villageProvision',
         {'villageId': vid},
-        {'customer': body.get('customerName') or None,
+        {'host': body.get('host') or 'local',
+         'customer': body.get('customerName') or None,
          'budget': body.get('budgetMonthUsd')})
     if confirmation_error:
         return confirmation_error
@@ -458,7 +524,9 @@ async def ops_village_provision(request: Request):
                                  'steps': steps}, status_code=503)
 
         password = secrets.token_hex(12)
-        dsn, err = _create_village_database(vid, password)
+        dsn, err = _create_village_database(
+            vid, password, db_host=placement['dbHost'],
+            db_port=placement['dbPort'])
         if err:
             return JSONResponse({'error': err, 'steps': steps},
                                 status_code=409)
@@ -480,7 +548,9 @@ async def ops_village_provision(request: Request):
             container, _argv = _launch_village_container(
                 vid, port, env_path,
                 str(body.get('image') or _CONTAINER_IMAGE_DEFAULT),
-                advertised)
+                placement['publicHost'],
+                docker_endpoint=placement['docker'],
+                repo_root=placement['repoRoot'])
             steps['container'] = container
         except Exception as exc:
             # Nothing to roll back yet beyond the env file + database,
@@ -537,6 +607,7 @@ async def ops_village_provision(request: Request):
                        'alive': alive}, authorized=True)
         gate_finish(confirmation_id)
         return JSONResponse({'ok': True, 'villageId': vid, 'port': port,
+                             'host': body.get('host') or 'local',
                              'steps': steps})
     except Exception as exc:
         return JSONResponse({'error': f'provision failed: {exc}',
