@@ -1020,3 +1020,39 @@ next write. Live effect: 4.08 MB -> 876 KB blob, ledger read 89 ms ->
 35 ms. Next G7 slices (deferred with cause in the assessment addendum):
 per-bucket ledger rows (accrual RMWs one row instead of the merged blob)
 and a byDay retention cap (~450 buckets carry 1,399 day keys today).
+
+### Test-infrastructure fixes (2026-12-23, commits 3d8d0d48..66cd8810)
+The full `tests/` sweep is now GREEN end to end (12,094 passed, 22
+legitimate skips). Getting there surfaced one REAL production bug and a
+set of environment drifts:
+
+- REAL BUG (commit 3d8d0d48): the wave-1 edit nested the DIRECTOR
+  rollup block inside `if customer_id:` in bank_parts/00_header.py --
+  every `__director__/*` bucket silently stopped accruing since the
+  wave deployed, making director budget ceilings inert. Dedented and
+  regression-locked in test_pilot_bank.
+- /tmp is tmpfs (~12 GiB) on this host; tests that relocate
+  THINK_TANK_DIR into tempfile.mkdtemp() hit the 20 GiB disk-pressure
+  guard. Run pytest with `-e TMPDIR=/var/tmp` (host volume, 114 GiB).
+  tests/integrations got a conftest pinning `_disk_free_gib` for that
+  dir; the guard itself stays tested in tests/server.
+- The tank container had no /etc/passwd entry for uid 1001 (getpass/
+  git-ident lookups died). Fixed live in the container AND in
+  /home/ubuntu/bin/tank-server-container.sh (idempotent post-create
+  exec, survives container recreation; that file lives OUTSIDE the
+  repo).
+- Operator env cleanup: /etc/think-tank.env carried
+  CARD_PATTERN_FREEZE_LIFT=Land one PR from the 2026-12-19 incident --
+  a permanent bypass of that pattern's freeze. Cleared (commented) in
+  /etc/think-tank.env; containers restarted. The test now pins the env
+  so monkeypatch's ambient restore cannot re-arm the valve mid-test.
+- Container playwright cache was out of sync (image expects
+  chromium-1223; the host cache had 1255, mounted read-only). Installed
+  the matching build via a throwaway container from the same image with
+  PLAYWRIGHT_BROWSERS_PATH=/cache.
+- Duplicate test basenames (freepool reconcile, freefall connector in
+  two dirs each) broke full-run collection with import-file-mismatch;
+  renamed the older tests/core copies (commit 35371701).
+- Environment-dependent tests now pin their knobs (nous promo cap,
+  SPEND_CAP_USD=0 uncapped plans, TANK_RSS_GUARD_FRACTION=60,
+  CAPTCHA_AUTO_SOLVE=cloudflare, leaked _specialist_escalated state).
