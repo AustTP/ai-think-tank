@@ -413,6 +413,30 @@ def _spend_ledger_read():
         try:
             _replay_usage_receipts()
             _RECEIPTS_REPLAYED['done'] = True
+            # One-time boot sweep (G7 slice 2a, 2026-12-23): legacy byDay
+            # series in buckets that no longer accrue would otherwise keep
+            # their stale keys forever -- only accruing buckets prune
+            # themselves on write. Today's date anchors the horizon.
+            try:
+                with _serve._db() as conn:
+                    row = conn.execute(
+                        'SELECT blob FROM kv_spend WHERE id = 1').fetchone()
+                if row:
+                    sweep = json.loads(row[0]) or {}
+                    changed = False
+                    for bucket in sweep.values():
+                        if not isinstance(bucket, dict):
+                            continue
+                        series = bucket.get('byDay')
+                        if isinstance(series, dict) and len(series) > _SPEND_BYDAY_KEEP_DAYS:
+                            today = datetime.datetime.now(
+                                datetime.timezone.utc).strftime('%Y-%m-%d')
+                            _prune_byday(series, today)
+                            changed = True
+                    if changed:
+                        _spend_ledger_write(sweep)
+            except Exception:
+                pass  # the sweep is hygiene, never a boot blocker
         except Exception:
             pass  # retry on the next read
     try:
