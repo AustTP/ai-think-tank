@@ -112,26 +112,28 @@ _SCHEDULED_SEED_ITEM = {
 # open issue already covers.
 _SCHEDULED_VILLAGE_SCAN_ITEM = {
     'id': 'sch-rvp-village-scan',
-    'title': ('[AUDIT] Hourly village scan: read the failure surface and '
+    'title': ('[AUDIT] Village scan: read the failure surface and '
               'route real problems to the owning director'),
     'ownerRole': 'regional-vp',
-    'cadence': 'hourly',
+    'cadence': 'daily',
     'priority': 'high',
     'deliverable': 'report',
     'taskType': 'report',
     'instructions': (
         'Proactive village scan (constitution rule 9). Your scan cadence '
-        'is signal-modulated: it unconditionally fires at least once an '
-        'hour, speeds to every 30 minutes when the surface is hot, and '
-        'stretches up to 4h after three-plus consecutive quiet hours -- '
-        'you do not need to re-PATCH anything, and a longer gap without a '
-        'scan card is the stretch working, not a miss. Read the failure '
-        'surface with your NATIVE tools -- api_call cannot reach internal '
-        'endpoints (loopback is blocked by security policy; do not attempt '
-        'it, and browsing localhost is rejected too):\n\n'
+        'is daily at base and event-driven on top: a CRITICAL machinery or '
+        'systemic event (model circuit broken, provider credits pause, an '
+        'escalation, a coaching loop) WAKES the scan within minutes '
+        'instead of waiting out the day, the surface being hot sprints '
+        'extra passes to every 30 minutes, and quiet stretches the gap up '
+        'to 48h. You do not need to re-PATCH anything, and a longer gap '
+        'without a scan card is the schedule working, not a miss. Read the '
+        'failure surface with your NATIVE tools -- api_call cannot reach '
+        'internal endpoints (loopback is blocked by security policy; do '
+        'not attempt it, and browsing localhost is rejected too):\n\n'
         '1. search_library "telegram-alert-digest" then read_library_file '
-        'the most recent digest (the last 24h of telegram alerts, '
-        'dimensioned every 30 minutes).\n'
+        'the most recent digest (alerts dimensioned every 30 minutes; the '
+        'file covers the window since the previous scan).\n'
         '2. project_board: open/stalled/failed/refused cards across the '
         'village -- note repeat families and anything stuck for hours.\n'
         '3. read_pulse: quiet agents, sync dots, spend pressure.\n\n'
@@ -142,13 +144,13 @@ _SCHEDULED_VILLAGE_SCAN_ITEM = {
         'card-level coaching (that is the director\'s own daily scan). '
         'Skip anything an open issue or a live [PATTERN] card already '
         'covers. If the surface is clean, finish the scan with a one-line '
-        'clean report -- a clean hour is a real result, not a failure.\n\n'
+        'clean report -- a clean scan is a real result, not a failure.\n\n'
         'The scan had three failure modes (2026-12-01). Hard rules, all '
         'of them:\n\n'
         '1. FRESHNESS. A signal family whose latest occurrence is more '
-        'than 2 hours old is RESOLVED, not recurring. The digest marks '
+        'than 24 hours old is RESOLVED, not recurring. The digest marks '
         'every family header with its latest-occurrence age; the failure '
-        'surface is windowed. Report only families with fresh (last 2h) '
+        'surface is windowed. Report only families with fresh (last 24h) '
         'evidence. A stale family must never be described as NEW or '
         '"confirmed recurring".\n\n'
         '2. AUDIT FINDINGS ARE REPORTS, NEVER BUGS. Route every finding '
@@ -333,17 +335,110 @@ _SCAN_SIGNAL_HOT = 8          # fresh signal rows in the window -> 30 min
 _SCAN_STRETCH_STEP_MS = 3600 * 1000
 _SCAN_STRETCH_CAP_MS = 4 * 3600 * 1000
 _SCAN_HOT_INTERVAL_MS = 30 * 60 * 1000
+# Critical-event wake (operator directive 2026-12-24): the scan's base
+# moved to daily; these events wake it early. Only CRITICAL machinery and
+# systemic events qualify -- the same events the operator's Telegram and
+# the VP's Slack channels already carry -- so ordinary card churn never
+# thrashes the VP. Debounced: a wake never fires sooner than 15 min after
+# the previous mint, so a circuit-flap burst while the scan is already
+# running collapses into one follow-up pass. Names verified against the
+# live action_log (dead names from the signal list, e.g. task_failed and
+# admin_park_task, are deliberately absent).
+_SCAN_WAKE_ACTIONS_SQL = (
+    "'model_circuit_broken','credits_pause',"
+    "'specialist_task_escalated','coaching_loop_escalated'")
+_SCAN_WAKE_DEBOUNCE_MS = 15 * 60 * 1000
+# Miss guard (2026-12-24): at a daily base a silent stall (item disabled,
+# the mint path wedged) must not pass unnoticed. Alerts once when no scan
+# card minted for base + 2h grace, re-alerting at most daily until a mint
+# resets it.
+_SCAN_MISS_GRACE_MS = 2 * 3600 * 1000
+_SCAN_MISS_REALERT_MS = 24 * 3600 * 1000
+
+
+def _scan_wake_due(state, item, now_ms, last_ms):
+    """True when a CRITICAL machinery/systemic event landed after the last
+    scan mint (and outside the wake debounce): the event layer already
+    pushed it to the operator's Telegram and the VP's Slack channel, so
+    the scan must not let it sit until the next daily base fires. One
+    indexed count on the action log; every failure mode falls back to the
+    base cadence (the wake never blocks a mint)."""
+    if not last_ms or now_ms - last_ms < _SCAN_WAKE_DEBOUNCE_MS:
+        return False
+    try:
+        import serve as _serve
+        with _serve._db() as conn:
+            n = conn.execute(
+                f'SELECT COUNT(*) FROM action_log WHERE ts > ? '
+                f'AND action IN ({_SCAN_WAKE_ACTIONS_SQL})',
+                (last_ms / 1000.0,)).fetchone()[0]
+    except Exception:
+        return False
+    return n > 0
+
+
+def _scan_open_card(state, item):
+    """The still-open twin of the scan's recurring card, found with the
+    SAME gate queue_work applies (_find_open_twin on the title key) so the
+    hold here and the mint dedup can never disagree. While it is open the
+    pass holds lastRunAtMs in place (it does NOT advance), so events that
+    landed mid-scan wake a follow-up pass the moment the card closes --
+    at a daily base, letting the stamp advance would strand mid-scan
+    events for up to a day."""
+    try:
+        return _find_open_twin(
+            state, card_dedup_key(item.get('title') or '')) is not None
+    except Exception:
+        return False
+
+
+def _scan_miss_alert(state, item, now_ms, base_ms):
+    """Watchdog for the scan itself: when no scan card has minted for
+    base + grace, ping the operator (failure-class text so it lands on
+    Telegram immediately) instead of letting a wedged item sit silent for
+    days. Re-alerts at most daily until a mint resets the stamp; a miss
+    must also never fire while the item is deliberately disabled."""
+    if item.get('enabled') is False:
+        return
+    # A long-running scan card holds lastRun in place by design; that is
+    # work in progress, not a wedged schedule.
+    if _scan_open_card(state, item):
+        return
+    last = item.get('lastRunAtMs') or 0
+    if now_ms - last <= base_ms + _SCAN_MISS_GRACE_MS:
+        return
+    warned = (state.setdefault('villageScanMissAlerted', {}) or {}) \
+        .get('ts') or 0
+    if now_ms - warned < _SCAN_MISS_REALERT_MS:
+        return
+    state['villageScanMissAlerted']['ts'] = now_ms
+    text = ('[AI Think Tank] village scan watchdog: no village scan card '
+            f'in {int((now_ms - last) / 3600000)}h (daily base + '
+            '2h grace). The regional VP scan may be wedged or disabled -- '
+            'check scheduled item sch-rvp-village-scan.')
+    try:
+        sender = globals().get('_telegram_send_text_sync')
+        if sender:
+            sender(text)
+            return
+    except Exception:
+        pass
+    try:
+        _log_governance(state, None, 'village_scan_missed',
+                        {'idleHours': round((now_ms - last) / 3600000, 1)})
+    except Exception:
+        pass
 
 
 def _scan_signal_interval_ms(state, item, now_ms, base_ms):
     """Effective interval for the village scan from fresh signal volume:
     HOT (>= _SCAN_SIGNAL_HOT failure/help/circuit/alert rows in the last
     hour) sprints at 30 min; QUIET (0 rows) compounds an hourly stretch
-    up to 4h; anything in between keeps the base hour. One indexed count
-    on the action log per due check; every failure mode falls back to the
-    base hour. The quiet-hour counter lives in state
+    capped at 2x the base cadence; anything in between keeps the base.
+    One indexed count on the action log per due check; every failure mode
+    falls back to the base cadence. The quiet-hour counter lives in state
     ('scheduledItemsQuietHours', keyed by item id) and resets on signal
-    or mint so a single busy hour re-normalizes the cadence."""
+    or mint so a single busy period re-normalizes the cadence."""
     try:
         # The shared _db lives on the assembled serve namespace (same
         # deferred-import pattern the operator-outcome sweep uses); a bare
@@ -365,7 +460,7 @@ def _scan_signal_interval_ms(state, item, now_ms, base_ms):
         streak = min(int(quiet.get(key) or 0) + 1, 8)
         quiet[key] = streak
         return min(base_ms + streak * _SCAN_STRETCH_STEP_MS,
-                   _SCAN_STRETCH_CAP_MS)
+                   max(_SCAN_STRETCH_CAP_MS, 2 * base_ms))
     quiet[key] = 0
     return base_ms
 
@@ -390,6 +485,17 @@ def _scheduled_items_pass(state, now_ms=None):
                    for i in items):
             items.append(dict(_SCHEDULED_VILLAGE_SCAN_ITEM))
         state['_villageScanSeeded'] = True
+    # 2026-12-24 migration: a live tank still carries the hourly seed text
+    # in its state blob; the scan's base moved to daily with critical-event
+    # wake. Refresh the live item's cadence/title/instructions once, guarded
+    # by a marker so an operator who edits the item afterwards keeps it.
+    if not state.get('_villageScanDailyMigrated'):
+        for i in items:
+            if isinstance(i, dict) and i.get('id') == _SCHEDULED_VILLAGE_SCAN_ITEM['id']:
+                i['cadence'] = _SCHEDULED_VILLAGE_SCAN_ITEM['cadence']
+                i['title'] = _SCHEDULED_VILLAGE_SCAN_ITEM['title']
+                i['instructions'] = _SCHEDULED_VILLAGE_SCAN_ITEM['instructions']
+        state['_villageScanDailyMigrated'] = True
     minted = 0
     for item in items:
         if not isinstance(item, dict) or item.get('enabled') is False:
@@ -452,12 +558,39 @@ def _scheduled_items_pass(state, now_ms=None):
         # cadence wastes scan turns on quiet hours. The village scan
         # measures fresh signal volume once per due check and stretches
         # (quiet) or sprints (hot) around its base cadence, never past the
-        # stretch cap and never below half an hour.
+        # stretch cap and never below half an hour. On top of that, a
+        # CRITICAL machinery/systemic event wakes the scan early inside the
+        # wake debounce (operator directive 2026-12-24, daily base) --
+        # wake events are exactly the ones the operator's Telegram and the
+        # VP's Slack channels already carry, so the scan must not let one
+        # sit until the next base fires.
         if item.get('id') == 'sch-rvp-village-scan':
-            cadence_ms = _scan_signal_interval_ms(state, item, now_ms,
-                                                  cadence_ms)
+            last = item.get('lastRunAtMs') or 0
+            _scan_miss_alert(state, item, now_ms, SCHEDULED_CADENCE_MS['daily'])
+            if _scan_wake_due(state, item, now_ms, last):
+                cadence_ms = 0
+            else:
+                cadence_ms = _scan_signal_interval_ms(state, item, now_ms,
+                                                      cadence_ms)
         last = item.get('lastRunAtMs') or 0
         if now_ms - last < cadence_ms:
+            continue
+        if now_ms - last < cadence_ms:
+            continue
+        if item.get('id') == 'sch-rvp-village-scan' \
+                and _scan_open_card(state, item):
+            # A scan card is still open: skip WITHOUT advancing lastRunAtMs
+            # so events that landed mid-scan wake a follow-up pass the
+            # moment the card closes. At a daily base, letting the stamp
+            # advance (queue_work's twin dedup only refuses the mint) would
+            # strand mid-scan events for up to a day. Logged once per hold.
+            if item.get('lastRunSkipped') != 'open-card':
+                item['lastRunSkipped'] = 'open-card'
+                _log_governance(state, None, 'scheduled_item_skipped',
+                                {'id': item.get('id'),
+                                 'reason': 'a scan card is still open; '
+                                           'holding lastRun in place until '
+                                           'it closes'})
             continue
         owners = _resolve_scheduled_owners(state, item)
         if not owners:

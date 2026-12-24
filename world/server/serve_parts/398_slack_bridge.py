@@ -440,6 +440,62 @@ def _slack_vp_rollup(book, task_id, action, team_id, detail):
                 pass
 
 
+# Machinery push (operator directive 2026-12-24): the village scan's base
+# cadence is daily with a critical-event WAKE, and these events are exactly
+# what wakes it -- the VP sees each one directly, inside the same sweep that
+# already mirrors task actions (120s), instead of discovering it hours later
+# in the scan. One batched post per sweep per VP; the seen-timestamp lives
+# in the bridge book (persisted, restart-safe) and is seeded to "now" on
+# first use so deploying this never replays history. Verified against the
+# live action_log: specialist_task_escalated is NOT here (it already rolls
+# up per-task in the mirror loop above), and routine churn
+# (credits_pause_requeue, circuit recoveries) never qualifies.
+_SLACK_VP_PUSH_ACTIONS = (
+    'model_circuit_broken', 'credits_pause', 'coaching_loop_escalated')
+
+
+def _slack_vp_machinery_push(book):
+    book.setdefault('seen_vp_event_ts', _slack_time.time())
+    seen = book.get('seen_vp_event_ts') or _slack_time.time()
+    try:
+        placeholders = ','.join('?' for _ in _SLACK_VP_PUSH_ACTIONS)
+        with _db() as conn:
+            rows = conn.execute(
+                f'SELECT ts, action, details FROM action_log '  # nosec B608 -- placeholders are parameterized '?'
+                f'WHERE action IN ({placeholders}) AND ts > ? '
+                'ORDER BY ts ASC LIMIT 50',
+                tuple(_SLACK_VP_PUSH_ACTIONS) + (seen,)).fetchall()
+    except Exception as exc:
+        print(f'[slack] machinery push read failed (fails open): {exc}',
+              flush=True)
+        return
+    if not rows:
+        return
+    book['seen_vp_event_ts'] = rows[-1][0] + 0.001
+    lines = []
+    for ts, action, details_json in rows:
+        try:
+            blob = _slack_json.loads(details_json) if details_json else {}
+        except Exception:
+            blob = {}
+        detail = str(blob.get('model') or blob.get('provider')
+                     or blob.get('reason') or '')[:120]
+        lines.append(f'• `{action}`' + (f': {detail}' if detail else ''))
+    text = ('machinery event (village scan will follow up):\n'
+            + '\n'.join(lines[-20:]))
+    for agent, vp in sorted((book.get('vps') or {}).items()):
+        resp = _slack_api('chat.postMessage',
+                          {'channel': vp['id'], 'text': text[:_SLACK_TEXT_LIMIT]})
+        if not resp.get('ok'):
+            try:
+                log_action('system', 'slack_vp_post_failed',
+                           {'agent': agent, 'error': resp.get('error')},
+                           authorized=True)
+            except Exception:
+                pass
+    _slack_set_setting('slack_bridge_book', book)
+
+
 def _slack_task_issue_key(task_id):
     try:
         state = get_state_from_db() or {}
@@ -1543,6 +1599,7 @@ def _slack_bridge_tick():
                     _slack_supervisor_response(book, tid, None, req=req)
     book['seen_action_ts'] = seen + 0.001
     _slack_set_setting('slack_bridge_book', book)
+    _slack_vp_machinery_push(book)
     _slack_sweep_stale_turns(book)
     _slack_poll_thread_commands(book)
     _slack_poll_channel_posts(book)

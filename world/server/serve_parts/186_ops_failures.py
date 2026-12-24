@@ -7,7 +7,7 @@ could route a fix. Root cause: directors only ever SAW escalations -- the
 aggregate failure surface existed in action_log and health_alerts but no
 surface aggregated it for them.
 
-GET /api/ops/failures?hours=12 returns, for the window:
+GET /api/ops/failures?hours=24 returns, for the window:
 
   - execute_classify blocks grouped by reason prefix (the flood signature,
     classifier unavailability, per-command head);
@@ -25,7 +25,7 @@ agent toy.
 import time
 from collections import Counter
 
-_OPS_DEFAULT_HOURS = 12
+_OPS_DEFAULT_HOURS = 24
 _OPS_MAX_HOURS = 168
 _OPS_ROW_CAP = 5000
 

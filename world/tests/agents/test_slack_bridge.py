@@ -593,5 +593,79 @@ class TwoStageDeadline(unittest.TestCase):
         self.assertNotIn('the real answer', texts)
 
 
+class VpMachineryPush(unittest.TestCase):
+    """2026-12-24: critical machinery events (circuit broken, credits
+    pause, coaching loop) push straight into every VP's channel inside the
+    sweep, so the daily scan's event wake always has a human-visible
+    counterpart. Routine churn never qualifies."""
+
+    def _rows(self, *rows):
+        ctx = unittest.mock.MagicMock()
+        conn = unittest.mock.MagicMock()
+        conn.execute.return_value.fetchall.return_value = list(rows)
+        ctx.__enter__ = unittest.mock.MagicMock(return_value=conn)
+        self._rows_ctx = ctx
+        return lambda *a, **k: ctx
+
+    def _book(self):
+        return {'vps': {'nora': {'id': 'CVP'}}}
+
+    def test_push_posts_one_batch_per_sweep_and_advances_the_cursor(self):
+        book = self._book()
+        with unittest.mock.patch.object(serve, '_db', self._rows(
+                (10.0, 'model_circuit_broken', '{"model": "m1"}'),
+                (20.0, 'credits_pause', '{"reason": "credits"}'))), \
+             unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}) as api, \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_vp_machinery_push(book)
+        self.assertEqual(book['seen_vp_event_ts'], 20.0 + 0.001)
+        self.assertEqual(api.call_count, 1)
+        text = api.call_args[0][1]['text']
+        self.assertIn('model_circuit_broken', text)
+        self.assertIn('credits_pause', text)
+
+    def test_query_filters_to_qualifying_actions_only(self):
+        # The SQL itself carries the filter (routine churn and per-task
+        # escalations never select): assert the WHERE clause, since the
+        # mocked rows bypass a real DB's filtering.
+        book = self._book()
+        with unittest.mock.patch.object(serve, '_db', self._rows()), \
+             unittest.mock.patch.object(serve, '_slack_api') as api, \
+             unittest.mock.patch.object(serve, '_slack_time') as t:
+            t.time.return_value = 1234.0
+            serve._slack_vp_machinery_push(book)
+        self.assertFalse(api.called, 'no qualifying event means no post')
+        call = self._rows_ctx.__enter__.return_value.execute.call_args
+        params = tuple(str(p) for p in call[0][1])
+        for action in ('model_circuit_broken', 'credits_pause',
+                       'coaching_loop_escalated'):
+            self.assertIn(action, params)
+        for churn in ('credits_pause_requeue', 'free_pool_fallback',
+                      'specialist_task_escalated'):
+            self.assertNotIn(churn, params)
+
+    def test_first_sweep_without_events_never_replays_history(self):
+        # The seen cursor seeds to "now" on first use: deploying this must
+        # not replay the whole action_log into the VP channel.
+        book = self._book()
+        with unittest.mock.patch.object(serve, '_db', self._rows()), \
+             unittest.mock.patch.object(serve, '_slack_api') as api, \
+             unittest.mock.patch.object(serve, '_slack_time') as t:
+            t.time.return_value = 1234.0
+            serve._slack_vp_machinery_push(book)
+        self.assertFalse(api.called)
+        self.assertEqual(book.get('seen_vp_event_ts'), 1234.0)
+
+    def test_db_failure_fails_open_silently(self):
+        book = self._book()
+        with unittest.mock.patch.object(
+                serve, '_db',
+                unittest.mock.MagicMock(side_effect=RuntimeError)), \
+             unittest.mock.patch.object(serve, '_slack_api') as api:
+            serve._slack_vp_machinery_push(book)
+        self.assertFalse(api.called)
+
+
 if __name__ == '__main__':
     unittest.main()

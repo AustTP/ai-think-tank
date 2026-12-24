@@ -241,9 +241,9 @@ class VillageScanSeedTests(unittest.TestCase):
         ids = [i['id'] for i in st['scheduledItems']]
         self.assertIn('sch-rvp-village-scan', ids)
 
-    def test_village_scan_is_hourly_regional_vp(self):
+    def test_village_scan_is_daily_regional_vp(self):
         item = sim._SCHEDULED_VILLAGE_SCAN_ITEM
-        self.assertEqual(item['cadence'], 'hourly')
+        self.assertEqual(item['cadence'], 'daily')
         self.assertEqual(item['ownerRole'], 'regional-vp')
         self.assertEqual(item['priority'], 'high')
         self.assertEqual(sim._resolve_scheduled_owners(
@@ -273,6 +273,148 @@ class VillageScanSeedTests(unittest.TestCase):
             sim._scheduled_items_pass(st, now_ms=10_000_000_000 + 60_000)
         ids = [i['id'] for i in st['scheduledItems']]
         self.assertNotIn('sch-rvp-village-scan', ids)
+
+
+class VillageScanEventWakeTests(unittest.TestCase):
+    """2026-12-24: the scan's base cadence moved to daily, and CRITICAL
+    machinery/systemic events wake it early (debounced) instead of letting
+    one sit until the next base fires. An open scan card holds lastRun in
+    place so mid-scan events wake a follow-up the moment it closes, and a
+    >26h silent gap alerts the operator (miss guard)."""
+
+    def _scan(self):
+        return dict(sim._SCHEDULED_VILLAGE_SCAN_ITEM)
+
+    def _db_with_rows(self, n):
+        ctx = mock.MagicMock()
+        ctx.__enter__ = mock.MagicMock(return_value=mock.MagicMock(
+            execute=mock.MagicMock(
+                return_value=mock.MagicMock(
+                    fetchone=mock.MagicMock(return_value=(n,))))))
+        return lambda *a, **k: ctx
+
+    def _now(self):
+        return 10_000_000_000
+
+    def test_wake_actions_are_the_critical_subset(self):
+        sql = sim._SCAN_WAKE_ACTIONS_SQL
+        for action in ('model_circuit_broken', 'credits_pause',
+                       'specialist_task_escalated', 'coaching_loop_escalated'):
+            self.assertIn(action, sql)
+        for churn in ('free_pool_fallback', 'help_signal', 'telegram_alert',
+                      'credits_pause_requeue'):
+            self.assertNotIn(churn, sql)
+
+    def test_event_after_last_mint_wakes_inside_debounce(self):
+        now = self._now()
+        item = self._scan()
+        item['lastRunAtMs'] = now - 3600 * 1000  # 1h ago; debounce is 15 min
+        with mock.patch.object(serve, '_db', self._db_with_rows(1)):
+            self.assertTrue(sim._scan_wake_due({}, item, now,
+                                               item['lastRunAtMs']))
+
+    def test_wake_is_debounced_and_never_fires_without_a_prior_mint(self):
+        now = self._now()
+        item = self._scan()
+        item['lastRunAtMs'] = now - 5 * 60 * 1000  # inside the 15-min debounce
+        with mock.patch.object(serve, '_db', self._db_with_rows(1)):
+            self.assertFalse(sim._scan_wake_due({}, item, now,
+                                                item['lastRunAtMs']))
+        # No prior mint at all: the base cadence governs, no wake.
+        self.assertFalse(sim._scan_wake_due({}, item, now, 0))
+
+    def test_wake_db_failure_falls_back_to_the_base_cadence(self):
+        now = self._now()
+        item = self._scan()
+        item['lastRunAtMs'] = now - 3600 * 1000
+        with mock.patch.object(serve, '_db',
+                               mock.MagicMock(side_effect=RuntimeError)):
+            self.assertFalse(sim._scan_wake_due({}, item, now,
+                                                item['lastRunAtMs']))
+
+    def test_open_scan_card_holds_lastrun_in_place(self):
+        now = self._now()
+        st = _state()
+        st['scheduledItems'] = [self._scan()]
+        st['scheduledItems'][0]['lastRunAtMs'] = now - 30 * 3600 * 1000
+        st['tasks'] = {'t1': {'status': 'working',
+                              'title': sim._SCHEDULED_VILLAGE_SCAN_ITEM['title']}}
+        with mock.patch.object(sim, '_scan_wake_due', return_value=False), \
+                mock.patch.object(sim, 'queue_work', return_value=1) as qw, \
+                mock.patch.object(sim, '_log_governance') as logged:
+            sim._scheduled_items_pass(st, now_ms=now)
+        self.assertFalse(qw.called, 'an open scan card mints no duplicate')
+        self.assertEqual(st['scheduledItems'][0]['lastRunAtMs'],
+                         now - 30 * 3600 * 1000,
+                         'the hold must not advance lastRun')
+        self.assertEqual(st['scheduledItems'][0].get('lastRunSkipped'),
+                         'open-card')
+
+    def test_critical_event_wakes_the_scan_past_the_daily_base(self):
+        now = self._now()
+        st = _state()
+        st['scheduledItems'] = [self._scan()]
+        st['scheduledItems'][0]['lastRunAtMs'] = now - 3600 * 1000  # 1h ago
+        with mock.patch.object(serve, '_db', self._db_with_rows(1)), \
+                mock.patch.object(sim, 'queue_work', return_value=1) as qw:
+            sim._scheduled_items_pass(st, now_ms=now)
+        self.assertTrue(qw.called, 'a critical event wakes the daily scan')
+
+    def test_lastrun_still_advances_on_a_normal_daily_mint(self):
+        now = self._now()
+        st = _state()
+        st['scheduledItems'] = [self._scan()]
+        st['scheduledItems'][0]['lastRunAtMs'] = now - 30 * 3600 * 1000
+        with mock.patch.object(sim, '_scan_wake_due', return_value=False), \
+                mock.patch.object(sim, 'queue_work', return_value=1), \
+                mock.patch.object(sim, '_log_governance'):
+            sim._scheduled_items_pass(st, now_ms=now)
+        self.assertEqual(st['scheduledItems'][0]['lastRunAtMs'], now)
+
+    def test_live_hourly_item_migrates_once_and_stays_migrated(self):
+        now = self._now()
+        st = _state()
+        st['scheduledItems'] = [{'id': 'sch-rvp-village-scan',
+                                 'cadence': 'hourly',
+                                 'title': 'old title',
+                                 'instructions': 'old text'}]
+        sim._scheduled_items_pass(st, now_ms=now)
+        item = st['scheduledItems'][0]
+        self.assertEqual(item['cadence'], 'daily')
+        self.assertEqual(item['title'],
+                         sim._SCHEDULED_VILLAGE_SCAN_ITEM['title'])
+        self.assertTrue(st['_villageScanDailyMigrated'])
+        # An operator edit afterwards is never overwritten.
+        item['title'] = 'operator edit'
+        sim._scheduled_items_pass(st, now_ms=now)
+        self.assertEqual(st['scheduledItems'][0]['title'], 'operator edit')
+
+    def test_miss_guard_alerts_once_and_skips_while_a_card_is_open(self):
+        now = self._now()
+        st = _state()
+        st['scheduledItems'] = [self._scan()]
+        st['scheduledItems'][0]['lastRunAtMs'] = now - 30 * 3600 * 1000
+        with mock.patch.object(sim, '_scan_wake_due', return_value=False), \
+                mock.patch.object(sim, '_telegram_send_text_sync',
+                                  create=True) as ping, \
+                mock.patch.object(sim, 'queue_work', return_value=1):
+            sim._scheduled_items_pass(st, now_ms=now)
+        self.assertTrue(ping.called, 'a 30h silent gap alerts the operator')
+        # The same pass mints the overdue scan, which resets the gap; the
+        # guard's own re-alert stamp is set so a wedged state re-alerts at
+        # most daily.
+        self.assertEqual(st['villageScanMissAlerted']['ts'], now)
+        # While a scan card is open (holding lastRun), no alert fires.
+        st2 = _state()
+        st2['scheduledItems'] = [self._scan()]
+        st2['scheduledItems'][0]['lastRunAtMs'] = now - 30 * 3600 * 1000
+        st2['tasks'] = {'t1': {'status': 'working',
+                               'title': sim._SCHEDULED_VILLAGE_SCAN_ITEM['title']}}
+        with mock.patch.object(sim, '_scan_wake_due', return_value=False), \
+                mock.patch.object(sim, '_telegram_send_text_sync',
+                                  create=True) as ping2:
+            sim._scheduled_items_pass(st2, now_ms=now)
+        self.assertFalse(ping2.called)
 
 
 class DigestTests(unittest.TestCase):

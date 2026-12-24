@@ -1395,3 +1395,20 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   All six tiers now sit on funded providers.
 - `tools/run_tier_refresh.py "<reason>"` runs one logged tier re-pick in
   a fresh process (execs the serve_parts exactly like serve.py).
+- **Village scan event-driven (2026-12-24)**: the scan's base cadence moved
+  from hourly to daily; CRITICAL machinery/systemic events wake it early
+  (`_scan_wake_due`, debounce 15 min: model_circuit_broken, credits_pause,
+  specialist_task_escalated, coaching_loop_escalated -- the same events the
+  operator's Telegram and the VP's Slack channels carry; verified against
+  the live action_log, the old signal list's task_failed/admin_park_task
+  never fire). Hot surface still sprints to 30 min; quiet stretch caps at
+  2x base (48h) instead of a fixed 4h. An open scan card now HOLDS
+  lastRunAtMs (queue_work's twin dedup used to advance the stamp anyway,
+  which would strand mid-scan events for a day at the new base). The VP's
+  Slack channel also receives each critical machinery event directly
+  (`_slack_vp_machinery_push`, batched per 120s sweep, restart-safe
+  cursor in the bridge book). A >26h silent gap pings the operator
+  (failure-class Telegram, at most daily re-alerts). The live item's
+  cadence/title/instructions migrate once (`_villageScanDailyMigrated`
+  marker; operator edits after that are kept). /api/ops/failures default
+  window 12h -> 24h (scan prompt freshness rules retuned to 24h).

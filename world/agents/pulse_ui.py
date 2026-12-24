@@ -87,7 +87,7 @@ footer{color:var(--muted);font-size:11px;margin-top:18px}
     </section>
     <section>
       <h2>Failure surface</h2>
-      <div class="meta" style="margin-bottom:10px">what the village scan sees, windowed by freshness (12h)</div>
+      <div class="meta" style="margin-bottom:10px">what the village scan sees, windowed by freshness (24h)</div>
       <div id="failsurf" class="empty">Loading...</div>
     </section>
     <section>
@@ -455,7 +455,7 @@ async function loadFailSurface() {
   const box = $('failsurf');
   box.textContent = '';
   try {
-    const d = await getJSON('/api/ops/failures?hours=12');
+    const d = await getJSON('/api/ops/failures?hours=24');
     let any = (d.executeBlocks && d.executeBlocks.length) ||
               d.classifierUnavailable || d.failedActions ||
               (d.healthAlerts && d.healthAlerts.length);
