@@ -1151,3 +1151,24 @@ low/mid/high/sublow picks (no benchmark scores on file in a fresh
 village DB, and the score sources are unset). Chat callers must pass a
 real slug (as the drill did) until the tiers populate; the UI falls
 back to hiring.js literals.
+
+### Empty upstream errors fixed + village tier baseline (2026-12-24, commit 29091d01)
+- The OpenRouter POST path reads an HTTPError's body for breaker/quota
+  bookkeeping and re-raises, so /api/chat (and the captcha, task-horizon
+  and JEV lanes) could surface {"error": ""} -- the drill hit it with a
+  provider 400 whose real text ("small is not a valid model ID") never
+  reached the caller. The consuming layer now stashes the decoded body
+  on the exception; _http_error_text falls back to the stash, then to
+  "upstream <code> error". Regression tests in
+  tests/server/test_chat_http_error_text.py.
+- Village tier picks: the operator's standing per-band lock
+  (MODEL_TIER_OVERRIDE_*, .env:393-402, z-ai/glm-5.3-flash@straitly, no
+  expiry) governs low/mid/high/coding/vision in the village too -- the
+  village reads the same repo .env. Verified live: a pinned-lane call
+  through the village returns 200 with usage.cost. The village's
+  model_tiers table was seeded with the parent's current verified picks
+  as the "previous pick" baseline (the refresh keeps them while no
+  benchmark scores exist); the board now shows real rows. Remaining
+  gap, only relevant when the lock lifts: the village's score ingest
+  has no data sources set and the image lacks pyarrow, so a fresh
+  village DB cannot re-pick on its own yet.
