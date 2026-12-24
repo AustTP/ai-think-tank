@@ -127,7 +127,8 @@ def _create_village_database(vid, password):
         scheme=base.scheme, netloc=f'{base.username}:{base.password or ""}'
         f'@{base.hostname}:{base.port or 5432}', path='/postgres',
         params='', query='', fragment='').geturl()
-    conn = psycopg2.connect(admin_dsn, autocommit=True)
+    conn = psycopg2.connect(admin_dsn)
+    conn.autocommit = True
     try:
         with conn.cursor() as cur:
             cur.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (vid,))
