@@ -64,17 +64,39 @@ def _provision_steps_reset():
             'registry': None, 'customer': None, 'liveness': None}
 
 
+def _config(key):
+    """The project's config precedence: process env first, then the repo
+    .env (_load_env's parse). The parent container carries its DSN in the
+    .env, not in os.environ -- the live drill hit exactly that."""
+    val = (os.environ.get(key) or '').strip()
+    if val:
+        return val
+    try:
+        return (_load_env() or {}).get(key, '')
+    except Exception:
+        return ''
+
+
+def _base_dsn():
+    return _config('THINK_TANK_DB_URL')
+
+
+def _parent_url():
+    return _config('THINK_TANK_PARENT_URL') or (
+        f'http://{_parent_advertised_host()}:{_parent_port()}')
+
+
 def _parent_advertised_host():
     """The address the PARENT is dialable on -- villages bind the same
     interface so the parent can reach their api_base (the recipe's rule:
     api_base MUST be an address the parent can dial)."""
-    url = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip()
+    url = _config('THINK_TANK_PARENT_URL')
     host = (urllib.parse.urlparse(url).hostname or '') if url else ''
     return host or '127.0.0.1'
 
 
 def _parent_port():
-    url = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip()
+    url = _config('THINK_TANK_PARENT_URL')
     try:
         return int(urllib.parse.urlparse(url).port or 8936)
     except ValueError:
@@ -84,8 +106,7 @@ def _parent_port():
 def _village_dsn(vid, password):
     """The new village's DSN on the same postgres server the parent uses,
     swapping user/db/password and keeping the host:port."""
-    base = urllib.parse.urlparse(
-        (os.environ.get('THINK_TANK_DB_URL') or '').strip())
+    base = urllib.parse.urlparse(_base_dsn())
     host = base.hostname or '127.0.0.1'
     port = base.port or 5432
     return (f'postgresql://{vid}:{password}@{host}:{port}/'
@@ -98,8 +119,7 @@ def _create_village_database(vid, password):
     database already exists -- provisioning never adopts an unknown
     database. CREATE DATABASE cannot run inside a transaction: the
     connection runs with autocommit."""
-    base = urllib.parse.urlparse(
-        (os.environ.get('THINK_TANK_DB_URL') or '').strip())
+    base = urllib.parse.urlparse(_base_dsn())
     if not base.hostname:
         return None, 'THINK_TANK_DB_URL is not a postgres DSN'
     import psycopg2
@@ -157,9 +177,8 @@ def _write_village_env_file(vid, dsn, seeds):
     path = os.path.join(_village_env_dir(), f'.env.village-{vid}')
     if os.path.exists(path):
         return None, f'{path} already exists'
-    parent_url = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip() or (
-        f'http://{_parent_advertised_host()}:{_parent_port()}')
-    token = (os.environ.get('THINK_TANK_PARENT_TOKEN') or '').strip()
+    parent_url = _parent_url()
+    token = _config('THINK_TANK_PARENT_TOKEN')
     lines = [
         f'THINK_TANK_DB_URL={dsn}',
         f'THINK_TANK_VILLAGE={vid}',
