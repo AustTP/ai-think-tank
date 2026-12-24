@@ -1,0 +1,445 @@
+"""Village provisioning control plane (80k redesign S1, 2026-12-24).
+
+The 2026-12-23 assessment's four global bottlenecks listed operator-run
+provisioning as one; the spun-out-village work made every tenant a
+separate process, so the remaining human step is the act of provisioning
+itself (tools/village_new.py + a hand-typed docker run). This part turns
+that into one authenticated API call:
+
+  POST /api/ops/villages/provision
+    {id, name?, seedRoster?, seedDirectorMap?, seedAdminIds?,
+     customerName?, budgetMonthUsd?, port?, image?, waitSeconds?}
+
+Steps, in order, each reported in the response:
+  db         role + database on the parent's own postgres server, then a
+             full schema init via serve.init_db() in a subprocess with the
+             new DSN (the same path tools/village_new.py uses)
+  env        world/.env.village-<id>, mode 0600 -- the container boots with
+             --env-file, so a seedless environment file is NOT an option
+             (the 2026-12-24 pilotdemo drill: a village created without its
+             env file booted empty and its tier loop crashed on None state)
+  container  docker run from the parent's own socket: host network, restart
+             unless-stopped, the repo and /tmp bind mounts, serve.py on the
+             village port
+  registry   villages_registry row (the same upsert 194's POST uses)
+  customer   optional pilot customer + monthly budget through the state
+             blob, same clamps as 492's endpoint
+  liveness   best-effort wait for the first heartbeat in the registry
+
+Idempotency: every step refuses a pre-existing artifact (registry row,
+database, role, container, env file) with 409 before anything runs. If a
+later step fails after the container was created, the container is removed
+again (it was seconds old and served nothing); the database and env file
+are reported for operator cleanup, never dropped silently.
+
+Gating: a player session is required, the endpoint lives under /api/ops/
+(unreachable by agent api_call policy), and the whole provision is
+confirmation-gated (428 propose/confirm) when
+REQUIRE_CONFIRMATION_FOR_EXECUTION holds -- a call that creates databases
+and launches containers is exactly the class of mutation G8's gate exists
+for.
+"""
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+_VILLAGE_ID_RE = re.compile(r'[a-z][a-z0-9-]{1,31}\Z')
+_CONTAINER_IMAGE_DEFAULT = 'ai-think-tank-server:latest'
+_PORT_SCAN_BASE = 8938
+_PORT_SCAN_SPAN = 50
+_SCHEMA_INIT_TIMEOUT_S = 180
+
+
+def _provision_steps_reset():
+    return {'db': None, 'env': None, 'container': None,
+            'registry': None, 'customer': None, 'liveness': None}
+
+
+def _parent_advertised_host():
+    """The address the PARENT is dialable on -- villages bind the same
+    interface so the parent can reach their api_base (the recipe's rule:
+    api_base MUST be an address the parent can dial)."""
+    url = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip()
+    host = (urllib.parse.urlparse(url).hostname or '') if url else ''
+    return host or '127.0.0.1'
+
+
+def _parent_port():
+    url = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip()
+    try:
+        return int(urllib.parse.urlparse(url).port or 8936)
+    except ValueError:
+        return 8936
+
+
+def _village_dsn(vid, password):
+    """The new village's DSN on the same postgres server the parent uses,
+    swapping user/db/password and keeping the host:port."""
+    base = urllib.parse.urlparse(
+        (os.environ.get('THINK_TANK_DB_URL') or '').strip())
+    host = base.hostname or '127.0.0.1'
+    port = base.port or 5432
+    return (f'postgresql://{vid}:{password}@{host}:{port}/'
+            f'think_tank_{vid}')
+
+
+def _create_village_database(vid, password):
+    """CREATE ROLE + CREATE DATABASE on the parent's postgres server, then
+    report the DSN. Refuses (returns (None, reason)) when the role or the
+    database already exists -- provisioning never adopts an unknown
+    database. CREATE DATABASE cannot run inside a transaction: the
+    connection runs with autocommit."""
+    base = urllib.parse.urlparse(
+        (os.environ.get('THINK_TANK_DB_URL') or '').strip())
+    if not base.hostname:
+        return None, 'THINK_TANK_DB_URL is not a postgres DSN'
+    import psycopg2
+    admin_dsn = urllib.parse.ParseResult(
+        scheme=base.scheme, netloc=f'{base.username}:{base.password or ""}'
+        f'@{base.hostname}:{base.port or 5432}', path='/postgres',
+        params='', query='', fragment='').geturl()
+    conn = psycopg2.connect(admin_dsn, autocommit=True)
+    try:
+        with conn.cursor() as cur:
+            cur.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (vid,))
+            if cur.fetchone():
+                return None, f'role {vid} already exists'
+            cur.execute('SELECT 1 FROM pg_database WHERE datname = %s',
+                        (f'think_tank_{vid}',))
+            if cur.fetchone():
+                return None, f'database think_tank_{vid} already exists'
+            cur.execute('CREATE ROLE %s LOGIN PASSWORD %%s' % vid,
+                        (password,))
+            cur.execute('CREATE DATABASE think_tank_%s OWNER %s' % (vid, vid))
+    finally:
+        conn.close()
+    return _village_dsn(vid, password), None
+
+
+def _init_village_schema(dsn):
+    """Full schema via serve.init_db() in a subprocess with the village
+    DSN (the same shape tools/village_new.py runs). In-process would leak
+    the parent's own DB env into the new database's first boot."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.dirname(root)
+    env = dict(os.environ)
+    env['THINK_TANK_DB_URL'] = dsn
+    code = ('import sys; sys.path.insert(0, %r); '
+            'import serve; serve.init_db(); print("schema ok")'
+            % os.path.join(root, 'world'))
+    out = subprocess.run([sys.executable, '-c', code], env=env,
+                         capture_output=True, text=True, cwd=root,
+                         timeout=_SCHEMA_INIT_TIMEOUT_S)
+    if 'schema ok' not in out.stdout:
+        raise RuntimeError(f'schema init failed: '
+                           f'{(out.stderr or out.stdout)[-400:]}')
+
+
+_ENV_DIR = None  # tests inject a temp dir; None = the real world/ dir
+
+
+def _village_env_dir():
+    return _ENV_DIR or os.path.dirname(os.path.abspath(__file__))
+
+
+def _write_village_env_file(vid, dsn, seeds):
+    """The village env file, mode 0600, ALWAYS written: the container
+    boots with --env-file and a seedless boot was the live drill's bug."""
+    path = os.path.join(_village_env_dir(), f'.env.village-{vid}')
+    if os.path.exists(path):
+        return None, f'{path} already exists'
+    parent_url = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip() or (
+        f'http://{_parent_advertised_host()}:{_parent_port()}')
+    token = (os.environ.get('THINK_TANK_PARENT_TOKEN') or '').strip()
+    lines = [
+        f'THINK_TANK_DB_URL={dsn}',
+        f'THINK_TANK_VILLAGE={vid}',
+        f'THINK_TANK_PARENT_URL={parent_url}',
+        f'THINK_TANK_PARENT_TOKEN={token}',
+    ]
+    for key, val in (('THINK_TANK_SEED_ROSTER', seeds.get('seedRoster')),
+                     ('THINK_TANK_SEED_DIRECTOR_MAP',
+                      seeds.get('seedDirectorMap')),
+                     ('THINK_TANK_SEED_ADMIN_IDS', seeds.get('seedAdminIds'))):
+        if val:
+            lines.append(f'{key}={val}')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(lines) + '\n')
+    os.chmod(path, 0o600)
+    return path, None
+
+
+def _docker(*args, timeout=60):
+    return subprocess.run(['docker', *args], capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def _container_exists(name):
+    out = _docker('container', 'inspect', '-s', name)
+    if out.returncode == 0:
+        return True
+    if 'No such object' in (out.stderr or ''):
+        return False
+    raise RuntimeError(f'docker inspect failed: {(out.stderr or "")[-200:]}')
+
+
+def _port_free(port, host='0.0.0.0'):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def _pick_village_port(preferred, registry_taken):
+    """First free port: the caller's preference, then the scan range,
+    never a port the registry already advertises."""
+    tried = []
+    if preferred:
+        tried.append(int(preferred))
+    for port in range(_PORT_SCAN_BASE,
+                      _PORT_SCAN_BASE + _PORT_SCAN_SPAN):
+        if port not in tried:
+            tried.append(port)
+    for port in tried:
+        if port in registry_taken:
+            continue
+        if _port_free(port):
+            return port
+    return None
+
+
+def _launch_village_container(vid, port, env_path, image):
+    """docker run with the flags the live recipe verified: host network,
+    restart unless-stopped, uid 1001, the repo + /tmp bind mounts, and
+    --env-file (a village container without its env file is the bug this
+    week's drill caught)."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    bind_host = _parent_advertised_host()
+    name = f'ai-village-{vid}'
+    argv = ['docker', 'run', '-d', '--name', name,
+            '--network', 'host', '--restart', 'unless-stopped',
+            '--user', '1001:1001', '--init', '--memory', '6g',
+            '--env-file', env_path,
+            '-v', f'{root}:{root}', '-v', '/tmp:/tmp',
+            image, 'python3', 'serve.py', str(port),
+            f'--host={bind_host}', '--max-idle-minutes=0']
+    out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    if out.returncode != 0:
+        raise RuntimeError(f'docker run failed: {(out.stderr or "")[-300:]}')
+    return name, argv
+
+
+def _register_village_row(vid, name, api_base):
+    """Same upsert 194's POST endpoint performs, called in-process."""
+    _ensure_village_registry_table()
+    with _db() as conn:
+        conn.execute(
+            'INSERT INTO villages_registry (id, name, api_base,'
+            ' created_at, last_heartbeat_at, last_status)'
+            ' VALUES (?, ?, ?, ?, NULL, NULL)'
+            ' ON CONFLICT(id) DO NOTHING',
+            (vid, name, api_base, time.time()))
+
+
+def _register_pilot_customer(cid, customer_name, budget):
+    """The customer record through the state blob, same clamps as 492's
+    endpoint (budget 0..10000, rounded to cents)."""
+    state = _state_begin()
+    if not state:
+        return 'state unavailable'
+    customers = state.setdefault('pilotCustomers', {})
+    if not isinstance(customers, dict):
+        return 'pilotCustomers is not a map'
+    rec = customers.get(cid) if isinstance(customers.get(cid), dict) else {}
+    rec['id'] = cid
+    rec['name'] = (customer_name or '').strip() or cid
+    rec['villageId'] = cid
+    try:
+        rec['budgetMonthUsd'] = round(max(0.0, min(10_000.0,
+                                                   float(budget))), 2)
+    except (TypeError, ValueError):
+        return 'budgetMonthUsd must be a number'
+    rec.setdefault('status', 'active')
+    rec.setdefault('createdAt', int(time.time() * 1000))
+    customers[cid] = rec
+    save_state_to_db(state)
+    pilot_customer_cache_invalidate()
+    return None
+
+
+def _wait_for_first_heartbeat(vid, deadline_s):
+    """Poll the registry table (in-process) until this village's first
+    heartbeat lands. Best-effort: a timeout is reported, never fatal --
+    the village may simply be slow to boot."""
+    started = time.time()
+    while time.time() - started < deadline_s:
+        time.sleep(5)
+        try:
+            with _db() as conn:
+                row = conn.execute(
+                    'SELECT last_heartbeat_at FROM villages_registry'
+                    ' WHERE id = ?', (vid,)).fetchone()
+            if row and row[0] and row[0] >= started - 5:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+@app.post('/api/ops/villages/provision')
+async def ops_village_provision(request: Request):
+    from serve import (SESSION_COOKIE_NAME, log_action, verify_session)
+    if not verify_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return JSONResponse({'error': 'player session required'},
+                            status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({'error': 'malformed body'}, status_code=400)
+    body = body if isinstance(body, dict) else {}
+    vid = str(body.get('id') or '').strip()
+    if not _VILLAGE_ID_RE.fullmatch(vid):
+        return JSONResponse(
+            {'error': 'id must match [a-z][a-z0-9-]{1,31}'}, status_code=400)
+    confirmation_error, confirmation_id = _confirmation_gate_or_response(
+        body, 'player', 'villageProvision',
+        {'villageId': vid},
+        {'customer': body.get('customerName') or None,
+         'budget': body.get('budgetMonthUsd')})
+    if confirmation_error:
+        return confirmation_error
+
+    steps = _provision_steps_reset()
+    try:
+        # Refusals first: provisioning never adopts existing artifacts.
+        with _db() as conn:
+            _ensure_village_registry_table()
+            row = conn.execute(
+                'SELECT id FROM villages_registry WHERE id = ?',
+                (vid,)).fetchone()
+        if row:
+            return JSONResponse(
+                {'error': f'village {vid} is already registered',
+                 'steps': steps}, status_code=409)
+        if os.path.exists(os.path.join(_village_env_dir(),
+                                       f'.env.village-{vid}')):
+            return JSONResponse(
+                {'error': f'env file .env.village-{vid} already exists',
+                 'steps': steps}, status_code=409)
+        name = f'ai-village-{vid}'
+        try:
+            if _container_exists(name):
+                return JSONResponse(
+                    {'error': f'container {name} already exists',
+                     'steps': steps}, status_code=409)
+        except RuntimeError as exc:
+            return JSONResponse({'error': str(exc), 'steps': steps},
+                                status_code=500)
+
+        taken = set()
+        try:
+            with _db() as conn:
+                taken = {int((r[0] or '').rsplit(':', 1)[-1])
+                         for r in conn.execute(
+                             'SELECT api_base FROM villages_registry'
+                             ' WHERE api_base IS NOT NULL').fetchall()}
+        except Exception:
+            taken = set()
+        port = _pick_village_port(body.get('port'), taken)
+        if not port:
+            return JSONResponse({'error': 'no free port in the scan range',
+                                 'steps': steps}, status_code=503)
+
+        password = secrets.token_hex(12)
+        dsn, err = _create_village_database(vid, password)
+        if err:
+            return JSONResponse({'error': err, 'steps': steps},
+                                status_code=409)
+        steps['db'] = f'think_tank_{vid} created on the parent server'
+        _init_village_schema(dsn)
+        steps['db'] += ' + schema initialized'
+
+        env_path, err = _write_village_env_file(vid, dsn, body)
+        if err:
+            return JSONResponse(
+                {'error': err,
+                 'steps': steps,
+                 'cleanup': f'drop database think_tank_{vid} if unwanted'},
+                status_code=500)
+        steps['env'] = env_path
+
+        container = None
+        try:
+            container, _argv = _launch_village_container(
+                vid, port, env_path,
+                str(body.get('image') or _CONTAINER_IMAGE_DEFAULT))
+            steps['container'] = container
+        except Exception as exc:
+            # Nothing to roll back yet beyond the env file + database,
+            # both reported rather than dropped.
+            return JSONResponse(
+                {'error': str(exc), 'steps': steps,
+                 'cleanup': f'drop database think_tank_{vid} and remove '
+                            f'{env_path} if unwanted'},
+                status_code=500)
+
+        try:
+            api_base = f'http://{_parent_advertised_host()}:{port}'
+            _register_village_row(vid, str(body.get('name') or '').strip()
+                                  or vid, api_base)
+            steps['registry'] = api_base
+        except Exception as exc:
+            # The container was seconds old and served nothing: remove it
+            # rather than leave an unregistered process the operator must
+            # hunt down.
+            try:
+                _docker('rm', '-f', container)
+            except Exception:
+                pass
+            steps['container'] = f'{container} (removed: registry failed)'
+            return JSONResponse(
+                {'error': f'registry write failed: {exc}', 'steps': steps,
+                 'cleanup': f'drop database think_tank_{vid} and remove '
+                            f'{env_path} if unwanted'},
+                status_code=500)
+
+        if body.get('customerName'):
+            err = _register_pilot_customer(
+                vid, str(body.get('customerName')),
+                body.get('budgetMonthUsd', 500.0))
+            steps['customer'] = err or 'registered'
+            if err:
+                log_action('player', 'village_provision_customer_failed',
+                           {'villageId': vid, 'reason': err},
+                           authorized=True)
+
+        raw_wait = body.get('waitSeconds')
+        wait_s = (90 if raw_wait is None
+                  else max(0, min(180, int(raw_wait))))
+        alive = _wait_for_first_heartbeat(vid, wait_s) if wait_s else None
+        steps['liveness'] = ('alive' if alive else
+                             f'no heartbeat within {wait_s}s' if wait_s
+                             else 'not waited')
+        log_action('player', 'village_provisioned',
+                   {'villageId': vid, 'port': port, 'apiBase': steps[
+                       'registry'], 'customer': steps['customer'],
+                       'alive': alive}, authorized=True)
+        gate_finish(confirmation_id)
+        return JSONResponse({'ok': True, 'villageId': vid, 'port': port,
+                             'steps': steps})
+    except Exception as exc:
+        return JSONResponse({'error': f'provision failed: {exc}',
+                             'steps': steps}, status_code=500)

@@ -1,0 +1,272 @@
+"""Village provisioning control plane (80k redesign S1, serve part 202).
+
+One authenticated call takes a village from nothing to alive-in-registry:
+DB (role + database + schema), env file (0600 -- the container boots with
+--env-file; a seedless env file was the 2026-12-24 pilotdemo drill's bug),
+container launch via the parent's docker socket, registry row, optional
+pilot customer, liveness wait. Refusals are 409 on every pre-existing
+artifact; the confirmation gate (428) covers the whole provision when
+REQUIRE_CONFIRMATION_FOR_EXECUTION holds.
+"""
+import asyncio
+import json
+import os
+import stat
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
+
+import serve  # noqa: E402
+
+_REGISTRY_COLS = ('id TEXT PRIMARY KEY, name TEXT, api_base TEXT,'
+                  ' created_at REAL, last_heartbeat_at REAL,'
+                  ' last_status TEXT, launchd_label TEXT, db_url TEXT,'
+                  ' disabled TEXT')
+
+_STATE = {'agentRoster': [], 'agents': {}}
+
+
+def _state(*args, **kwargs):
+    return json.loads(json.dumps(_STATE))
+
+
+class _FakeRequest:
+    def __init__(self, body=None):
+        self._body = body or {}
+        self.cookies = {}
+        self.headers = {}
+
+    async def json(self):
+        return self._body
+
+
+class ProvisionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env_dir = tempfile.mkdtemp(dir=self.tmp.name)
+        db_file = os.path.join(self.tmp.name, 'provision.db')
+        conn = sqlite3.connect(db_file)
+        conn.execute(f'CREATE TABLE IF NOT EXISTS villages_registry'
+                     f' ({_REGISTRY_COLS})')
+        conn.commit()
+        self.conn = conn
+        self.addCleanup(conn.close)
+        self.launched_argv = []
+
+        def fake_launch(vid, port, env_path, image):
+            name = f'ai-village-{vid}'
+            self.launched_argv.append([
+                'docker', 'run', '-d', '--name', name,
+                '--network', 'host', '--restart', 'unless-stopped',
+                '--user', '1001:1001', '--init', '--memory', '6g',
+                '--env-file', env_path,
+                '-v', mock.ANY, '-v', mock.ANY,
+                image, 'python3', 'serve.py', str(port),
+                mock.ANY, '--max-idle-minutes=0'])
+            return name, self.launched_argv[-1]
+
+        self.saved_env = {k: os.environ.get(k) for k in
+                          ('THINK_TANK_DB_URL', 'THINK_TANK_PARENT_URL',
+                           'THINK_TANK_PARENT_TOKEN')}
+        os.environ['THINK_TANK_DB_URL'] = (
+            'postgresql://avnadmin:pw@127.0.0.1:5433/think_tank')
+        os.environ['THINK_TANK_PARENT_URL'] = 'http://100.88.51.79:8936'
+        os.environ['THINK_TANK_PARENT_TOKEN'] = 'tok-123'
+        for patch in [
+                mock.patch.object(serve, 'DB_PATH', db_file),
+                mock.patch.object(serve, 'verify_session', create=True,
+                                  return_value=True),
+                mock.patch.object(serve, 'log_action', create=True),
+                mock.patch.object(serve, '_load_env', create=True,
+                                  return_value={}),
+                mock.patch.object(serve, '_state_begin',
+                                  return_value=_state()),
+                mock.patch.object(serve, 'save_state_to_db', create=True),
+                mock.patch.object(serve, 'pilot_customer_cache_invalidate',
+                                  create=True),
+                mock.patch.object(serve, '_ENV_DIR', self.env_dir),
+                mock.patch.object(serve, '_create_village_database',
+                                  create=True,
+                                  return_value=(
+                                      'postgresql://vtest:pw@127.0.0.1:5433/'
+                                      'think_tank_vtest', None)),
+                mock.patch.object(serve, '_init_village_schema',
+                                  create=True),
+                mock.patch.object(serve, '_launch_village_container',
+                                  create=True,
+                                  side_effect=fake_launch),
+                mock.patch.object(serve, '_container_exists',
+                                  create=True, return_value=False),
+                mock.patch.object(serve, '_port_free', create=True,
+                                  return_value=True),
+                mock.patch.object(serve, '_wait_for_first_heartbeat',
+                                  create=True, return_value=True),
+        ]:
+            patch.start()
+            self.addCleanup(patch.stop)
+        serve._ensure_village_registry_table()
+
+    def tearDown(self):
+        for key, val in self.saved_env.items():
+            if val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = val
+
+    def _provision(self, body):
+        return asyncio.run(serve.ops_village_provision(_FakeRequest(body)))
+
+    def _registry_rows(self):
+        self.conn.commit()
+        return {r[0]: r for r in self.conn.execute(
+            'SELECT id, api_base FROM villages_registry').fetchall()}
+
+    def test_requires_session(self):
+        with mock.patch.object(serve, 'verify_session', create=True,
+                               return_value=False):
+            resp = self._provision({'id': 'vtest'})
+        self.assertEqual(resp.status_code, 401)
+
+    def test_rejects_bad_id(self):
+        for bad in ('Bad_ID', '', '9x', 'a' * 40):
+            resp = self._provision({'id': bad})
+            self.assertEqual(resp.status_code, 400, bad)
+
+    def test_refuses_existing_registry_row(self):
+        self.conn.execute(
+            'INSERT INTO villages_registry (id, name, api_base, created_at)'
+            " VALUES ('vtest', 'vtest', 'http://x', 1)")
+        self.conn.commit()
+        resp = self._provision({'id': 'vtest'})
+        self.assertEqual(resp.status_code, 409)
+
+    def test_refuses_existing_env_file(self):
+        open(os.path.join(self.env_dir, '.env.village-vtest'), 'w').close()
+        resp = self._provision({'id': 'vtest'})
+        self.assertEqual(resp.status_code, 409)
+
+    def test_refuses_existing_container(self):
+        with mock.patch.object(serve, '_container_exists', create=True,
+                               return_value=True):
+            resp = self._provision({'id': 'vtest'})
+        self.assertEqual(resp.status_code, 409)
+
+    def test_happy_path_provisions_every_step(self):
+        resp = self._provision({'id': 'vtest', 'name': 'V Test',
+                                'seedRoster': 'pd1|Pia|#7c4dff|Director',
+                                'customerName': 'Test LLP',
+                                'budgetMonthUsd': 25,
+                                'waitSeconds': 0})
+        self.assertEqual(resp.status_code, 200, resp.body)
+        body = json.loads(resp.body)
+        self.assertTrue(body['ok'])
+        self.assertEqual(body['port'], 8938)
+        steps = body['steps']
+        self.assertIn('schema initialized', steps['db'])
+        env_path = steps['env']
+        self.assertTrue(env_path.startswith(self.env_dir))
+        mode = stat.S_IMODE(os.stat(env_path).st_mode)
+        self.assertEqual(mode, 0o600)
+        contents = open(env_path).read()
+        self.assertIn('THINK_TANK_DB_URL=postgresql://vtest:pw@'
+                      '127.0.0.1:5433/think_tank_vtest', contents)
+        self.assertIn('THINK_TANK_VILLAGE=vtest', contents)
+        self.assertIn('THINK_TANK_PARENT_URL=http://100.88.51.79:8936',
+                      contents)
+        self.assertIn('THINK_TANK_PARENT_TOKEN=tok-123', contents)
+        self.assertIn('THINK_TANK_SEED_ROSTER=pd1|Pia|#7c4dff|Director',
+                      contents)
+        self.assertEqual(steps['container'], 'ai-village-vtest')
+        argv = self.launched_argv[0]
+        self.assertIn('--env-file', argv)
+        self.assertEqual(argv[argv.index('--env-file') + 1], env_path)
+        self.assertIn('1001:1001', argv)
+        self.assertEqual(steps['registry'],
+                         'http://100.88.51.79:8938')
+        self.assertIn('registered', steps['customer'])
+        self.assertEqual(steps['liveness'], 'not waited')
+        rows = self._registry_rows()
+        self.assertEqual(rows['vtest'][1], 'http://100.88.51.79:8938')
+        state = serve._state_begin()
+        rec = (state['pilotCustomers'] or {}).get('vtest')
+        self.assertEqual(rec['budgetMonthUsd'], 25.0)
+        self.assertEqual(rec['villageId'], 'vtest')
+
+    def test_env_file_always_written_even_seedless(self):
+        resp = self._provision({'id': 'vtest', 'waitSeconds': 0})
+        self.assertEqual(resp.status_code, 200)
+        contents = open(os.path.join(self.env_dir,
+                                     '.env.village-vtest')).read()
+        for key in ('THINK_TANK_DB_URL', 'THINK_TANK_VILLAGE',
+                    'THINK_TANK_PARENT_URL', 'THINK_TANK_PARENT_TOKEN'):
+            self.assertIn(key, contents)
+        self.assertNotIn('SEED_ROSTER', contents)
+
+    def test_container_removed_when_registry_write_fails(self):
+        removed = []
+        with mock.patch.object(serve, '_docker', create=True,
+                               side_effect=lambda *a: removed.append(a)):
+            with mock.patch.object(serve, '_register_village_row',
+                                   create=True,
+                                   side_effect=RuntimeError('db down')):
+                resp = self._provision({'id': 'vtest', 'waitSeconds': 0})
+        self.assertEqual(resp.status_code, 500)
+        body = json.loads(resp.body)
+        self.assertIn('removed', body['steps']['container'])
+        self.assertIn('cleanup', body)
+        self.assertIn(('rm', '-f', 'ai-village-vtest'), removed)
+
+    def test_confirmation_gate_covers_the_provision(self):
+        with mock.patch.object(serve, '_load_env', create=True,
+                               return_value={
+                                   'REQUIRE_CONFIRMATION_FOR_EXECUTION':
+                                       '1'}):
+            resp = self._provision({'id': 'vtest'})
+        self.assertEqual(resp.status_code, 428)
+        body = json.loads(resp.body)
+        self.assertIn('confirmationId', body)
+        # Nothing provisioned behind the gate.
+        self.assertEqual(self._registry_rows(), {})
+        self.assertEqual(self.launched_argv, [])
+
+    def test_port_scan_skips_registry_taken_ports(self):
+        self.conn.execute(
+            "INSERT INTO villages_registry (id, name, api_base, created_at)"
+            " VALUES ('other', 'other', 'http://h:8938', 1)")
+        self.conn.commit()
+        with mock.patch.object(serve, '_port_free', create=True,
+                               side_effect=lambda p: p != 8939):
+            resp = self._provision({'id': 'vtest', 'waitSeconds': 0})
+        self.assertEqual(json.loads(resp.body)['port'], 8940)
+
+    def test_customer_budget_clamped(self):
+        resp = self._provision({'id': 'vtest', 'waitSeconds': 0,
+                                'customerName': 'Test LLP',
+                                'budgetMonthUsd': 99999})
+        self.assertEqual(resp.status_code, 200)
+        state = serve._state_begin()
+        rec = (state['pilotCustomers'] or {}).get('vtest')
+        self.assertEqual(rec['budgetMonthUsd'], 10000.0)
+
+    def test_liveness_waited_when_requested(self):
+        resp = self._provision({'id': 'vtest', 'waitSeconds': 5})
+        body = json.loads(resp.body)
+        self.assertEqual(body['steps']['liveness'], 'alive')
+
+    def test_village_dsn_reuses_the_parent_server(self):
+        with mock.patch.dict(os.environ, {
+                'THINK_TANK_DB_URL':
+                    'postgresql://avnadmin:pw@10.0.0.9:5433/think_tank'}):
+            dsn = serve._village_dsn('acme', 'secret')
+        self.assertEqual(
+            dsn, 'postgresql://acme:secret@10.0.0.9:5433/think_tank_acme')
+
+
+if __name__ == '__main__':
+    unittest.main()
