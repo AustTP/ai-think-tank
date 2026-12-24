@@ -1095,6 +1095,21 @@ def _straitly_pick_for(model, ceiling_price):
     return best[0] if best else None
 
 
+def _credits_pivot_when_free_gone(model, paused_provider):
+    """Operator directive (2026-12-24): when the free-pool degrade finds
+    no healthy route AND the call's own provider is credits-dry, pivot the
+    call to Straitly when it has budget -- a funded paid answer beats a
+    parked card (the parable-of-talents rule: capital deployed, not
+    buried). Returns (model, provider_spec, is_custom) or None. Straitly
+    pausing itself changes nothing (its own state gates the same way)."""
+    if paused_provider == 'straitly':
+        return None
+    pivot = _straitly_pivot_provider(model)
+    if not pivot:
+        return None
+    return pivot['model'], pivot, True
+
+
 def _straitly_pivot_provider(model):
     """The Straitly dial spec for a paid pick whose provider is out of
     budget, or None when no pivot applies: no carried model, Straitly out of
@@ -1824,9 +1839,16 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
             free_route = True
             messages = _degrade_fit_free_pool(messages)
         else:
-            raise OpenRouterCreditsPaused(
-                f'{_paused_provider} credits are exhausted; '
-                'work is paused until the balance is restored')
+            pivot = _credits_pivot_when_free_gone(model, _paused_provider)
+            if pivot is not None:
+                model, provider, is_custom = pivot
+                print(f'[credits-pivot] free pool down and '
+                      f'{_paused_provider} dry -> straitly:{model}',
+                      flush=True)
+            else:
+                raise OpenRouterCreditsPaused(
+                    f'{_paused_provider} credits are exhausted; '
+                    'work is paused until the balance is restored')
     if not is_custom and free_route and _credits_free_floor_reached():
         raise OpenRouterCreditsPaused(
             'OpenRouter balance is at the free floor ($0.05); free routes are '
@@ -2133,9 +2155,16 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
             free_route = True
             messages = _degrade_fit_free_pool(messages)
         else:
-            raise OpenRouterCreditsPaused(
-                f'{_paused_provider} credits are exhausted; '
-                'work is paused until the balance is restored')
+            pivot = _credits_pivot_when_free_gone(model, _paused_provider)
+            if pivot is not None:
+                model, provider, is_custom = pivot
+                print(f'[credits-pivot] free pool down and '
+                      f'{_paused_provider} dry -> straitly:{model}',
+                      flush=True)
+            else:
+                raise OpenRouterCreditsPaused(
+                    f'{_paused_provider} credits are exhausted; '
+                    'work is paused until the balance is restored')
     if (not is_custom or _provider_is_billable(provider)) and not free_route and _think_tank_spend_cap_exceeded():
         raise RuntimeError(f'Think Tank spend cap (${SPEND_CAP_USD}) reached -- no further model calls until it is raised in .env')
     if not is_custom and _api_key_is_broken('openrouter'):

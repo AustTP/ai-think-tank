@@ -441,3 +441,35 @@ class BalanceAwarePickTests(unittest.TestCase):
                 unittest.mock.patch.object(serve, '_provider_remaining_usd',
                                            return_value=None):
             self.assertEqual(serve._provider_balance_transitions_sync(), [])
+
+
+class CreditsPivotWhenFreeGoneTests(unittest.TestCase):
+    """Operator directive (2026-12-24): when the free-pool degrade finds
+    no route and the call's own provider is credits-dry, pivot to
+    Straitly when it has budget instead of parking the call."""
+
+    def test_pivots_to_straitly_when_funded(self):
+        spec = {'model': 'gemini-4-carbon', 'provider': 'straitly'}
+        with unittest.mock.patch.object(
+                serve, '_straitly_pivot_provider', return_value=spec):
+            result = serve._credits_pivot_when_free_gone(
+                'hy4-flash', 'explabs')
+        self.assertEqual(result, ('gemini-4-carbon', spec, True))
+
+    def test_no_pivot_when_straitly_itself_is_paused(self):
+        self.assertIsNone(
+            serve._credits_pivot_when_free_gone('gemini-4-carbon',
+                                                'straitly'))
+
+    def test_no_pivot_when_straitly_dry(self):
+        with unittest.mock.patch.object(
+                serve, '_straitly_pivot_provider', return_value=None):
+            self.assertIsNone(
+                serve._credits_pivot_when_free_gone('hy4-flash', 'explabs'))
+
+    def test_sublow_never_pivots(self):
+        with unittest.mock.patch.object(
+                serve, '_straitly_pivot_provider', return_value=None):
+            self.assertIsNone(
+                serve._credits_pivot_when_free_gone('ling-3.0-flash',
+                                                    'explabs'))
