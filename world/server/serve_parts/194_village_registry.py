@@ -182,6 +182,39 @@ async def village_heartbeat(village_id: str, request: Request):
                     (village_id, str(a.get('id')), str(a.get('name') or ''),
                      str(a.get('role') or ''), str(a.get('room') or ''),
                      time.time()))
+        # The active-work manifest (2026-12-24, operator cross-village
+        # visibility): who is on what right now, one snapshot row set per
+        # beat, replaced wholesale like the agents directory. At hundreds
+        # of villages this table IS the who-is-doing-what answer; a stale
+        # beat is the honest "village stopped reporting" signal.
+        work = body.get('work') if isinstance(body, dict) else None
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS villages_work ('
+            ' village_id TEXT NOT NULL, agent_id TEXT NOT NULL,'
+            ' task_id TEXT NOT NULL, title TEXT, task_type TEXT,'
+            ' status TEXT, started_at_ms REAL, updated_at REAL,'
+            ' PRIMARY KEY (village_id, agent_id, task_id))')
+        conn.execute('DELETE FROM villages_work WHERE village_id = ?',
+                     (village_id,))
+        if isinstance(work, list):
+            for w in work[:25]:
+                if not isinstance(w, dict) \
+                        or not w.get('agentId') or not w.get('taskId'):
+                    continue
+                try:
+                    started = float(w.get('startedAtMs') or 0) or None
+                except (TypeError, ValueError):
+                    started = None
+                conn.execute(
+                    'INSERT INTO villages_work (village_id, agent_id,'
+                    ' task_id, title, task_type, status, started_at_ms,'
+                    ' updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    (village_id, str(w.get('agentId'))[:64],
+                     str(w.get('taskId'))[:64],
+                     str(w.get('title') or '')[:120],
+                     str(w.get('taskType') or '')[:32],
+                     str(w.get('status') or '')[:24],
+                     started, time.time()))
     # Org intake: alert lines ride the heartbeat into the chief of staff's
     # mailbox -- the channel that keeps a village process from being an
     # island when it needs org-level help.

@@ -10,6 +10,7 @@
 import asyncio
 import json
 import os
+import time
 import urllib.request
 import sqlite3
 import sys
@@ -177,6 +178,52 @@ class HeartbeatTests(_DbHarness):
         self.assertEqual(resp, {'ok': True, 'enabled': True,
                                 'customerBudget': None,
                                 'customerBudgets': []})
+
+    def test_heartbeat_stores_the_work_manifest(self):
+        # 2026-12-24, the cross-village who-is-on-what feed: work rows
+        # ride the same beat as the agents directory and are replaced
+        # wholesale (snapshot semantics).
+        body = {'ok': True, 'openTasks': 3, 'queued': 1, 'alerts24h': 0,
+                'agents': [{'id': 'ben', 'name': 'Ben', 'role': 'Engineer',
+                            'room': 'observatory'}],
+                'work': [
+                    {'agentId': 'ben', 'taskId': 't1', 'title': 'Fix the pump',
+                     'taskType': 'report', 'status': 'working',
+                     'startedAtMs': 1000},
+                    {'agentId': 'zoe', 'taskId': 't2', 'title': 'Review',
+                     'taskType': 'report', 'status': 'needs_review',
+                     'startedAtMs': None},
+                    {'garbage': True},
+                    {'agentId': 'x', 'taskId': ''},
+                ]}
+        asyncio.run(serve.village_heartbeat('north', _req(body)))
+        with serve._db() as conn:
+            rows = {(r[0], r[1], r[2], r[3], r[4])
+                    for r in conn.execute(
+                        'SELECT agent_id, task_id, title, task_type, status'
+                        ' FROM villages_work WHERE village_id = ?',
+                        ('north',)).fetchall()}
+        self.assertEqual(rows, {('ben', 't1', 'Fix the pump', 'report',
+                                 'working'),
+                                ('zoe', 't2', 'Review', 'report',
+                                 'needs_review')})
+
+    def test_next_beat_replaces_the_work_snapshot(self):
+        asyncio.run(serve.village_heartbeat('north', _req(
+            {'ok': True, 'work': [{'agentId': 'ben', 'taskId': 't1',
+                                   'title': 'A', 'taskType': 'code',
+                                   'status': 'working',
+                                   'startedAtMs': 1}]})))
+        asyncio.run(serve.village_heartbeat('north', _req(
+            {'ok': True, 'work': [{'agentId': 'zoe', 'taskId': 't9',
+                                   'title': 'B', 'taskType': 'code',
+                                   'status': 'working',
+                                   'startedAtMs': 2}]})))
+        with serve._db() as conn:
+            rows = [r[0] for r in conn.execute(
+                'SELECT task_id FROM villages_work WHERE village_id = ?',
+                ('north',)).fetchall()]
+        self.assertEqual(rows, ['t9'], 'stale rows never survive a beat')
 
     def test_registry_view_reports_disabled(self):
         self.conn.execute("UPDATE villages_registry SET disabled = '1'"
@@ -429,3 +476,67 @@ class VillageSpendEndpointTests(_DbHarness):
                                   return_value=True):
             resp = self._call({'calls': []})
         self.assertEqual(resp.status_code, 400)
+
+
+class FleetWorkView(unittest.TestCase):
+    """GET /api/ops/fleet/work: the operator's cross-village
+    who-is-on-what view (2026-12-24), built from the heartbeat-carried
+    snapshots. Operator-facing only."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        db_file = os.path.join(self.tmp.name, 'fleet-work.db')
+        self._patches = [
+            mock.patch.object(serve, 'DB_PATH', db_file),
+            mock.patch.object(serve, 'verify_session', create=True,
+                              return_value=True),
+        ]
+        for p in self._patches:
+            p.start()
+            self.addCleanup(p.stop)
+        serve._ensure_village_registry_table()
+        with serve._db() as conn:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS villages_work ('
+                ' village_id TEXT NOT NULL, agent_id TEXT NOT NULL,'
+                ' task_id TEXT NOT NULL, title TEXT, task_type TEXT,'
+                ' status TEXT, started_at_ms REAL, updated_at REAL,'
+                ' PRIMARY KEY (village_id, agent_id, task_id))')
+            conn.execute(
+                'INSERT OR REPLACE INTO villages_registry'
+                ' (id, name, api_base, created_at, last_heartbeat_at,'
+                ' last_status, launchd_label, db_url, disabled)'
+                " VALUES ('north', 'North', 'http://x/north', 1, ?, '{}',"
+                " NULL, NULL, '0')", (time.time(),))
+            conn.execute(
+                'INSERT OR REPLACE INTO villages_registry'
+                ' (id, name, api_base, created_at, last_heartbeat_at,'
+                ' last_status, launchd_label, db_url, disabled)'
+                " VALUES ('south', 'South', 'http://x/south', 1, NULL,"
+                " '{}', NULL, NULL, '0')")
+            conn.execute(
+                'INSERT INTO villages_work (village_id, agent_id, task_id,'
+                ' title, task_type, status, started_at_ms, updated_at)'
+                " VALUES ('north', 'ben', 't1', 'Fix the pump', 'report',"
+                " 'working', 1000, ?)", (time.time() - 5,))
+
+    def test_view_reports_active_work_and_staleness(self):
+        resp = asyncio.run(serve.ops_fleet_work_view(_FakeRequest()))
+        data = json.loads(resp.body)
+        by_id = {v['villageId']: v for v in data['villages']}
+        self.assertFalse(by_id['north']['stale'])
+        self.assertEqual(len(by_id['north']['activeWork']), 1)
+        row = by_id['north']['activeWork'][0]
+        self.assertEqual((row['agentId'], row['taskId'],
+                          row['title'], row['status']),
+                         ('ben', 't1', 'Fix the pump', 'working'))
+        # South has never heartbeated: stale with no rows, never "idle".
+        self.assertTrue(by_id['south']['stale'])
+        self.assertEqual(by_id['south']['activeWork'], [])
+
+    def test_view_requires_operator_session(self):
+        with mock.patch.object(serve, 'verify_session', create=True,
+                               return_value=False):
+            resp = asyncio.run(serve.ops_fleet_work_view(_FakeRequest()))
+        self.assertEqual(resp.status_code, 401)

@@ -119,6 +119,65 @@ class HeartbeatPayload(unittest.TestCase):
         self.assertFalse(payload['ok'])
         self.assertIn('down', payload['error'])
 
+    def test_active_work_manifest_lists_assigned_active_cards(self):
+        # 2026-12-24, the cross-village who-is-on-what feed: active
+        # assigned cards ride the heartbeat as a bounded manifest.
+        self._seed(
+            {'t9': {'status': 'working'}},
+            live_tasks=[
+                ('t1', 'working'), ('t2', 'done'), ('t3', 'queued'),
+                ('t4', 'needs_review'), ('t5', 'walking'),
+                ('t6', 'working')])
+        # Reseed t1/t4/t5/t6 with assignedTo + titles: the seed helper
+        # writes bare blobs, so patch the live rows directly here.
+        with serve._db() as conn:
+            for tid, aid, title in [('t1', 'ben', 'Fix the pump'),
+                                    ('t4', 'zoe', 'Review the brief'),
+                                    ('t5', 'ada', 'Walk the plan'),
+                                    ('t6', 'ben', 'Ship the patch')]:
+                b = json.loads(conn.execute(
+                    'SELECT blob FROM task_live WHERE id = ?',
+                    (tid,)).fetchone()[0])
+                b.update({'assignedTo': aid, 'title': title,
+                          'taskType': 'report', 'createdAt': 1000})
+                conn.execute('UPDATE task_live SET blob = ? WHERE id = ?',
+                             (json.dumps(b), tid))
+        with unittest.mock.patch.object(serve, 'VILLAGE_ID', 'v1'):
+            payload = serve._village_heartbeat_payload()
+        rows = {(r['taskId'], r['agentId']) for r in payload['work']}
+        self.assertEqual(rows, {('t1', 'ben'), ('t4', 'zoe'),
+                                ('t5', 'ada'), ('t6', 'ben')})
+        self.assertEqual(payload['activeWorkCount'], 4)
+        row = next(r for r in payload['work'] if r['taskId'] == 't1')
+        self.assertEqual(row['title'], 'Fix the pump')
+        self.assertEqual(row['startedAtMs'], 1000)
+
+    def test_active_work_manifest_bounded_and_unassigned_skipped(self):
+        live = [(f't{i}', 'working') for i in range(40)]
+        self._seed(None, live_tasks=live)
+        with serve._db() as conn:
+            for i in range(40):
+                conn.execute(
+                    'UPDATE task_live SET blob = ? WHERE id = ?',
+                    (json.dumps({'status': 'working',
+                                 'assignedTo': f'a{i}',
+                                 'title': f'card {i}'}), f't{i}'))
+        with unittest.mock.patch.object(serve, 'VILLAGE_ID', 'v1'):
+            payload = serve._village_heartbeat_payload()
+        self.assertEqual(len(payload['work']), 25,
+                         'bounded: 25 rows max per beat')
+        self.assertEqual(payload['activeWorkCount'], 25)
+        # An unassigned active card is never a manifest row.
+        with serve._db() as conn:
+            conn.execute(
+                "INSERT INTO task_live (id, blob, updated_at)"
+                " VALUES ('t-noagent', ?, 1)",
+                (json.dumps({'status': 'working', 'title': 'nobody'}),))
+        with unittest.mock.patch.object(serve, 'VILLAGE_ID', 'v1'):
+            payload = serve._village_heartbeat_payload()
+        self.assertFalse(any(r['taskId'] == 't-noagent'
+                             for r in payload['work']))
+
 
 class DueVisitors(unittest.TestCase):
     def test_scan_live_rows(self):

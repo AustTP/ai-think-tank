@@ -131,3 +131,57 @@ async def ops_fleet_view(request: Request):
     return JSONResponse({'villages': rows,
                          'staleAfterS': _REGISTRY_STALE_S,
                          'generatedAt': now})
+
+
+@app.get('/api/ops/fleet/work')
+async def ops_fleet_work_view(request: Request):
+    """Who is working on what, across every village (2026-12-24, the
+    Southwest-style central feed): one SELECT over the heartbeat-carried
+    snapshots. Operator session required -- this is the operator's
+    visibility instrument, not a customer surface; a buyer's village view
+    stays inside their village."""
+    from serve import SESSION_COOKIE_NAME, verify_session
+    if not verify_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return JSONResponse({'error': 'player session required'},
+                            status_code=401)
+    now = time.time()
+    _ensure_village_registry_table()
+    villages = {}
+    out = []
+    with _db() as conn:
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS villages_work ('
+            ' village_id TEXT NOT NULL, agent_id TEXT NOT NULL,'
+            ' task_id TEXT NOT NULL, title TEXT, task_type TEXT,'
+            ' status TEXT, started_at_ms REAL, updated_at REAL,'
+            ' PRIMARY KEY (village_id, agent_id, task_id))')
+        for r in conn.execute(
+                'SELECT id, name, last_heartbeat_at, disabled'
+                ' FROM villages_registry ORDER BY id'):
+            hb_age = (now - r[2]) if r[2] else None
+            villages[r[0]] = {
+                'villageId': r[0], 'name': r[1],
+                'heartbeatAgeS': round(hb_age, 1) if hb_age is not None
+                else None,
+                'stale': bool(hb_age is None or hb_age > _REGISTRY_STALE_S),
+                'disabled': bool(r[3]),
+                'activeWork': [],
+            }
+        for w in conn.execute(
+                'SELECT village_id, agent_id, task_id, title, task_type,'
+                ' status, started_at_ms, updated_at FROM villages_work'
+                ' ORDER BY village_id, agent_id, task_id'):
+            v = villages.get(w[0])
+            if not v:
+                continue
+            v['activeWork'].append({
+                'agentId': w[1], 'taskId': w[2], 'title': w[3],
+                'taskType': w[4], 'status': w[5],
+                'startedAtMs': w[6],
+                'ageS': round(now - w[7], 1) if w[7] else None,
+            })
+    for v in sorted(villages.values(), key=lambda x: x['villageId']):
+        out.append(v)
+    return JSONResponse({'villages': out,
+                         'staleAfterS': _REGISTRY_STALE_S,
+                         'generatedAt': now})

@@ -109,6 +109,32 @@ def _village_heartbeat_payload():
             1 for t in tasks.values()
             if isinstance(t, dict)
             and t.get('status') not in ('done', 'cancelled', 'abandoned'))
+        # The active-work manifest (2026-12-24, operator cross-village
+        # visibility): who is on what right now. Rides the SAME heartbeat
+        # POST as the agents directory -- one beat, one channel, snapshot
+        # semantics (the parent replaces each village's rows every beat).
+        # Bounded: 25 active rows, short titles. A stale beat on the
+        # parent's side is the honest signal, never a false "idle".
+        active = []
+        for tid, t in tasks.items():
+            if not isinstance(t, dict):
+                continue
+            st = str(t.get('status') or '')
+            if st not in ('walking', 'working', 'repairing', 'needs_review'):
+                continue
+            aid = t.get('assignedTo')
+            if not aid:
+                continue
+            active.append({
+                'agentId': str(aid),
+                'taskId': str(tid),
+                'title': str(t.get('title') or '')[:80],
+                'taskType': str(t.get('taskType') or ''),
+                'status': st,
+                'startedAtMs': t.get('createdAt') or None,
+            })
+            if len(active) >= 25:
+                break
         return {
             'ok': True,
             'villageId': VILLAGE_ID,
@@ -116,6 +142,8 @@ def _village_heartbeat_payload():
             'openTasks': open_tasks,
             'queued': len(state.get('workQueue') or []),
             'alerts24h': alerts[0] if alerts else 0,
+            'activeWorkCount': len(active),
+            'work': active,
         }
     except Exception as exc:  # noqa: BLE001 -- a heartbeat must never crash
         return {'ok': False, 'villageId': VILLAGE_ID, 'ts': time.time(),
