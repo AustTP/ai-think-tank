@@ -872,6 +872,29 @@ async def refresh_model_tiers():
     pick_models = _union_dialing_catalog(
         per_provider, only_provider=pick_provider if pin_applied else None)
     buckets = _bucket_models_by_price(pick_models)
+    # Operator funding directive (2026-12-24, refined): sublow dials
+    # openrouter (plus the JEV lane when funds run out) and free models
+    # below the low band's threshold -- never an unfunded provider. The
+    # tier_provider pin does not bind sublow; its candidate universe is
+    # the funded set regardless of the pin.
+    _SUBLOW_PROVIDERS = ('openrouter', 'straitly')
+    # jev-router (the router lane) is excluded: its provider field is a
+    # dialing provider, so a plain provider filter would admit it, and the
+    # JEV lane has its own failover machinery -- sublow must never eat it.
+    sublow_raw = [
+        m for m in _union_dialing_catalog(
+            {p: per_provider.get(p) for p in _SUBLOW_PROVIDERS})
+        if (m.get('provider') or '') in _SUBLOW_PROVIDERS
+        and (m.get('id') or '') not in _PROVIDER_ROUTER_MODELS]
+    # Normalize through the same bucketing the main pool uses: raw union
+    # rows carry price_per_m and no 'price', so a funded fallback pick from
+    # them crashed the write path (KeyError 'price') and their missing key
+    # sorted as 0 (claude-opus-5-5 "cheapest"). Free listings are excluded
+    # by the bucketing by design -- the free pool owns free models at call
+    # time; the tier row wants a funded paid listing.
+    sublow_buckets = _bucket_models_by_price(sublow_raw)
+    sublow_models = [m for bp in sublow_buckets.values() for m in bp]
+    sublow_pools = _band_candidate_pools(sublow_raw)
     all_benchmark_rows = get_model_benchmark_scores()
     pools = _band_candidate_pools(pick_models)
     chosen = {}
@@ -883,7 +906,6 @@ async def refresh_model_tiers():
         # (_model_tier_slug returns @provider:<band> first).
         if MODEL_BAND_ALIASES.get(band) or _provider_spec_for_band(band):
             continue
-        pool = buckets.get(band, [])
 
         # 'coding', 'high' (planning) and 'sublow' all search EVERY price
         # band's candidates, not just a same-named price bucket -- for
@@ -900,7 +922,11 @@ async def refresh_model_tiers():
         # ("cheap above all else" / "moderate cost is fine") is explicitly
         # cost-conscious, so widening their search would contradict the
         # very thing that makes them distinct, cheaper tiers.
-        candidate_pool = pools[band]
+        if band == 'sublow':
+            buckets_b, pools_b = sublow_buckets, sublow_pools
+        else:
+            buckets_b, pools_b = buckets, pools
+        candidate_pool = pools_b[band]
         # BAND_BENCHMARK[band] is an ordered metric CHAIN: use the first metric
         # any candidate in this pool is scored on, fall through only when
         # nothing is. Keeps each pick inside one evaluator's scale -- a
@@ -926,7 +952,13 @@ async def refresh_model_tiers():
                 cheapest_qual = quals[0] if quals else None
                 break
 
-        if picked is None and not pool:
+        # The empty check is the band's CANDIDATE pool, not its price
+        # bucket: sublow has no price bucket of its own (its ceiling does
+        # the scoping), so an empty bucket here silently skipped the band
+        # before the wide-pool floor path could ever run (live 2026-12-24:
+        # the sublow funding fix never executed and the unfunded pick
+        # stayed).
+        if picked is None and not candidate_pool:
             continue
 
         min_score = BAND_MIN_SCORE.get(band)
@@ -945,7 +977,7 @@ async def refresh_model_tiers():
             # previous pick in place and logging the gap is the fail-closed
             # shape.
             wide_pool = _apply_band_price_ceiling(
-                band, [m for bp in buckets.values() for m in bp])
+                band, [m for bp in buckets_b.values() for m in bp])
             # Prefer the primary benchmark's scores so the floor applies on
             # its own scale; fall back to another benchmark only when the
             # primary has no rows, and drop the floor then (different scale).
@@ -977,12 +1009,79 @@ async def refresh_model_tiers():
                     picked = candidate
                     break
             if picked is None:
+                # Operator funding directive (2026-12-24): the pinned provider
+                # is the only funded leg. A previous pick on an unfunded
+                # provider dials into a funding failure every time; the
+                # cheapest VERIFIED pinned listing beats a dead row even when
+                # no score qualifies it -- the score floor guards against
+                # corrupt scores, not against unfundable rows.
+                prev = (get_cached_model_tiers() or {}).get(band) or {}
+                if band == 'sublow':
+                    # The band's price ceiling applies here too: a funded
+                    # listing over SUBLOW_TIER_MAX_PRICE_USD is not a sublow
+                    # candidate.
+                    allowed, funded_pool = _SUBLOW_PROVIDERS, _apply_band_price_ceiling('sublow', sublow_models)
+                elif pin_applied and pick_provider:
+                    allowed = (pick_provider,)
+                    funded_pool = _apply_band_price_ceiling(
+                        band, list(pick_models))
+                else:
+                    allowed, funded_pool = None, []
+                if allowed and \
+                        (prev.get('provider') or '') not in allowed:
+                    funded_pool = sorted(
+                        funded_pool,
+                        key=lambda m: float(m.get('price') or 0))
+                    for candidate in funded_pool[:8]:
+                        if await asyncio.to_thread(
+                                _verify_model_works_sync, candidate['id'],
+                                candidate.get('provider') or pick_provider):
+                            picked = candidate
+                            print(f'[model-tiers] {band}: funding directive -- '
+                                  f'no scored {pick_provider} candidate holds '
+                                  f'the bar; picked the cheapest verified '
+                                  f"listing {candidate['id']}", flush=True)
+                            break
+            if picked is None:
                 print(f'[model-tiers] {band}: no scored candidate holds the '
                       f'{wide_min_score:g} floor anywhere in the catalog; keeping the '
                       'previous pick', flush=True)
                 continue
             scores = wide_scores
 
+        if picked is None:
+            # Operator funding directive (2026-12-24): the pinned provider
+            # is the only funded leg. A previous pick on an unfunded
+            # provider dials into a funding failure every time; the
+            # cheapest VERIFIED pinned listing beats a dead row even when
+            # no score qualifies it -- the score floor guards against
+            # corrupt scores, not against unfundable rows.
+            prev = (get_cached_model_tiers() or {}).get(band) or {}
+            if band == 'sublow':
+                # The band's price ceiling applies here too: a funded listing
+                # over SUBLOW_TIER_MAX_PRICE_USD is not a sublow candidate.
+                allowed, funded_pool = _SUBLOW_PROVIDERS, _apply_band_price_ceiling('sublow', sublow_models)
+            elif pin_applied and pick_provider:
+                allowed = (pick_provider,)
+                funded_pool = _apply_band_price_ceiling(
+                    band, list(pick_models))
+            else:
+                allowed, funded_pool = None, []
+            if allowed and \
+                    (prev.get('provider') or '') not in allowed:
+                funded_pool = sorted(
+                    funded_pool,
+                    key=lambda m: float(m.get('price') or 0))
+                for candidate in funded_pool[:8]:
+                    if await asyncio.to_thread(
+                            _verify_model_works_sync, candidate['id'],
+                            candidate.get('provider') or pick_provider):
+                        picked = candidate
+                        print(f'[model-tiers] {band}: funding directive -- '
+                              f'no scored {pick_provider} candidate holds '
+                              f'the bar; picked the cheapest verified '
+                              f"listing {candidate['id']}", flush=True)
+                        break
         if picked is None:
             # Fail-closed (2026-11-25): the old path handed the band to the
             # Jev classifier here, whose pick carries NO evaluation score.
