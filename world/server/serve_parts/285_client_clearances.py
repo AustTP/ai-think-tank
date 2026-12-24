@@ -165,15 +165,20 @@ def _may_see_task(state, agent_id, task):
     if not isinstance(task, dict):
         return True
     owner = str(task.get('ownerCustomer') or '')
-    if owner:
+    collab = {str(c) for c in (task.get('collabCustomers') or [])
+              if isinstance(c, str) and c.strip()}
+    if owner or collab:
         try:
             from integrations.bank import _pilot_customer_for_agent
             bound = _pilot_customer_for_agent(agent_id)
         except Exception:
             bound = None
         # The tank's own unbound staff (None) see every renter's cards;
-        # only a DIFFERENT renter's worker is excluded.
-        if bound is not None and bound != owner:
+        # only a DIFFERENT renter's worker is excluded -- except on a
+        # COLLAB card (2026-12-24), which names every participating
+        # customer: their workers see it too (shared work is explicit).
+        allowed = collab | {owner} if owner else collab
+        if bound is not None and str(bound) not in allowed:
             return False
     scope = _task_client_scope(task)
     if not scope:

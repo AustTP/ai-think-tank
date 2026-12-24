@@ -471,6 +471,7 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         # renter's card from other renters' workers (same whitelist
         # contract as 'teamId').
         'ownerCustomer': (extra or {}).get('ownerCustomer'),
+        'collabCustomers': list((extra or {}).get('collabCustomers') or []),
         'sourcePaths': (extra or {}).get('sourcePaths'),
         'reportPath': (extra or {}).get('reportPath'),
         'productId': (extra or {}).get('productId'),

@@ -687,6 +687,11 @@ def queue_work(state, items):
             'ownerCustomer': (item.get('ownerCustomer')
                               or _owner_customer_for_assignee(
                                   item.get('assignedTo'))),
+            # Cross-renter collab (slice 3, 2026-12-24): the participating
+            # customers ride the queue round trip verbatim.
+            'collabCustomers': [str(c) for c in
+                                (item.get('collabCustomers') or [])
+                                if isinstance(c, str) and c.strip()],
             # What the card must produce. Survives refinement -> queue ->
             # assignment so the completion gate reads the explicit contract
             # (code/report/note) instead of guessing from the title.

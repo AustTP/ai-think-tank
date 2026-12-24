@@ -27,8 +27,10 @@ _WORK_CARD_FIELDS = (
     # Shared tenancy (2026-12-24): the card's owning-customer stamp
     # (resolved from the assignee's bank binding at queue_work) survives
     # the queue round trip so the task-surface gate can hide one renter's
-    # cards from another renter's workers.
-    'ownerCustomer',
+    # cards from another renter's workers. collabCustomers names every
+    # participating customer on a cross-renter card (slice 3): their
+    # workers see it and are eligible to claim it.
+    'ownerCustomer', 'collabCustomers',
     'deliverable', 'resourceClass', 'wordLimit', 'approvedTools', 'skillReview',
     'distill', 'distillSince', 'budgetMs', 'sourcePaths', 'reportPath',
     'assignedTo', 'reissueOf', 'attempts', '_pauseParks', '_unreachableBy',

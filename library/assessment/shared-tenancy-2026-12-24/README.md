@@ -35,15 +35,30 @@ Slice 1 -- billing attribution (the load-bearing piece):
   `customerBudget`, so a spun-out shared village enforces the parent's
   numbers with the same at-most-one-beat staleness as today.
 
-Slice 2 -- renter-scoped surfaces: a shared village's board, pulse, and
-sessions filter by the renter's owner tag; the tank's own VP and admin
-keep the full view. (Board cards gain an owning-customer field;
-project_board/read_pulse filter on it; the digest stays tank-internal.)
+Slice 2 (SHIPPED, 2026-12-24): cards gain an `ownerCustomer` stamp,
+resolved from the assigned agent's bank binding at queue_work and
+surviving the queue -> task round trip through the work-card contract
+and assign_task's extra whitelist. The card-level confidentiality gate
+(`_may_see_task`, the single hook project_board and team_status call)
+hides a renter-owned card from other renters' workers; the owner's
+bound agents and the tank's unbound staff see it; client-namespace
+clearance still applies on top. Known limit: a minted-but-unassigned
+renter card is visible until assignment stamps it.
 
-Slice 3 -- cross-customer collaboration contract: shared work is
-explicit. A collab card names both customers, cost splits across their
-buckets, and material exchange is a mutual clearance grant (one-way
-isolation stays the default; sharing is always opt-in per engagement).
+Slice 3 (SHIPPED, 2026-12-24): the cross-customer collaboration
+contract. A collab card carries `collabCustomers` -- every
+participating customer; their workers see the card AND are eligible to
+claim it. The assignment pass gained a HARD tenancy gate: a renter
+card's candidate pool narrows to its owner's agents, the collab
+customers' agents, and unbound staff; with no eligible candidate the
+card WAITS rather than leaking to another renter's idle worker (the
+same wait contract as the product-ownership pin). Cost needs no split
+config: slice 1's per-agent attribution means a borrowed worker bills
+their own owner's bucket -- you lend capacity, you eat the cost, and
+the collab agreement prices that. Material exchange stays an explicit
+mutual clearance grant (operator-gated clientClearances on the roster);
+shared machinery (suppressor, breaker, scan) stays communal by design
+and billable per agent through the ledger.
 
 ## Failure surface (shared machinery, accepted by design)
 

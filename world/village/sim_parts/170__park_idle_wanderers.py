@@ -917,6 +917,31 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         pointer = rr.get('task', 0)
         # First eligible index at/after the pointer.
         ordered = [cid for cid in candidates if cid in agents]
+        # Shared-tenancy eligibility (2026-12-24, HARD): a renter-owned
+        # card is assignable only to its owner's bound agents, the
+        # collab customers' agents, and the tank's own unbound staff --
+        # an idle worker of a DIFFERENT renter never picks up the card
+        # (the stamp hides it from their board; this hides it from their
+        # hands too). No eligible candidate -> the card WAITS, the same
+        # contract as the product-ownership pin below.
+        _owner_cid = pick.get('ownerCustomer')
+        if _owner_cid:
+            _allowed = {str(c) for c in (pick.get('collabCustomers') or [])
+                        if isinstance(c, str) and c.strip()}
+            _allowed.add(str(_owner_cid))
+            _tenancy_ok = []
+            for cid in ordered:
+                try:
+                    from integrations.bank import _pilot_customer_for_agent
+                    bound = _pilot_customer_for_agent(cid)
+                except Exception:
+                    bound = None
+                if bound is None or str(bound) in _allowed:
+                    _tenancy_ok.append(cid)
+            if _tenancy_ok:
+                ordered = _tenancy_ok
+            else:
+                return _ASSIGN_WAIT if pick.get('issueKey') else None
         # One-off and scheduled work (a fire-at-a-time card
         # from queue_once, or a standing cadence sweep) goes
         # to an OFF-DUTY agent: first one who has completed
@@ -1108,6 +1133,7 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         # (dropping it here would leave the task unowned and visible to
         # every renter's workers).
         'ownerCustomer': pick.get('ownerCustomer'),
+        'collabCustomers': list(pick.get('collabCustomers') or []),
         'sourcePaths': pick.get('sourcePaths'),
         'reportPath': pick.get('reportPath'),
         # A scheduled item's feature marker (scheduled:<id>) rides onto the
