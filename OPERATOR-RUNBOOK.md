@@ -1371,3 +1371,27 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   4096), so starved replies return real text.
 - Note: /api/chat's token cap key is `max_tokens` (default 150,
   CHAT_MAX_TOKENS_CAP ceiling) -- `maxTokens` is ignored.
+
+### Sublow tier moved onto funded providers (2026-12-24, commit e2095eda)
+- **Refined funding directive (operator)**: straitly is the only funded
+  provider for the tier pin (coding/high/mid/low/vision all ride it), but
+  the pin does NOT bind sublow: sublow's candidate universe is
+  openrouter + straitly (cheap listings under its $0.09 ceiling), never
+  explabs (unfunded, no balance endpoint). Free models stay the free
+  pool's call-time business; the tier row wants a funded paid listing.
+- **What was wrong**: sublow still dialed ling-3.0-flash @ explabs
+  ($0.084, unfunded). Two picker bugs: (1) the sublow universe was built
+  from RAW catalog rows (price_per_m, no 'price'), so the funding
+  fallback sorted claude-opus-5-5 as 'free' (missing key -> 0) and then
+  crashed the write path (KeyError 'price') -- the row never changed and
+  the run completed without a sublow pick; (2) the empty-candidate guard
+  checked the price bucket, but sublow has no bucket of its own by
+  design, so the band silently skipped before its wide-pool floor path
+  could run. Also the JEV router lane (straitly:jev-router) rode in on
+  its provider name -- excluded now; that lane has its own failover.
+- **What it is now**: sublow = gemma-3-4b @ straitly $0.072/M
+  (cheapest verified listing under the ceiling after no scored
+  openrouter/straitly candidate holds the intelligence_index >= 20 bar).
+  All six tiers now sit on funded providers.
+- `tools/run_tier_refresh.py "<reason>"` runs one logged tier re-pick in
+  a fresh process (execs the serve_parts exactly like serve.py).
