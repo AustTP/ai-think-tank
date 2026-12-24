@@ -389,6 +389,24 @@ def _workflow_match_template(state, goal, team_id):
     return best
 
 
+def _url_safe_goal_slice(text, cap):
+    """Trim a goal to cap chars but never mid-URL: when the cut lands
+    inside a link, cut before it and keep the URL whole. An actionable
+    link is the one thing a verify card must keep (live 2026-12-24: the
+    auto-closed CI card's title sliced '[https://github.com/AustT' and
+    the assignee had no clickable run URL anywhere on the card)."""
+    text = str(text or '')
+    if len(text) <= cap:
+        return text
+    cut = text[:cap]
+    for match in re.finditer(r'https?://\S+', text):
+        if match.start() < cap < match.end():
+            head = text[:match.start()].rstrip()
+            url = match.group(0).rstrip('.,)]')
+            return (head + ' ' + url) if head else url
+    return cut
+
+
 def _workflow_template_items(template, goal, constraints):
     path = None
     requested = globals().get('_requested_library_path')
@@ -400,10 +418,14 @@ def _workflow_template_items(template, goal, constraints):
     items = []
     for step in steps:
         single = len(steps) == 1
-        title = str(goal or '')[:120] if single else (
-            f"{step.get('title') or 'Step'}: {str(goal or '')[:90]}")
+        title = _url_safe_goal_slice(goal, 120) if single else (
+            f"{step.get('title') or 'Step'}: "
+            f"{_url_safe_goal_slice(goal, 90)}")
         items.append({
             'title': title,
+            # The full goal rides the card so a truncated title never
+            # strands the assignee without the link or context.
+            'goal': str(goal or ''),
             'type': step.get('type') or 'code',
             'acceptanceCriteria': step.get('acceptanceCriteria') or '',
             'sizeEstimate': step.get('sizeEstimate') or 'M',

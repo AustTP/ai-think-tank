@@ -1,4 +1,6 @@
 """Scrum-master workflow memory: learn, promote, reuse, demote."""
+import unittest
+
 import sim
 
 
@@ -248,3 +250,40 @@ def test_backport_never_fires_when_shape_diverges():
     state['tasks']['t5']['sequence'] = 1
     sim._workflow_template_sweep(state, 2_000_000, archived={})
     assert len(state['workflowTemplates']) == 2, 'divergence forks, does not fold'
+
+
+class UrlSafeTitleTests(unittest.TestCase):
+    """Live 2026-12-24: the auto-closed CI card's title sliced
+    '[https://github.com/AustT' mid-URL and the card carried no goal
+    field, so the assignee had no clickable run URL anywhere."""
+
+    def test_cut_inside_a_url_cuts_before_it_instead(self):
+        goal = ('GitHub AustTP -- CI run on main @ b60cc07 finished: '
+                'failure (ci) [https://github.com/AustTP/actions/runs/12345]'
+                ' plus trailing prose that pushes the goal well past the'
+                ' ninety character cap for multi-step card titles')
+        sliced = sim._url_safe_goal_slice(goal, 90)
+        self.assertIn('https://github.com/AustTP/actions/runs/12345',
+                      sliced)
+        self.assertLess(len(sliced), len(goal))
+
+    def test_short_goal_untouched_and_plain_cut_without_url(self):
+        self.assertEqual(sim._url_safe_goal_slice('short', 90),
+                         'short')
+        plain = 'x' * 200
+        self.assertEqual(sim._url_safe_goal_slice(plain, 90),
+                         'x' * 90)
+
+    def test_multistep_card_keeps_full_url_and_goal(self):
+        template = {'steps': [
+            {'title': 'Verify the deliverable', 'type': 'code',
+             'role': 'verify'},
+            {'title': 'Deliver', 'type': 'code', 'role': 'deliverable'}],
+            'budgetShare': None}
+        goal = ('GitHub AustTP -- CI run on main @ b60cc07 finished: '
+                'failure (ci) [https://github.com/AustTP/actions/runs/9]')
+        items = sim._workflow_template_items(template, goal, {})
+        url = 'https://github.com/AustTP/actions/runs/9'
+        for item in items:
+            self.assertIn(url, item['title'])
+            self.assertEqual(item['goal'], goal)
