@@ -132,10 +132,25 @@ def test_specialist_flash_pick_inert_for_vp_seat(monkeypatch):
     monkeypatch.setattr(serve, '_FREE_POOL_TASK_TEAM', var)
     monkeypatch.setattr(serve, '_FREE_POOL_ACTOR_TEAM', var)
     monkeypatch.setattr(serve, '_regional_vp_config_ids', lambda: {'ruth'})
-    serve._set_free_pool_actor('ruth', 'task-1', 'dev')
-    assert serve._specialist_flash_pick('low') is None
-    serve._set_free_pool_actor('quinn', 'task-1', 'dev')
-    assert serve._specialist_flash_pick('low') == 'z-ai/glm-5.3-flash'
+    # Hermetic against leaked process state: `_specialist_escalated` is a
+    # module-global dict another suite can leave seeded (observed: the
+    # stuck-gate suite seeds 'task-1', and this test stamps 'task-1' as
+    # the actor task, so a leaked entry would blank the pick),
+    # 2026-12-23.
+    monkeypatch.setattr(serve, '_specialist_escalated',
+                        {}, raising=False)
+    try:
+        serve._set_free_pool_actor('ruth', 'task-1', 'dev')
+        assert serve._specialist_flash_pick('low') is None
+        serve._set_free_pool_actor('quinn', 'task-1', 'dev')
+        assert serve._specialist_flash_pick('low') == 'z-ai/glm-5.3-flash'
+    finally:
+        # The actor stamps are REAL contextvars on the runner thread;
+        # `_set_free_pool_actor` persists them (that is its contract for
+        # the live dispatch loop). Reset so they cannot leak into other
+        # tests.
+        serve._FREE_POOL_ACTOR_TASK.set(None)
+        serve._FREE_POOL_ACTOR_AGENT.set(None)
 
 
 def test_live_read_lists_and_greps_the_live_project(monkeypatch):
