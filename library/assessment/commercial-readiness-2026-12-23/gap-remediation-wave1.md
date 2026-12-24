@@ -125,3 +125,21 @@ predate this wave.
   budget status in the heartbeat reply, gate fallback), so per-customer
   budgets are enforced for remote villages too, with the kill-switch
   pattern's one-beat staleness.
+
+## G7 addendum 2 (2026-12-23, later same day)
+
+* Shipped (slice 2a, commits 320a6a3b + 722f553e): byDay series retention
+  capped at 45 days (every consumer reads the current month plus a
+  7-day burn window; month-level history stays in byMonth, so the
+  funding forecast's multi-month averages are untouched). A one-time
+  boot sweep prunes every series. `used` totals are never touched.
+* Measured next target (slice 2b, NOT shipped -- deferred with cause):
+  the ledger's remaining ~877 KB bulk is WIDTH, not depth -- 6,544
+  `__task__/*` budget buckets (one per durable task ever run, no
+  expiry) dominate it; per-series depth is under 45 entries everywhere.
+  Slice 2b is therefore a targeted per-bucket-row split: `__task__/*`
+  buckets move to their own kv_spend row (id=2) with stale-bucket
+  eviction, so the main blob stays small and task history ages out.
+  NOT done in this session because it touches every write path
+  (accrual, receipts replay, gates) and deserves a fresh session with
+  the same care slice 1 got.
