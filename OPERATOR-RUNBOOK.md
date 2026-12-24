@@ -1066,3 +1066,14 @@ boot sweep prunes every series. Month-level history stays in byMonth
 (funding forecast averages unaffected); `used` totals never touched.
 The remaining blob bulk is 6,544 per-task `__task__/*` buckets (slice
 2b, scoped in the assessment addendum, deferred with cause).
+
+### G7 slice 2b (2026-12-23, commit 6be864a8)
+Task-spend buckets (`__task__/*`) now live in their own per-task table
+(`kv_task_spend`, one row per task). The main kv_spend row is
+task-free: 877 KB -> 186 KB, 7,007 -> 463 keys on migration (live).
+Task accrual and the budget gate are one-row read-modify-writes; task
+rows age out after 60 idle days (`_TASK_SPEND_KEEP_DAYS`). The main
+ledger row is bounded in both width and depth; the G7 growth problem
+is closed. Slices shipped across 2026-12-23: rolling receipt-marker
+window (b2502408), byDay retention (320a6a3b), task-bucket table
+(6be864a8).
