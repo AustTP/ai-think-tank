@@ -1256,3 +1256,15 @@ api_base http://100.88.51.79:8939, customer "Drill Tenant LLC" $10/mo,
 heartbeat alive, roster dv1 seeded via the parent-minted session). A
 second provision call for the same id 409s. drillv stays registered as
 the S1 demo tenant; S2 (deprovision) will retire it.
+
+### 80k redesign S2: deprovision drilled (2026-12-24, commit 822e2433)
+`POST /api/ops/villages/{id}/deprovision` retires a tenant: container
+removed, registry row disabled (retained for audit), database + role
+dropped ONLY on explicit dropDatabase=true (live backends terminated
+first; ledger history is never dropped implicitly). Confirmation-gated
+like every /api/ops mutation. Live drill on drillv completed the full
+tenant lifecycle in one day: provision (S1) -> alive -> deprovision
+(S2) -> gone. The drillv env file was removed with the tenant; the
+registry row stays as the audit trail. Fleet is back to pilotdemo.
+Next slice: S3, the fleet surface (per-tenant liveness/spend/budget in
+one view, alerts routed per tenant).

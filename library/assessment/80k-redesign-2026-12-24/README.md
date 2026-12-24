@@ -55,9 +55,13 @@ and the parent's own DB as the control-plane store.
   outcome in the response; confirmation-gated (428 dance) when
   REQUIRE_CONFIRMATION_FOR_EXECUTION holds. Acceptance: a village goes
   from "nothing" to "alive in the registry" with one operator API call.
-- **S2: retire/teardown** (`/api/ops/villages/{id}/deprovision`): stop +
-  remove container, disable in registry, DB retention decision explicit
-  (keep ledger data; DROP is never implicit).
+- **S2 (SHIPPED 2026-12-24, commit 822e2433): retire/teardown**
+  (`/api/ops/villages/{id}/deprovision`): stop + remove container,
+  disable in registry (row retained for audit), DB retention explicit
+  (dropDatabase=true only; live backends terminated first). Drilled
+  live on the S1 demo tenant: the full tenant lifecycle -- nothing ->
+  provisioned -> alive -> retired -- now runs through two operator API
+  calls with zero shell work.
 - **S3: fleet surface.** GET /api/ops/fleet: per-tenant liveness, spend,
   budget state, container age; alerts routed per tenant, not one thread.
 - **S4: second host.** Placement parameter (docker context / remote API);
