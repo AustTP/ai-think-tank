@@ -62,8 +62,13 @@ and the parent's own DB as the control-plane store.
   live on the S1 demo tenant: the full tenant lifecycle -- nothing ->
   provisioned -> alive -> retired -- now runs through two operator API
   calls with zero shell work.
-- **S3: fleet surface.** GET /api/ops/fleet: per-tenant liveness, spend,
-  budget state, container age; alerts routed per tenant, not one thread.
+- **S3 slice 1 (SHIPPED 2026-12-24, commits 0c6a4101, 70f01d31): fleet
+  view.** GET /api/ops/fleet: per-tenant liveness, kill-switch state,
+  container + env-file presence, owning customer's budget position, and
+  a derived health field. Live on first boot it flagged the known
+  drift: north stale since 2026-11-15 and still enabled. Remaining S3
+  work: alert routing per tenant (Slack digest per failure class), not
+  one thread.
 - **S4: second host.** Placement parameter (docker context / remote API);
   api_base already abstracts the address.
 - **S5+: receipts partitioning; per-tenant sim scaling when a real tenant

@@ -1268,3 +1268,21 @@ tenant lifecycle in one day: provision (S1) -> alive -> deprovision
 registry row stays as the audit trail. Fleet is back to pilotdemo.
 Next slice: S3, the fleet surface (per-tenant liveness/spend/budget in
 one view, alerts routed per tenant).
+
+### 80k redesign S3 slice 1: fleet view (2026-12-24, commits 0c6a4101, 70f01d31)
+`GET /api/ops/fleet` (operator session, read-only): every tenant
+village with liveness, kill-switch state, container + env-file
+presence, the owning customer's budget position, and a derived health
+field (disabled / stale-heartbeat / over-budget / no-container / ok).
+Provisioned villages now store their DSN on the registry row
+(db_url), which is how the fleet tells provisioned from
+container-managed (env file, no db_url -- the pilotdemo shape) from
+registry-only legacy sim villages (no docker probe, reports None
+rather than a false negative).
+
+First live read flagged real drift: **north has been heartbeat-stale
+since 2026-11-15 and is still enabled** -- a kill-switch or full
+deprovision decision for the operator. drillv remains registered and
+disabled as the audit trail of the S1/S2 lifecycle drill. Remaining
+S3 work: per-tenant alert routing (Slack per failure class) instead of
+one thread.
