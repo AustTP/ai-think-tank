@@ -538,6 +538,21 @@ def _ci_premise_stale(title, state=None, force=False):
     return True
 
 
+def _owner_customer_for_assignee(agent_id):
+    """The customer that owns one agent (shared tenancy, 2026-12-24), or
+    None: the bank's agent->customer binding (a customer record's
+    `agents` list). Best-effort like every bank lookup -- a failure just
+    means the card stays unowned (visible to everyone), never a mint
+    failure."""
+    if not agent_id:
+        return None
+    try:
+        from integrations.bank import _pilot_customer_for_agent
+        return _pilot_customer_for_agent(agent_id)
+    except Exception:
+        return None
+
+
 def queue_work(state, items):
     """Port of tasks.js queueWork: whitelist each item's fields into a WORK_QUEUE
     entry. Mutates state['workQueue'] (creates it if absent). Returns new length.
@@ -664,6 +679,14 @@ def queue_work(state, items):
             # unrelated team), mirroring the incident on-call precedent.
             'ownerTeamId': item.get('ownerTeamId') or None,
             'ownerProductId': item.get('ownerProductId') or None,
+            # Shared tenancy (2026-12-24): a renter-owned card is stamped
+            # with its owning customer (resolved from the assigned agent's
+            # binding) so the task-surface gate can hide it from other
+            # renters' workers. None = the tank's own/shared work,
+            # visible to everyone. An explicit stamp on the item wins.
+            'ownerCustomer': (item.get('ownerCustomer')
+                              or _owner_customer_for_assignee(
+                                  item.get('assignedTo'))),
             # What the card must produce. Survives refinement -> queue ->
             # assignment so the completion gate reads the explicit contract
             # (code/report/note) instead of guessing from the title.

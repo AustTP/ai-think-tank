@@ -11,10 +11,8 @@ Hermetic: DB + library redirected to a throwaway temp dir (the pattern
 every other sim test uses).
 """
 import os
-import sqlite3
 import sys
 import tempfile
-import time
 import unittest
 import unittest.mock
 
@@ -24,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 import serve  # noqa: E402
 import content  # noqa: E402
 import sim  # noqa: E402
+from integrations import bank  # noqa: E402
 
 
 def _roster_state(*agents):
@@ -296,6 +295,41 @@ class TaskScope(unittest.TestCase):
         self.assertIsNone(serve._task_client_scope(
             {'instructions': 'read findings/x.md', 'sourcePaths': ['archive/y.md']}))
         self.assertIsNone(serve._task_client_scope(None))
+
+    def test_owner_customer_card_hidden_from_other_renters(self):
+        # Shared tenancy (2026-12-24): a renter-owned card is invisible to
+        # other renters' workers even before any client-namespace scope
+        # applies (existence itself is the leak).
+        task = {'ownerCustomer': 'acme', 'title': 'Acme sweep'}
+        with unittest.mock.patch.object(
+                bank, '_pilot_customer_for_agent',
+                side_effect=lambda aid: 'acme' if aid == 'a1'
+                else ('beta' if aid == 'b1' else None)):
+            self.assertTrue(serve._may_see_task({}, 'a1', task),
+                            'the owner renter sees their own card')
+            self.assertTrue(serve._may_see_task({}, 'staff', task),
+                            'unbound tank staff see renter cards')
+            self.assertFalse(serve._may_see_task({}, 'b1', task),
+                             'another renter never sees the card exists')
+
+    def test_unowned_card_stays_visible_to_everyone(self):
+        # None = the tank's own/shared work: today's behavior unchanged.
+        task = {'title': 'wiki upkeep'}
+        self.assertTrue(serve._may_see_task({}, 'a1', task))
+
+    def test_owner_customer_never_bypasses_client_scope(self):
+        # The client-namespace clearance still applies ON TOP of the
+        # owner stamp: a same-customer agent without the engagement
+        # clearance stays blocked.
+        task = {'ownerCustomer': 'acme',
+                'instructions': 'read clients/globex/spec.md and report.'}
+        with unittest.mock.patch.object(
+                bank, '_pilot_customer_for_agent',
+                return_value='acme'), \
+             unittest.mock.patch.object(
+                 serve, '_agent_client_clearances', create=True,
+                 return_value=(set(), set())):
+            self.assertFalse(serve._may_see_task({}, 'a1', task))
 
 
 class MeetingStaffing(unittest.TestCase):

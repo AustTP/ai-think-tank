@@ -1102,6 +1102,12 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
         'incident': bool(pick.get('incident')),
         # Keep the owning team on the assigned task (see assign_task).
         'teamId': pick.get('teamId'),
+        # Shared tenancy (2026-12-24): the card's owning-customer stamp
+        # rides onto the assigned task (queue_work resolved it from the
+        # assignee's binding) -- same whitelist contract as 'teamId'
+        # (dropping it here would leave the task unowned and visible to
+        # every renter's workers).
+        'ownerCustomer': pick.get('ownerCustomer'),
         'sourcePaths': pick.get('sourcePaths'),
         'reportPath': pick.get('reportPath'),
         # A scheduled item's feature marker (scheduled:<id>) rides onto the

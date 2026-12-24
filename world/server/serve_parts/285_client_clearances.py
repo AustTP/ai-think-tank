@@ -154,9 +154,27 @@ def _may_see_task(state, agent_id, task):
     title, criteria, paths, and notes are visible only to agents cleared
     for that engagement (player/admin cross). Internal tasks stay visible
     to everyone -- today's behavior, unchanged. A synthetic path reuses the
-    path-based clearance logic for the scope name."""
+    path-based clearance logic for the scope name.
+
+    Shared tenancy (2026-12-24): a card stamped `ownerCustomer` is a
+    renter's work, and other renters' workers must not even see it exists
+    (existence itself is the leak, same rule as the client scope). The
+    owner's bound agents and the tank's own unbound staff see it; a card
+    with no owner stays visible to everyone. The client-namespace scope
+    below still applies on top."""
     if not isinstance(task, dict):
         return True
+    owner = str(task.get('ownerCustomer') or '')
+    if owner:
+        try:
+            from integrations.bank import _pilot_customer_for_agent
+            bound = _pilot_customer_for_agent(agent_id)
+        except Exception:
+            bound = None
+        # The tank's own unbound staff (None) see every renter's cards;
+        # only a DIFFERENT renter's worker is excluded.
+        if bound is not None and bound != owner:
+            return False
     scope = _task_client_scope(task)
     if not scope:
         return True

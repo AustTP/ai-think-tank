@@ -466,6 +466,11 @@ def assign_task(state, agent_id, title, room, instructions, project_label,
         # The owning team must survive onto the durable task: supervision,
         # team policy, and per-team budget attribution all read task.teamId.
         'teamId': (extra or {}).get('teamId'),
+        # Shared tenancy (2026-12-24): the owning customer stamp survives
+        # onto the durable task so the task-surface gate can hide a
+        # renter's card from other renters' workers (same whitelist
+        # contract as 'teamId').
+        'ownerCustomer': (extra or {}).get('ownerCustomer'),
         'sourcePaths': (extra or {}).get('sourcePaths'),
         'reportPath': (extra or {}).get('reportPath'),
         'productId': (extra or {}).get('productId'),
