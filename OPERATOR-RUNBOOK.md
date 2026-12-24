@@ -1421,3 +1421,20 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   staleness flag. Operator-facing only: a buyer's village view stays inside
   their village. Southwest-style: units report on a fixed beat to one
   system of record; queries fan out from that one place.
+- **Estate red-team suite + long-horizon pilot (2026-12-24)**: the
+  adversarial suite `world/tests/server/test_estate_redteam.py` probes
+  the customer-estate gates as a bad actor (credential name-guessing,
+  capability-handle laundering, board/visit probing, cross-estate
+  billing, secret-in-log checks, network containment). A real leak was
+  found and fixed in the same pass: `resolve_capability_handle` (060)
+  decrypted any credential a handle named, so a handle minted for a
+  foreign agent could launder a customer-scoped key; it now re-checks
+  the estate and logs `capability_estate_refused`. The long-horizon
+  pilot (`tools/longhorizon_pilot.py`, item `sch-longhorizon-pilot`)
+  runs a 3-day engagement: sam carries a daily research log at
+  `library/longhorizon/pilot-log.md` (day N reads day N-1 and extends
+  it; day 3 wraps up). Retire it with `tools/longhorizon_pilot.py
+  --remove`. Lesson reinforced: state edits MUST go through the live
+  server (HTTP/`_state_begin` in-process); a helper script in its own
+  process writes to the DB but the running server's cache neither sees
+  nor keeps it.

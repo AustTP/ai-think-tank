@@ -14,11 +14,34 @@ def resolve_capability_handle(agent_id, handle, method, url):
         return None
     with _db() as conn:
         cred_row = conn.execute(
-            'SELECT service, encrypted_value FROM external_credentials WHERE name = ?',
+            'SELECT service, encrypted_value, customer_id FROM'
+            ' external_credentials WHERE name = ?',
             (grant['credential_name'],)).fetchone()
         if not cred_row:
             return None
-        service, encrypted = cred_row
+        service, encrypted = cred_row[0], cred_row[1]
+        # Estate gate (2026-12-24): a customer-scoped credential resolves
+        # ONLY for that customer's bound agents -- a handle minted for
+        # anyone else (the tank's own staff included) must never decrypt
+        # it, or the handle layer becomes the leak around
+        # _credential_payload_for_agent.
+        owner = cred_row[2]
+        if owner:
+            try:
+                from integrations.bank import _pilot_customer_for_agent
+                bound = _pilot_customer_for_agent(agent_id)
+            except Exception:
+                bound = None
+            if bound != str(owner):
+                try:
+                    from serve import log_action
+                    log_action(agent_id, 'capability_estate_refused',
+                               {'credential': grant['credential_name'],
+                                'credentialCustomer': str(owner)},
+                               authorized=False)
+                except Exception:
+                    pass
+                return None
         secret = _open_secret(encrypted)
         if secret is None:
             return None
