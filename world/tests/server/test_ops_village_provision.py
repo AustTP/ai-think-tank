@@ -390,3 +390,92 @@ class DeprovisionTests(_ProvisionHarness):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FleetViewTests(_ProvisionHarness):
+    """S3 slice 1: one read-only view of every tenant village."""
+
+    def _insert(self, vid, hb, disabled=None, db_url='postgres://x'):
+        self.conn.execute(
+            'INSERT INTO villages_registry (id, name, api_base,'
+            ' created_at, last_heartbeat_at, last_status, disabled, db_url)'
+            ' VALUES (?, ?, ?, 1, ?, ?, ?, ?)',
+            (vid, vid, f'http://h/{vid}', hb, '{"openTasks": 1}',
+             disabled, db_url))
+        self.conn.commit()
+
+    def _fleet(self):
+        import asyncio
+        return json.loads(asyncio.run(
+            serve.ops_fleet_view(_FakeRequest())).body)
+
+    def test_requires_session(self):
+        with mock.patch.object(serve, 'verify_session', create=True,
+                               return_value=False):
+            import asyncio
+            resp = asyncio.run(serve.ops_fleet_view(_FakeRequest()))
+        self.assertEqual(resp.status_code, 401)
+
+    def test_rows_carry_liveness_customer_and_health(self):
+        self._insert('alive1', serve._time.time() - 30)
+        self._insert('stale1', serve._time.time() - 9999)
+        with mock.patch.object(serve, '_pilot_customers_view', create=True,
+                               return_value=[
+                                   {'id': 'c1', 'name': 'C One',
+                                    'villageId': 'alive1', 'status': 'active',
+                                    'budgetMonthUsd': 25.0,
+                                    'monthUsed': 1.5}]), \
+                mock.patch.object(serve, '_container_exists', create=True,
+                                  return_value=True), \
+                mock.patch.object(serve, '_village_env_dir',
+                                  create=True,
+                                  return_value=self.env_dir):
+            fleet = self._fleet()
+        rows = {v['id']: v for v in fleet['villages']}
+        self.assertEqual(rows['alive1']['liveness'], 'alive')
+        self.assertEqual(rows['alive1']['health'], 'ok')
+        self.assertEqual(rows['alive1']['source'], 'provisioned')
+        self.assertTrue(rows['alive1']['containerPresent'])
+        self.assertEqual(rows['alive1']['customer']['budgetMonthUsd'], 25.0)
+        self.assertEqual(rows['stale1']['health'], 'stale-heartbeat')
+        self.assertIsNone(rows['stale1']['customer'])
+
+    def test_disabled_beats_stale_in_health(self):
+        self._insert('dead1', serve._time.time() - 9999, disabled='1')
+        with mock.patch.object(serve, '_pilot_customers_view', create=True,
+                               return_value=[]), \
+                mock.patch.object(serve, '_container_exists', create=True,
+                                  return_value=False):
+            rows = {v['id']: v for v in self._fleet()['villages']}
+        self.assertEqual(rows['dead1']['health'], 'disabled')
+
+    def test_over_budget_flagged(self):
+        self._insert('spender', serve._time.time() - 10)
+        with mock.patch.object(serve, '_pilot_customers_view', create=True,
+                               return_value=[
+                                   {'id': 'cs', 'name': 'Spender',
+                                    'villageId': 'spender',
+                                    'status': 'active',
+                                    'budgetMonthUsd': 1.0,
+                                    'monthUsed': 1.0}]), \
+                mock.patch.object(serve, '_container_exists', create=True,
+                                  return_value=True):
+            rows = {v['id']: v for v in self._fleet()['villages']}
+        self.assertEqual(rows['spender']['health'], 'over-budget')
+
+    def test_registry_only_row_without_container_is_ok(self):
+        # north-style legacy sim village: no db_url, no container; the
+        # fleet must not cry wolf about a container that never existed.
+        self._insert('north', serve._time.time() - 10, db_url=None)
+        with mock.patch.object(serve, '_pilot_customers_view', create=True,
+                               return_value=[]), \
+                mock.patch.object(serve, '_container_exists', create=True,
+                                  return_value=False):
+            rows = {v['id']: v for v in self._fleet()['villages']}
+        self.assertEqual(rows['north']['source'], 'registry-only')
+        self.assertEqual(rows['north']['health'], 'ok')
+        self.assertIsNone(rows['north']['containerPresent'])
+
+
+if __name__ == '__main__':
+    unittest.main()

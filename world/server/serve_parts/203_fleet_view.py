@@ -1,0 +1,121 @@
+"""Fleet surface (80k redesign S3 slice 1, 2026-12-24).
+
+One read-only view of every tenant village: liveness, kill-switch state,
+container + env-file presence, and the owning pilot customer's budget
+position, so fleet health stops being a psql-and-docker scavenger hunt.
+The 2026-12-23 assessment's fourth bottleneck was monitoring that routes
+every failure through one chat thread; this is the substrate its per-
+tenant routing rides on (alerts wiring is the next slice).
+
+GET /api/ops/fleet -- operator session required; read-only, so no
+confirmation gate (the gate covers mutations only, per 201's G8 scope).
+"""
+import json
+import os
+import time
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+_REGISTRY_STALE_S = 5 * 60
+
+
+def _fleet_container_present(name):
+    """Best-effort: a host without docker access reports None, never a
+    false negative."""
+    try:
+        return _container_exists(name)
+    except Exception:
+        return None
+
+
+def _fleet_env_file_present(vid):
+    try:
+        return os.path.exists(os.path.join(_village_env_dir(),
+                                           f'.env.village-{vid}'))
+    except Exception:
+        return None
+
+
+def _fleet_health(row, container_present, customer):
+    if row['disabled']:
+        return 'disabled'
+    if row['liveness'] != 'alive':
+        return 'stale-heartbeat'
+    if customer and customer.get('budgetMonthUsd') is not None \
+            and customer.get('monthUsed', 0.0) >= \
+            customer['budgetMonthUsd']:
+        return 'over-budget'
+    if container_present is False and row['source'] == 'provisioned':
+        return 'no-container'
+    return 'ok'
+
+
+@app.get('/api/ops/fleet')
+async def ops_fleet_view(request: Request):
+    from serve import SESSION_COOKIE_NAME, verify_session
+    if not verify_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return JSONResponse({'error': 'player session required'},
+                            status_code=401)
+    try:
+        customers_by_village = {}
+        for c in _pilot_customers_view():
+            if c.get('villageId'):
+                customers_by_village[c['villageId']] = c
+    except Exception:
+        customers_by_village = {}
+
+    now = time.time()
+    rows = []
+    _ensure_village_registry_table()
+    with _db() as conn:
+        for r in conn.execute(
+                'SELECT id, name, api_base, created_at, last_heartbeat_at,'
+                ' last_status, disabled, db_url FROM villages_registry'
+                ' ORDER BY id'):
+            vid = r[0]
+            hb = r[4]
+            disabled = str(r[6] or '').strip().lower() in \
+                ('1', 'true', 'yes', 'on')
+            status = None
+            try:
+                status = json.loads(r[5]) if r[5] else None
+            except Exception:
+                status = None
+            # A db_url on the row means the village owns a database
+            # (provisioned or registered with one): its absence marks a
+            # registry-only entry such as a legacy sim village.
+            row = {
+                'id': vid,
+                'name': r[1],
+                'apiBase': r[2],
+                'createdAt': r[3],
+                'lastHeartbeatAt': hb,
+                'secondsSinceHeartbeat': (now - hb) if hb else None,
+                'liveness': ('alive' if hb and now - hb < _REGISTRY_STALE_S
+                             else 'STALE'),
+                'status': status,
+                'disabled': disabled,
+                'source': 'provisioned' if r[7] else 'registry-only',
+            }
+            # Legacy sim villages (no db_url) never had a container: the
+            # docker probe is skipped there, reporting None rather than a
+            # misleading false negative.
+            container_present = (
+                _fleet_container_present(f'ai-village-{vid}')
+                if r[7] else None)
+            customer = customers_by_village.get(vid)
+            row['containerPresent'] = container_present
+            row['envFilePresent'] = _fleet_env_file_present(vid)
+            row['customer'] = ({
+                'id': customer['id'],
+                'name': customer['name'],
+                'budgetMonthUsd': customer.get('budgetMonthUsd'),
+                'monthUsed': customer.get('monthUsed'),
+                'status': customer.get('status'),
+            } if customer else None)
+            row['health'] = _fleet_health(row, container_present, customer)
+            rows.append(row)
+    return JSONResponse({'villages': rows,
+                         'staleAfterS': _REGISTRY_STALE_S,
+                         'generatedAt': now})
