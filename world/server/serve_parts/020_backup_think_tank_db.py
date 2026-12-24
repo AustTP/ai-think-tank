@@ -732,6 +732,18 @@ async def _score_ingest_loop():
         while True:
             added = 0
             try:
+                # S5: the midnight pass IS a month boundary -- keep the
+                # receipts partitions current (and apply retention) while
+                # we are here anyway. Best-effort; DEFAULT catches gaps.
+                created, dropped = await asyncio.to_thread(
+                    _receipts_maintenance_once)
+                if created or dropped:
+                    print(f'[receipts-maint] created={created} '
+                          f'dropped={dropped}', flush=True)
+            except Exception as exc:
+                print(f'[receipts-maint] maintenance failed (fail-open): '
+                      f'{exc}', flush=True)
+            try:
                 added = await asyncio.to_thread(
                     lambda: _ingest_benchmark_scores(
                         list(_catalog_union_models_for_scores())))
