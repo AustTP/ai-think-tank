@@ -78,10 +78,31 @@ def _pr_in_work_hours(now=None):
     return start <= hour < end
 
 
+def _gh_token():
+    """The GitHub token for the gh subprocess: process env first, then
+    the repo .env (the heartbeat's parent-token convention -- a key
+    added to .env after boot still counts without a restart). The
+    server container does not carry the host's gh credentials."""
+    tok = os.environ.get('GH_TOKEN')
+    if tok:
+        return tok
+    try:
+        return _load_env().get('GH_TOKEN', '') or None
+    except Exception:
+        return None
+
+
 def _gh(argv, timeout=30):
-    """The one subprocess seam (tests stub this). argv list, no shell."""
+    """The one subprocess seam (tests stub this). argv list, no shell.
+    GH_TOKEN is injected explicitly: the server container has no gh
+    credentials of its own."""
+    env = dict(os.environ)
+    tok = _gh_token()
+    if tok:
+        env['GH_TOKEN'] = tok
+        env['GH_HOST'] = env.get('GH_HOST') or 'github.com'
     return subprocess.run(['gh'] + argv, capture_output=True,
-                          timeout=timeout)
+                          timeout=timeout, env=env)
 
 
 def _pr_list_open():
