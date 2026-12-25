@@ -163,7 +163,14 @@ def _pr_mint_review_card(number, title, book):
         # level (observed live 2026-12-25 -- the bare name raised
         # NameError that the except swallowed into a silent no-mint).
         import sim
-        sim.queue_work({}, [{
+        # The card must land in the LIVE state, not a throwaway dict:
+        # begin the state transaction, mint, and save (the same
+        # begin/mutate/save contract every state writer follows).
+        from serve import _state_begin, _state_abort, save_state_to_db
+        state = _state_begin()
+        if not state:
+            return False
+        sim.queue_work(state, [{
             'title': f'Review PR #{number}: {str(title)[:80]}',
             'instructions': (
                 'Review pull request #%d on AustTP/ai-think-tank '
@@ -180,9 +187,11 @@ def _pr_mint_review_card(number, title, book):
             'deliverable': 'report',
             'assignedTo': _PR_REVIEWER_AGENT,
         }])
+        save_state_to_db(state)
     except Exception:
         try:
-            from serve import log_action
+            from serve import log_action, _state_abort
+            _state_abort()
             log_action('theo', 'pr_review_card_failed',
                        {'pr': number}, authorized=True)
         except Exception:
