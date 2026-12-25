@@ -159,6 +159,10 @@ def _pr_mint_review_card(number, title, book):
     if announced.get(str(number)):
         return False
     try:
+        # Lazy import: the parts namespace does not bind sim at module
+        # level (observed live 2026-12-25 -- the bare name raised
+        # NameError that the except swallowed into a silent no-mint).
+        import sim
         sim.queue_work({}, [{
             'title': f'Review PR #{number}: {str(title)[:80]}',
             'instructions': (
@@ -177,6 +181,12 @@ def _pr_mint_review_card(number, title, book):
             'assignedTo': _PR_REVIEWER_AGENT,
         }])
     except Exception:
+        try:
+            from serve import log_action
+            log_action('theo', 'pr_review_card_failed',
+                       {'pr': number}, authorized=True)
+        except Exception:
+            pass
         return False
     announced[str(number)] = time.time()
     return True
