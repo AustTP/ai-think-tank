@@ -20,15 +20,17 @@ import serve  # noqa: E402
 
 def _pr(number, rollup=None):
     return {'number': number, 'title': f'PR {number}',
-            'statusCheckRollup': rollup or [{'state': 'SUCCESS'}]}
+            'statusCheckRollup': rollup or [{'conclusion': 'SUCCESS'}]}
 
 
 def _green(n):
-    return _pr(n, [{'state': 'SUCCESS'}])
+    # Real gh CheckRun entries carry `conclusion`; check contexts carry
+    # `state`. Both must count as green.
+    return _pr(n, [{'conclusion': 'SUCCESS'}])
 
 
 def _red(n):
-    return _pr(n, [{'state': 'FAILURE'}])
+    return _pr(n, [{'conclusion': 'FAILURE'}])
 
 
 class WorkHoursWindow(unittest.TestCase):
@@ -100,6 +102,11 @@ class DecisionMatrix(unittest.TestCase):
             serve._pr_merge_decision(_red(7), book, now=ts),
             'wait:ci-red-since-approval',
             'a red head is never merged just because the clock passed')
+
+    def test_check_context_state_counts_too(self):
+        pr = _pr(8, [{'state': 'SUCCESS'}])
+        self.assertEqual(serve._pr_merge_decision(pr, self._book()),
+                         'announce')
 
     def test_no_checks_recorded_is_not_green(self):
         pr = {'number': 7, 'title': 'x', 'statusCheckRollup': []}

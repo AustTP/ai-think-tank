@@ -123,10 +123,15 @@ def _pr_ci_green(pr):
     rollup = pr.get('statusCheckRollup')
     if not isinstance(rollup, list) or not rollup:
         return False  # no checks recorded: not provably green
-    return all(
-        isinstance(c, dict) and str(c.get('state') or '').upper()
-        in ('SUCCESS', 'NEUTRAL')
-        for c in rollup)
+    # gh's rollup entries carry `state` (check contexts) or `conclusion`
+    # (check runs) depending on the check kind -- accept either.
+    def _ok(check):
+        if not isinstance(check, dict):
+            return False
+        state = str(check.get('state') or check.get('conclusion')
+                    or '').upper()
+        return state in ('SUCCESS', 'NEUTRAL')
+    return all(_ok(c) for c in rollup)
 
 
 def _pr_merge_decision(pr, book, now=None):
