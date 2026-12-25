@@ -92,12 +92,10 @@ class CollabClaimEligibility(unittest.TestCase):
 
     def test_owner_only_card_eligible_pool_is_the_owner_and_staff(self):
         state = self._state()
-        with mock.patch.object(sim, '_owner_customer_resolver',
-                               create=True,
-                               side_effect=_bindings(
-                                   {'ben': 'acme', 'ada': 'acme',
-                                    'zoe': 'gamma', 'dev': None,
-                                    'ops': None, 'theo': None})):
+        with mock.patch('integrations.bank._pilot_customer_for_agent',
+                        _bindings({'ben': 'acme', 'ada': 'acme',
+                                   'zoe': 'gamma', 'dev': None,
+                                   'ops': None, 'theo': None})):
             task = self._assign(state, self._pick(ownerCustomer='acme'))
         self.assertIsNotNone(task)
         self.assertIn(task['assignedTo'], ('ben', 'ada', 'dev', 'ops', 'theo'),
@@ -108,12 +106,10 @@ class CollabClaimEligibility(unittest.TestCase):
         # EVERY candidate is bound to a non-participating customer: the
         # card WAITS (hard gate), it does not leak.
         state = self._state()
-        with mock.patch.object(sim, '_owner_customer_resolver',
-                               create=True,
-                               side_effect=_bindings(
-                                   {aid: 'gamma' for aid in
-                                    ('theo', 'dev', 'ben', 'ada', 'ops',
-                                     'zoe')})):
+        with mock.patch('integrations.bank._pilot_customer_for_agent',
+                           _bindings({aid: 'gamma' for aid in
+                                      ('theo', 'dev', 'ben', 'ada', 'ops',
+                                       'zoe')})):
             pick = self._pick(ownerCustomer='acme')
             pick['issueKey'] = 'ACME-1'  # the wait contract returns _ASSIGN_WAIT
             res = self._assign(state, pick)
@@ -122,12 +118,10 @@ class CollabClaimEligibility(unittest.TestCase):
 
     def test_collab_partner_is_eligible_to_claim(self):
         state = self._state()
-        with mock.patch.object(sim, '_owner_customer_resolver',
-                               create=True,
-                               side_effect=_bindings(
-                                   {'ben': 'gamma', 'ada': 'gamma',
-                                    'zoe': 'beta', 'dev': None,
-                                    'ops': None, 'theo': None})):
+        with mock.patch('integrations.bank._pilot_customer_for_agent',
+                           _bindings({'ben': 'gamma', 'ada': 'gamma',
+                                      'zoe': 'beta', 'dev': None,
+                                      'ops': None, 'theo': None})):
             task = self._assign(state, self._pick(
                 ownerCustomer='acme', collabCustomers=['beta']))
         self.assertIsNotNone(task)

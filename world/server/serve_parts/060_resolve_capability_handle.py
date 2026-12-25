@@ -13,18 +13,10 @@ def resolve_capability_handle(agent_id, handle, method, url):
     if grant is None:
         return None
     with _db() as conn:
-        try:
-            cred_row = conn.execute(
-                'SELECT service, encrypted_value, customer_id FROM'
-                ' external_credentials WHERE name = ?',
-                (grant['credential_name'],)).fetchone()
-        except Exception:
-            # A database created before the estate migration has no
-            # customer_id column; fall back to the legacy projection.
-            cred_row = conn.execute(
-                'SELECT service, encrypted_value FROM'
-                ' external_credentials WHERE name = ?',
-                (grant['credential_name'],)).fetchone()
+        cred_row = conn.execute(
+            'SELECT service, encrypted_value, customer_id FROM'
+            ' external_credentials WHERE name = ?',
+            (grant['credential_name'],)).fetchone()
         if not cred_row:
             return None
         service, encrypted = cred_row[0], cred_row[1]
@@ -33,10 +25,7 @@ def resolve_capability_handle(agent_id, handle, method, url):
         # anyone else (the tank's own staff included) must never decrypt
         # it, or the handle layer becomes the leak around
         # _credential_payload_for_agent.
-        # Schema-tolerant: a database created before the estate
-        # migration has no customer_id column; the SELECT then
-        # returns two columns. Absence reads as tank-internal.
-        owner = cred_row[2] if len(cred_row) > 2 else None
+        owner = cred_row[2]
         if owner:
             try:
                 from integrations.bank import _pilot_customer_for_agent

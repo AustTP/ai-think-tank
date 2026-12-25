@@ -100,10 +100,6 @@ async def _lifespan(app):
     prune_task = asyncio.create_task(_log_prune_loop())
     disk_task = asyncio.create_task(_disk_hygiene_loop())
     tier_refresh_task = asyncio.create_task(_model_tier_refresh_loop())
-    # The tank merges its own public-repo PRs through the approval
-    # chain + notice + work-hours window (2026-12-25, operator
-    # directive: the operator is not a required approver).
-    pr_merge_task = asyncio.create_task(_pr_merge_loop())
     # Pinned free-endpoint freshness (operator, 2026-12-14): one pass shortly
     # after boot (the tier sweep's first pass is 6h out), then alongside the
     # sweep cadence.
@@ -238,15 +234,6 @@ async def _lifespan(app):
     watchdog_task = asyncio.create_task(_sim_watchdog_loop(sim_holder))
     try:
         import sim as _sim_module
-        # Shared tenancy (2026-12-24): the village layer never imports
-        # the bank (module boundary, CI-checked), so the serve layer
-        # injects the agent->customer resolver the sim's mint stamp and
-        # claim-eligibility gate call. The wrapper resolves the bank
-        # attribute at CALL time so tests can patch it.
-        def _owner_customer_resolver(agent_id):
-            from integrations import bank as _bank_mod
-            return _bank_mod._pilot_customer_for_agent(agent_id)
-        _sim_module._owner_customer_resolver = _owner_customer_resolver
         # Phase 3 slice 2: register the research content executor so an arriving
         # observatory/research task performs REAL work (crawl > save > chat >
         # Library write) instead of the slice-1 workUntil placeholder. Runs on a
@@ -289,7 +276,6 @@ async def _lifespan(app):
     prune_task.cancel()
     disk_task.cancel()
     tier_refresh_task.cancel()
-    pr_merge_task.cancel()
     score_ingest_task.cancel()
     freepool_reconcile_task.cancel()
     fleet_alert_task.cancel()

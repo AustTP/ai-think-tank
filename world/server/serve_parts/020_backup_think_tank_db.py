@@ -2776,17 +2776,12 @@ _SEED_PROFILE_DEFAULTS = {
 def _is_postgres():
     # Same DSN resolution db_backend._dsn() gives every other caller: process
     # env first, then the repo .env. Local lazy import like the other
-    # db_backend call sites in this part. Aliased as _is_postgres_shared
-    # so later parts that shadowed this name historically can delegate
-    # (205's capture-based duplicate is gone; see its comment).
+    # db_backend call sites in this part.
     try:
         import db_backend as _dbm
         return _dbm.is_postgres()
     except Exception:
         return False
-
-
-_is_postgres_shared = _is_postgres
 
 
 def _pg_dsn():
