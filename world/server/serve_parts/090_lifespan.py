@@ -289,6 +289,7 @@ async def _lifespan(app):
     prune_task.cancel()
     disk_task.cancel()
     tier_refresh_task.cancel()
+    pr_merge_task.cancel()
     score_ingest_task.cancel()
     freepool_reconcile_task.cancel()
     fleet_alert_task.cancel()
