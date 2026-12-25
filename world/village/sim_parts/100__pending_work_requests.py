@@ -952,6 +952,14 @@ _CREDITS_NOTICE_KEY = '_credits_notice'
 _CARD_FAILURE_PREFIX = 'card_failure:'
 _CARD_FAILURE_KEY = '_card_failures'
 _CARD_FAILURE_DEDUP_MS = 30 * 60 * 1000
+# Operator veto-window notices (repeat-failure freezes) told the operator
+# 'no decision is required' every freeze -- and the generic dedup window is
+# 30 SECONDS, so a card whose verification spike kept timing out pushed the
+# same veto text to Telegram ~every 5 minutes for hours (19 pushes in 24h,
+# observed live 2026-12-25). A freeze is a self-resolving story: one notice
+# per title root per six hours. The health digest carries the detail.
+_VETO_NOTICE_KEY = '_veto_notices'
+_VETO_NOTICE_DEDUP_MS = 6 * 3600 * 1000
 
 
 def _queue_player_email(state, kind, subject, body_text, now_ms=None,
@@ -972,7 +980,10 @@ def _queue_player_email(state, kind, subject, body_text, now_ms=None,
     dedup_kind = kind
     dedup_ms = _EMAIL_DEDUP_MS
     combined = f'{subject or ""}\n{body_text or ""}'.lower()
-    if kind.startswith(_CARD_FAILURE_PREFIX):
+    if kind == 'operator_veto_window':
+        dedup_kind = _VETO_NOTICE_KEY
+        dedup_ms = _VETO_NOTICE_DEDUP_MS
+    elif kind.startswith(_CARD_FAILURE_PREFIX):
         dedup_kind = _CARD_FAILURE_KEY
         dedup_ms = _CARD_FAILURE_DEDUP_MS
     elif 'credit' in combined or 'budget' in combined:

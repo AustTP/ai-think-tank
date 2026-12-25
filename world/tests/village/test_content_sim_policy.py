@@ -143,6 +143,32 @@ class RosterAndStateTest(_Base):
             'another one', now_ms=t0 + 30 * 60 * 1000 + 1)
         self.assertIsNotNone(third)
 
+    def test_veto_notices_collapse_to_one_per_six_hours(self):
+        # Live 2026-12-25: a standing-maintenance card whose spike kept
+        # timing out froze on the same "unchanged failure" every cycle,
+        # and the veto-window notice rode the 30-SECOND generic dedup --
+        # the operator got the same Telegram text ~every 5 minutes for
+        # hours (19 pushes in 24h) for a message that says "no operator
+        # decision is required". Veto notices now share one six-hour
+        # window per the same contract as credits notices.
+        state = {}
+        t0 = 1_700_000_000_000
+        first = sim._queue_player_email(
+            state, 'operator_veto_window',
+            '[AI Think Tank] Operator veto window: X froze',
+            'the same failure recurred', now_ms=t0)
+        self.assertIsNotNone(first)
+        second = sim._queue_player_email(
+            state, 'operator_veto_window',
+            '[AI Think Tank] Operator veto window: X froze again',
+            'froze a second time', now_ms=t0 + 5 * 60 * 1000)
+        self.assertIsNone(second, '5 minutes later: still inside 6h')
+        third = sim._queue_player_email(
+            state, 'operator_veto_window',
+            '[AI Think Tank] Operator veto window: X froze again',
+            'froze a third time', now_ms=t0 + 6 * 3600 * 1000 + 1)
+        self.assertIsNotNone(third)
+
     def test_credits_notices_collapse_to_one_per_six_hours(self):
         # Operator request (2026-11-04): the free pool keeps work flowing
         # through a credits pause, so per-card pause/failure notices became
