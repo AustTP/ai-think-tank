@@ -77,8 +77,14 @@ class OwnerCustomerStamp(unittest.TestCase):
                      'status': 'active', 'budgetMonthUsd': 10.0,
                      'agents': ['a1']},
         }}
-        with mock.patch('serve.get_state_from_db',
-                        create=True, side_effect=lambda *a, **k: state), \
+        # The serve layer injects the resolver at boot (module boundary,
+        # CI-checked); the test injects it the same way, bound to the
+        # real bank binding.
+        with mock.patch.object(sim, '_owner_customer_resolver',
+                               create=True,
+                               side_effect=bank._pilot_customer_for_agent), \
+                mock.patch('serve.get_state_from_db',
+                           create=True, side_effect=lambda *a, **k: state), \
                 mock.patch('serve._db',
                            unittest.mock.MagicMock(side_effect=RuntimeError)):
             bank.pilot_customer_cache_invalidate()

@@ -546,9 +546,15 @@ def _owner_customer_for_assignee(agent_id):
     failure."""
     if not agent_id:
         return None
+    # The village layer never imports the bank (module boundary, CI):
+    # the serve layer injects the resolver at boot
+    # (_owner_customer_resolver), and an uninjected sim fails OPEN to
+    # unowned cards -- a mint is never lost over tenancy metadata.
+    resolver = globals().get('_owner_customer_resolver')
+    if not callable(resolver):
+        return None
     try:
-        from integrations.bank import _pilot_customer_for_agent
-        return _pilot_customer_for_agent(agent_id)
+        return resolver(agent_id)
     except Exception:
         return None
 

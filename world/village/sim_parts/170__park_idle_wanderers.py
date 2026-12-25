@@ -929,15 +929,21 @@ def _assign_due_item(state, pick, can_wake_off_duty, grid, doors, now_ms, task_i
             _allowed = {str(c) for c in (pick.get('collabCustomers') or [])
                         if isinstance(c, str) and c.strip()}
             _allowed.add(str(_owner_cid))
+            _resolve = globals().get('_owner_customer_resolver')
             _tenancy_ok = []
-            for cid in ordered:
-                try:
-                    from integrations.bank import _pilot_customer_for_agent
-                    bound = _pilot_customer_for_agent(cid)
-                except Exception:
-                    bound = None
-                if bound is None or str(bound) in _allowed:
-                    _tenancy_ok.append(cid)
+            if not callable(_resolve):
+                # Uninjected sim (tests, exotic embeds): no tenancy
+                # metadata available, fail OPEN to the full pool -- the
+                # board gate still hides foreign cards from renters.
+                _tenancy_ok = list(ordered)
+            else:
+                for cid in ordered:
+                    try:
+                        bound = _resolve(cid)
+                    except Exception:
+                        bound = None
+                    if bound is None or str(bound) in _allowed:
+                        _tenancy_ok.append(cid)
             if _tenancy_ok:
                 ordered = _tenancy_ok
             else:
