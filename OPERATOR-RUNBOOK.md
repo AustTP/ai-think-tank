@@ -1480,3 +1480,19 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   until the Jan 1 reset either way; from January the decisions lane stops
   paid OpenRouter spend at $0.10/month and serves the rest from the free
   pool. Code behavior unchanged -- the cap is env-only.
+- **OpenRouter budget ladder finalized (2026-12-25, operator directive)**:
+  the operator's rule for OpenRouter's prepaid account. Above a $5.00
+  balance, any tier may use OpenRouter. From $5.00 down to $0.10, only
+  sublow and JEV use it: every other band's paid pick pivots to Straitly
+  via `OPENROUTER_PIVOT_FLOOR_USD` (explicitly set to 5.00 in `.env`), and
+  sublow never spends. Below $0.10 the account stops entirely:
+  `OPENROUTER_CREDITS_WATCHDOG_FLOOR_USD` 0.50 -> 0.10 (the pause latch)
+  and `OPENROUTER_CREDITS_FREE_FLOOR_USD` 0.05 -> 0.10 (free routes stop
+  at the same stop; the laya/colab standby serves JEV). `JEV_SPEND_CAP_USD`
+  0.50 -> 0.00 = the decisions lane is UNCAPPED: it spends as much of the
+  overall budget as it needs; the binding stops are the provider's live
+  balance, the $0.10 account stop, and the $100 disaster caps. Code
+  defaults aligned (100 watchdog floor 0.10, 160 free floor 0.10);
+  `.env.template` documents the ladder. The Dec JEV ledger is at $0.5003,
+  but with the lane uncapped the paid slug (`z-ai/glm-5.3-flash`) leads
+  the chain again with the freepool as failover -- verified live.

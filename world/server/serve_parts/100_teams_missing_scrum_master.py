@@ -499,7 +499,7 @@ OPENROUTER_BALANCE_CRIT_USD = 5.0
 # balance is restored, resume the queued work automatically. No hourly
 # reminders. The watchdog never buys or tops up credits.
 OPENROUTER_CREDITS_WATCHDOG_FLOOR_USD = float(
-    _load_env().get('OPENROUTER_CREDITS_WATCHDOG_FLOOR_USD', '0.50') or 0.50)
+    _load_env().get('OPENROUTER_CREDITS_WATCHDOG_FLOOR_USD', '0.10') or 0.10)
 _CREDITS_WATCHDOG_STATE = {'low': False}
 _CREDITS_PAUSE = {'active': False, 'since': 0.0}
 # Durable across process restarts (2026-11-04): the server is kept alive by a

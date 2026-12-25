@@ -1224,16 +1224,18 @@ def _colab_standby_enabled():
 
 
 def _credits_free_floor():
-    """The balance at which even FREE OpenRouter routes stop and the
-    laya/colab standby takes over (operator directive, 2026-11-04). The paid
-    floor stays the credits watchdog's OPENROUTER_CREDITS_WATCHDOG_FLOOR_USD
-    ($3.00): paid stops there, free low/sublow keep serving, JEV stays usable
-    on the free pool until this floor, then laya serves."""
+    """The balance at which EVERY OpenRouter route (paid and free) stops
+    (operator directive, 2026-12-25): one stop for the whole account,
+    OPENROUTER_CREDITS_WATCHDOG_FLOOR_USD ($0.10). The free floor matches it
+    so nothing dials OpenRouter below the stop; below it the laya/colab
+    standby serves JEV. Budget ladder above the stop: above $5.00 balance
+    any tier uses OpenRouter; from $5.00 down only sublow and JEV do (the
+    pivot floor reroutes other bands to Straitly)."""
     try:
         return float(_load_env().get('OPENROUTER_CREDITS_FREE_FLOOR_USD',
-                                     '0.05') or 0.05)
+                                     '0.10') or 0.10)
     except (TypeError, ValueError):
-        return 0.05
+        return 0.10
 
 
 def _credits_remaining_cached():
