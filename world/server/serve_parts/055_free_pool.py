@@ -736,7 +736,12 @@ def _freepool_ready(ep, band):
     health = _freepool_health_state['endpoints'].get(ep['name']) or {}
     if isinstance(health, dict) and health.get('stale'):
         return False
-    if is_model_circuit_broken(f'@freepool:{band}:{ep["name"]}'):
+    # Read-only breaker peek (2026-12-25): is_model_circuit_broken's HALF_OPEN
+    # probe-slot side effect let a readiness POLL latch probing=True, which
+    # then excluded the endpoint from every later readiness poll with no dial
+    # ever running to clear it -- a permanent, silent freepool outage. Peek
+    # instead; only a real dial spends the probe slot.
+    if peek_model_circuit_broken(f'@freepool:{band}:{ep["name"]}'):
         return False
     now = time.time()
     with _free_pool_lock:
@@ -762,6 +767,57 @@ def _freepool_ready(ep, band):
         if ep['rpd'] and rpd.get('date') == _utc_today() and rpd.get('count', 0) >= ep['rpd']:
             return False
     return True
+
+
+def _freepool_not_ready_reason(ep, band):
+    """Which _freepool_ready check refuses this endpoint right now, as one
+    short token (or None when ready). Read-only mirror of _freepool_ready's
+    gates, for the status surface -- a ready=False endpoint with full quota
+    windows must be explainable without reading process memory. Never
+    raises; unknown shapes degrade to 'unknown'."""
+    try:
+        if _freepool_service_blocked(ep):
+            return 'policy-blocked'
+        is_gemini_auto = (ep['service'] == 'gemini'
+                          and (ep.get('model') or 'auto') == 'auto')
+        if ep.get('openrouter_free') and not _freepool_openrouter_free_model(band):
+            return 'no-openrouter-free-model'
+        if is_gemini_auto and not _freepool_gemini_model(band, ep):
+            return 'no-gemini-pick'
+        key_scope = (f"{ep['service']}:{ep['api_key_env']}"
+                     if ep.get('api_key_env') else ep['service'])
+        if ep.get('api_key_env') and not (_load_env().get(ep['api_key_env']) or '').strip():
+            return f'missing-key:{ep["api_key_env"]}'
+        if _api_key_is_broken(key_scope):
+            return 'key-broken'
+        _freepool_health_load()
+        health = _freepool_health_state['endpoints'].get(ep['name']) or {}
+        if isinstance(health, dict) and health.get('stale'):
+            return 'stale-pin'
+        if peek_model_circuit_broken(f'@freepool:{band}:{ep["name"]}'):
+            return 'circuit-open'
+        now = time.time()
+        with _free_pool_lock:
+            if now < (_free_pool_state['cooldown'].get(ep['name']) or 0.0):
+                return 'cooldown'
+            minute = _freepool_minute_bucket(now)
+            if ep['rpm']:
+                rpm = _free_pool_state['rpm'].get(ep['pool_key']) or {}
+                stamps = [t for t in (rpm.get('stamps') or []) if t > now - 60]
+                if len(stamps) >= ep['rpm']:
+                    return 'rpm-full'
+            if ep['tpm']:
+                tpm = _free_pool_state['tpm'].get(ep['pool_key']) or {}
+                if tpm.get('minute') == minute and tpm.get('tokens', 0) >= ep['tpm']:
+                    return 'tpm-full'
+            rpd = _free_pool_state['rpd'].get(ep['name']) or {}
+            if rpd.get('date') == _utc_today() and rpd.get('exhausted'):
+                return 'rpd-exhausted'
+            if ep['rpd'] and rpd.get('date') == _utc_today() and rpd.get('count', 0) >= ep['rpd']:
+                return 'rpd-full'
+        return None
+    except Exception:
+        return 'unknown'
 
 
 _FREE_POOL_KIND: contextvars.ContextVar = contextvars.ContextVar(
@@ -1288,6 +1344,12 @@ def _freepool_status():
                 entry['ready'] = _freepool_ready(ep, (cfg['bands'] or ['low'])[0])
             except Exception:
                 entry['ready'] = None
+            # Why-not-ready (2026-12-25): a ready=False entry with full quota
+            # windows and no cooldown is undiagnosable from this surface
+            # alone -- the live outage hid for hours behind exactly that
+            # shape. Name the refusing check explicitly.
+            entry['notReadyBecause'] = _freepool_not_ready_reason(
+                ep, (cfg['bands'] or ['low'])[0])
             first_band = (cfg['bands'] or ['low'])[0]
             if ep.get('openrouter_free'):
                 entry['chosen_model'] = _freepool_openrouter_free_model(first_band)

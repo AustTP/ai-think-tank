@@ -669,6 +669,22 @@ def is_model_circuit_broken(model_slug):
         return True  # still OPEN, cooldown not spent
 
 
+def peek_model_circuit_broken(model_slug):
+    """Read-only breaker view for readiness checks: True only while the
+    cooldown is still running. Never flips the HALF_OPEN probe slot -- a
+    readiness poll (free-pool picker, status surface) must not consume the
+    one-probe recovery slot that only a real dial may spend. Live 2026-12-25:
+    _freepool_ready used is_model_circuit_broken, whose probe-slot side
+    effect latched probing=True on every readiness poll after a cooldown
+    expired but before any dial ran, permanently excluding the endpoint and
+    emptying the JEV decision chain for hours (fail-closed news desk)."""
+    with _model_circuit_lock:
+        state = _model_circuit_state.get(model_slug)
+        if not state or state.get('open_until', 0) == 0:
+            return False  # CLOSED
+        return time.time() < state['open_until']  # OPEN only while cooling
+
+
 def record_model_result(model_slug, success):
     """Feed a call outcome back. In HALF_OPEN a probe SUCCESS closes the circuit
     (memory refreshed), a probe FAILURE re-opens it with a fresh cooldown."""

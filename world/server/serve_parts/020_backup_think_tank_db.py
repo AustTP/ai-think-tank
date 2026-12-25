@@ -1064,6 +1064,22 @@ async def _auto_failover_jev_if_gone(fresh, actor):
         return  # nothing to re-derive, or already pointing at the loopback standby
     if await asyncio.to_thread(_verify_decision_model_works_sync, current):
         return  # still available; leave the player's deliberate choice alone
+    # A @freepool route that merely has its breaker open is a TRANSIENT
+    # outage, not a disappearance: the cooldown restores it on its own, and
+    # the chain-build falls back meanwhile. Live 2026-12-25: the refresh saw
+    # the freepool decision slug circuit-broken for one window, swapped
+    # jev_model to a plain paid slug the spend gates were actively dropping,
+    # and left the decisions chain permanently empty. Only a STALE pin (the
+    # pinned model vanished from the provider's listing) is a real loss.
+    if isinstance(current, str) and current.startswith('@freepool:'):
+        try:
+            name = current.split(':')[-1]
+            _freepool_health_load()
+            health = (_freepool_health_state['endpoints'].get(name) or {})
+            if not (isinstance(health, dict) and health.get('stale')):
+                return  # transient breaker/cooldown; leave the deliberate choice
+        except Exception:
+            return  # cannot prove the loss; never swap on uncertainty
     for slug in _decision_model_chain():
         if slug == current or '://' in slug:
             continue

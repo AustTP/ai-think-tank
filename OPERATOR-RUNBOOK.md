@@ -1450,3 +1450,27 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   server-local). Actions logged: `pr_merge_review_requested`,
   `pr_merge_approved`, `pr_merge_deferred`, `pr_merged`,
   `pr_merge_failed`. Book: `pr_merge_book` in `settings`.
+- **JEV decisions outage: freepool breaker latch + auto-failover clobber
+  (2026-12-25)**: from ~10:33 to 15:36 the news desk, grading, triage and
+  every other JEV decision failed closed ("no decision model available:
+  spend gate active and no standby/freepool route"), ~40 items dropped.
+  Three stacked causes: (1) the `__jev__` lane hit its monthly cap
+  (`JEV_SPEND_CAP_USD`, $0.50; month-to-date $0.5003), which drops every
+  plain paid slug from the chain -- by design, resets Jan 1; (2) the
+  10:47 model-tiers refresh auto-failover saw the freepool decision slug
+  (@freepool:low:numes-deepseek-v4.1-flash) circuit-broken for one window,
+  declared it "gone", and rewrote `jev_model` to `gemini-4-carbon`, a paid
+  slug the cap was actively dropping -- it now spares a @freepool route
+  unless the endpoint's pin is STALE (real disappearance), 020; (3) the
+  stuck circuit: `_freepool_ready` called `is_model_circuit_broken`,
+  whose HALF_OPEN probe-slot side effect latched probing=True on
+  readiness POLLS with no dial ever running to clear it -- every free
+  endpoint became permanently unpickable. Fix: read-only
+  `peek_model_circuit_broken` for readiness checks (130), real dials
+  still spend the probe slot; `/api/free-pool-policy` status entries now
+  carry `notReadyBecause` naming the refusing check. Tests:
+  `tests/server/test_freepool_circuit_peek.py`. Restart cleared the
+  latched state; the next pass judged 8/8 across three freepool
+  endpoints. NOTE for the operator: the JEV lane runs freepool-only
+  until the Jan 1 ledger reset; the $0.50/month cap is undersized for
+  ~25k decisions/day -- raise it in .env if paid JEV should serve.
