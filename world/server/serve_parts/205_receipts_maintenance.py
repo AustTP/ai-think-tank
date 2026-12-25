@@ -25,10 +25,12 @@ import time
 
 
 def _is_postgres():
-    try:
-        return bool(_db_backend_mod and _db_backend_mod.is_postgres())
-    except Exception:
-        return False
+    # The parts share one namespace: this definition SHADOWED 020's
+    # lazy-importing helper with a part-exec-time module capture, so a
+    # test (or any runtime) patching sys.modules['db_backend'] after
+    # boot was invisible (CI red since 2026-12-24 17:32). Delegate to
+    # 020's shared helper instead: one implementation, one behavior.
+    return _is_postgres_shared()
 
 
 def _month_bounds(prefix):
