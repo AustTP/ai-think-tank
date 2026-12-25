@@ -39,14 +39,19 @@ without review.
 5. **CI is the first reviewer.** `.github/workflows/ci.yml` runs the
    test suite, a flake8 gate, and a secret scan (gitleaks) against
    every PR. A red CI run is a request for changes, not a discussion.
-6. **Review.** The maintainer reviews every PR; reviews may be assisted
-   by the repository's own agents, but a human merges. Expect:
-   - correctness and test coverage questions,
-   - style-alignment requests (see above),
-   - a preference for the smallest change that fixes the problem.
-7. **Merge.** Squash-merged to `main` with a message that says what and
-   why in one line, details in the body. The change is then deployed by
-   the operator's pipeline; deployment is not part of the PR process.
+6. **Review and merge.** A repository agent (the chief of staff) is the
+   approval chain: every green PR gets a review card, and a sound PR is
+   approved internally. The tank merges its own approved PRs (squash,
+   branch deleted) -- the operator is not a required approver. Two
+   standing gates apply to every merge:
+   - **One-hour minimum notice**: at least an hour passes between the
+     approval and the merge, so any reviewer has a window to object.
+   - **Merge window**: merges never land during operator work hours
+     (default 08:00-18:00 server-local time). Approved PRs queue and
+     merge in the quiet.
+   CI going red after approval cancels the merge until it is green
+   again. The change is then deployed by the operator's pipeline;
+   deployment is not part of the PR process.
 
 ## Reporting security problems
 

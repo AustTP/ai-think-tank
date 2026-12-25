@@ -1,0 +1,252 @@
+"""PR merge-window manager (2026-12-25, operator directive).
+
+The operator is NOT a required approver for public-repo pull requests.
+The tank's own approval chain reviews and approves a PR (chief of
+staff), and the tank merges it itself -- subject to three gates:
+
+1. CI green on the PR head (GitHub's required checks).
+2. At least one hour between the internal approval and the merge (the
+   operator's minimum notice; the approval timestamp starts the clock).
+3. The merge happens OUTSIDE operator work hours (default 08:00-18:00
+   server-local time; OPERATOR_WORK_HOURS_START / _END override).
+
+A PR that is green but unapproved gets a review card for the chief of
+staff, minted once per PR (the book remembers). Merges are squash with
+branch deletion, logged as `pr_merged` with the PR number and title.
+"""
+import asyncio
+import json
+import os
+import subprocess
+import time
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+# The operator's minimum notice: approval -> merge must span at least
+# this long, so a same-instant approve+merge is impossible even at 2am.
+_PR_MERGE_NOTICE_S = 60 * 60
+
+# The chief of staff reviews and approves; the sweep mints their card.
+_PR_REVIEWER_AGENT = 'theo'
+
+# One sweep per ~10 minutes is plenty: the gates are hourly/overnight.
+_PR_MERGE_SWEEP_INTERVAL_S = 600
+
+_BOOK_KEY = 'pr_merge_book'
+
+
+def _pr_book():
+    try:
+        raw = _get_setting(_BOOK_KEY, '{}')
+        book = json.loads(raw) if isinstance(raw, str) else {}
+        return book if isinstance(book, dict) else {}
+    except Exception:
+        return {}
+
+
+def _pr_save_book(book):
+    _set_setting(_BOOK_KEY, json.dumps(book))
+
+
+def _pr_work_hours_bounds():
+    """(start_hour_float, end_hour_float) in server-local time."""
+    try:
+        start = float(os.environ.get('OPERATOR_WORK_HOURS_START') or 8)
+        end = float(os.environ.get('OPERATOR_WORK_HOURS_END') or 18)
+    except (TypeError, ValueError):
+        return 8.0, 18.0
+    start = min(24.0, max(0.0, start))
+    end = min(24.0, max(0.0, end))
+    if end <= start:
+        # Degenerate config: treat the whole day as work hours (never
+        # merge) rather than guessing an inverse window.
+        return 0.0, 24.0
+    return start, end
+
+
+def _pr_in_work_hours(now=None):
+    """True when a merge would land inside operator work hours. Work
+    hours are the operator's working day in server-local time; merges
+    are deferred to the overnight/weekend-adjacent quiet."""
+    # The parts share one namespace where `datetime` is the MODULE
+    # (other parts do `import datetime`); use the class explicitly.
+    dt = datetime.datetime.fromtimestamp(
+        now if now is not None else time.time())
+    start, end = _pr_work_hours_bounds()
+    hour = dt.hour + dt.minute / 60.0
+    return start <= hour < end
+
+
+def _gh(argv, timeout=30):
+    """The one subprocess seam (tests stub this). argv list, no shell."""
+    return subprocess.run(['gh'] + argv, capture_output=True,
+                          timeout=timeout)
+
+
+def _pr_list_open():
+    """Open PRs with their CI rollup, or [] on any failure (a broken gh
+    invocation defers to the next sweep, never crashes the loop)."""
+    proc = _gh(['pr', 'list', '--json', 'number,title,statusCheckRollup'])
+    if proc.returncode != 0:
+        return []
+    try:
+        rows = json.loads(proc.stdout.decode())
+    except (ValueError, UnicodeDecodeError):
+        return []
+    return [r for r in rows
+            if isinstance(r, dict) and isinstance(r.get('number'), int)]
+
+
+def _pr_ci_green(pr):
+    rollup = pr.get('statusCheckRollup')
+    if not isinstance(rollup, list) or not rollup:
+        return False  # no checks recorded: not provably green
+    return all(
+        isinstance(c, dict) and str(c.get('state') or '').upper()
+        in ('SUCCESS', 'NEUTRAL')
+        for c in rollup)
+
+
+def _pr_merge_decision(pr, book, now=None):
+    """('merge'|'announce'|'wait:<reason>'|'skip') for one open PR."""
+    number = pr['number']
+    approved_at = (book.get('approved') or {}).get(str(number))
+    if approved_at is None:
+        if _pr_ci_green(pr):
+            return 'announce'
+        return 'skip'  # red or pending CI: nothing to do this sweep
+    age = (now if now is not None else time.time()) - float(approved_at)
+    if age < _PR_MERGE_NOTICE_S:
+        return f'wait:notice {int(_PR_MERGE_NOTICE_S - age)}s'
+    if _pr_in_work_hours(now):
+        return 'wait:work-hours'
+    if not _pr_ci_green(pr):
+        return 'wait:ci-red-since-approval'
+    return 'merge'
+
+
+def _pr_mint_review_card(number, title, book):
+    """One review card per PR for the chief of staff (the book's
+    `announced` map keeps the sweep from re-minting every 10 minutes)."""
+    announced = book.setdefault('announced', {})
+    if announced.get(str(number)):
+        return False
+    try:
+        sim.queue_work({}, [{
+            'title': f'Review PR #{number}: {str(title)[:80]}',
+            'instructions': (
+                'Review pull request #%d on AustTP/ai-think-tank '
+                '(`gh pr view %d` / `gh pr diff %d`). You are the '
+                'approval chain for public-repo merges: check the diff '
+                'against the codebase standards, run the reasoning, and '
+                'if it is sound approve it via POST '
+                '/api/ops/pr/%d/approve (the merge then waits out the '
+                "operator's one-hour notice and the work-hours window). "
+                'If it is not sound, close the PR or request changes and '
+                'log why.' % (number, number, number, number)),
+            'room': 'observatory',
+            'taskType': 'report',
+            'deliverable': 'report',
+            'assignedTo': _PR_REVIEWER_AGENT,
+        }])
+    except Exception:
+        return False
+    announced[str(number)] = time.time()
+    return True
+
+
+async def _pr_merge_sweep():
+    """One pass over open PRs: announce for review, and merge what has
+    cleared approval + notice + the work-hours window. Every state
+    transition is logged; failures defer to the next sweep."""
+    book = _pr_book()
+    changed = False
+    for pr in _pr_list_open():
+        number, title = pr['number'], str(pr.get('title') or '')
+        decision = _pr_merge_decision(pr, book)
+        if decision == 'announce':
+            if _pr_mint_review_card(number, title, book):
+                changed = True
+                try:
+                    log_action('theo', 'pr_merge_review_requested',
+                               {'pr': number, 'title': title[:120]},
+                               authorized=True)
+                except Exception:
+                    pass
+        elif decision == 'merge':
+            proc = _gh(['pr', 'merge', str(number), '--squash',
+                        '--delete-branch'], timeout=120)
+            if proc.returncode == 0:
+                approved = book.get('approved') or {}
+                approved.pop(str(number), None)
+                announced = book.get('announced') or {}
+                announced.pop(str(number), None)
+                book['approved'], book['announced'] = approved, announced
+                changed = True
+                try:
+                    log_action('theo', 'pr_merged',
+                               {'pr': number, 'title': title[:120]},
+                               authorized=True)
+                except Exception:
+                    pass
+            else:
+                try:
+                    log_action('theo', 'pr_merge_failed',
+                               {'pr': number,
+                                'stderr': proc.stderr.decode()[:200]},
+                               authorized=True)
+                except Exception:
+                    pass
+        elif decision.startswith('wait:'):
+            try:
+                log_action('theo', 'pr_merge_deferred',
+                           {'pr': number, 'reason': decision[5:]},
+                           authorized=True)
+            except Exception:
+                pass
+    if changed:
+        _pr_save_book(book)
+
+
+async def _pr_merge_loop():
+    while True:
+        try:
+            await _pr_merge_sweep()
+        except Exception:
+            pass  # a sweep failure never takes the loop down
+        await asyncio.sleep(_PR_MERGE_SWEEP_INTERVAL_S)
+
+
+@app.post('/api/ops/pr/{number}/approve')
+async def pr_merge_approve(number: int, request: Request):
+    """The approval chain's verdict on one PR (chief of staff or the
+    operator). The timestamp recorded here starts the operator's
+    one-hour notice; the merge sweep does the rest."""
+    from serve import SESSION_COOKIE_NAME, verify_session
+    from serve import _is_admin as _serve_is_admin
+    agent_id = request.headers.get('X-Agent-Key')
+    actor = None
+    if agent_id:
+        state = _state_begin()
+        try:
+            if state and _serve_is_admin(state, agent_id):
+                actor = agent_id
+        finally:
+            _state_abort()
+    if actor is None and verify_session(
+            request.cookies.get(SESSION_COOKIE_NAME)):
+        actor = 'player'
+    if actor is None:
+        return JSONResponse({'error': 'Unauthorized'}, status_code=401)
+    book = _pr_book()
+    book.setdefault('approved', {})[str(number)] = time.time()
+    _pr_save_book(book)
+    try:
+        log_action(actor, 'pr_merge_approved', {'pr': number},
+                   authorized=True)
+    except Exception:
+        pass
+    return JSONResponse({'ok': True, 'pr': number,
+                         'note': 'merge waits out the one-hour notice '
+                                 'and the work-hours window'})

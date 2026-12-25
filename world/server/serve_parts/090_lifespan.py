@@ -100,6 +100,10 @@ async def _lifespan(app):
     prune_task = asyncio.create_task(_log_prune_loop())
     disk_task = asyncio.create_task(_disk_hygiene_loop())
     tier_refresh_task = asyncio.create_task(_model_tier_refresh_loop())
+    # The tank merges its own public-repo PRs through the approval
+    # chain + notice + work-hours window (2026-12-25, operator
+    # directive: the operator is not a required approver).
+    pr_merge_task = asyncio.create_task(_pr_merge_loop())
     # Pinned free-endpoint freshness (operator, 2026-12-14): one pass shortly
     # after boot (the tier sweep's first pass is 6h out), then alongside the
     # sweep cadence.

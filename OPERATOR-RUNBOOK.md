@@ -1438,3 +1438,15 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   server (HTTP/`_state_begin` in-process); a helper script in its own
   process writes to the DB but the running server's cache neither sees
   nor keeps it.
+- **PR merge-window manager (2026-12-25, operator directive)**: the
+  operator is no longer a required approver for public-repo PRs. The
+  tank's approval chain (theo, chief of staff) reviews each green PR
+  (a review card is minted once per PR) and approves via
+  `POST /api/ops/pr/{n}/approve`. The merge sweep
+  (`396_pr_merge_window.py`, every 10 min) merges approved PRs only
+  when CI is green, at least one hour has passed since approval (the
+  operator's minimum notice), and the time is OUTSIDE operator work
+  hours (`OPERATOR_WORK_HOURS_START`/`_END`, default 08:00-18:00
+  server-local). Actions logged: `pr_merge_review_requested`,
+  `pr_merge_approved`, `pr_merge_deferred`, `pr_merged`,
+  `pr_merge_failed`. Book: `pr_merge_book` in `settings`.

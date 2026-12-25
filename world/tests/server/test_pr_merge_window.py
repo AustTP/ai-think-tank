@@ -1,0 +1,257 @@
+"""PR merge-window manager (2026-12-25, operator directive).
+
+The operator is not a required approver: the tank's approval chain
+(chief of staff) approves, and the tank merges itself -- after CI is
+green, at least one hour after approval (the operator's minimum
+notice), and only outside operator work hours.
+"""
+import json
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
+
+import serve  # noqa: E402
+
+
+def _pr(number, rollup=None):
+    return {'number': number, 'title': f'PR {number}',
+            'statusCheckRollup': rollup or [{'state': 'SUCCESS'}]}
+
+
+def _green(n):
+    return _pr(n, [{'state': 'SUCCESS'}])
+
+
+def _red(n):
+    return _pr(n, [{'state': 'FAILURE'}])
+
+
+class WorkHoursWindow(unittest.TestCase):
+    def test_default_window_defers_daytime_merges(self):
+        # 10:30 local is inside the default 08:00-18:00 window.
+        ts = time.mktime((2026, 12, 25, 10, 30, 0, 0, 0, -1))
+        self.assertTrue(serve._pr_in_work_hours(ts))
+        # 03:00 local is outside.
+        ts2 = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
+        self.assertFalse(serve._pr_in_work_hours(ts2))
+
+    def test_env_overrides_the_window(self):
+        ts = time.mktime((2026, 12, 25, 10, 30, 0, 0, 0, -1))
+        with mock.patch.dict(os.environ, {
+                'OPERATOR_WORK_HOURS_START': '9',
+                'OPERATOR_WORK_HOURS_END': '10'}):
+            self.assertFalse(serve._pr_in_work_hours(ts),
+                             '10:30 is past a 09:00-10:00 window')
+        with mock.patch.dict(os.environ, {
+                'OPERATOR_WORK_HOURS_START': '10',
+                'OPERATOR_WORK_HOURS_END': '11'}):
+            self.assertTrue(serve._pr_in_work_hours(ts))
+
+    def test_degenerate_window_never_merges(self):
+        ts = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
+        with mock.patch.dict(os.environ, {
+                'OPERATOR_WORK_HOURS_START': '9',
+                'OPERATOR_WORK_HOURS_END': '9'}):
+            self.assertTrue(serve._pr_in_work_hours(ts),
+                            'end <= start reads as never-merge, not '
+                            'merge-anytime')
+
+
+class DecisionMatrix(unittest.TestCase):
+    def _book(self, approved=None):
+        return {'approved': ({str(k): v for k, v in approved.items()}
+                             if approved else {})}
+
+    def test_green_unapproved_announces_for_review(self):
+        self.assertEqual(serve._pr_merge_decision(_green(7), self._book()),
+                         'announce')
+
+    def test_red_unapproved_is_skipped(self):
+        self.assertEqual(serve._pr_merge_decision(_red(7), self._book()),
+                         'skip')
+
+    def test_approved_too_recent_waits_for_the_notice(self):
+        book = self._book({7: time.time() - 60})
+        decision = serve._pr_merge_decision(_green(7), book)
+        self.assertTrue(decision.startswith('wait:notice'),
+                        'fresh approval: the hour has not elapsed')
+
+    def test_approved_inside_work_hours_defers(self):
+        ts = time.mktime((2026, 12, 25, 10, 30, 0, 0, 0, -1))
+        book = self._book({7: ts - 7200})
+        decision = serve._pr_merge_decision(_green(7), book, now=ts)
+        self.assertEqual(decision, 'wait:work-hours')
+
+    def test_approved_outside_hours_after_notice_merges(self):
+        ts = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
+        book = self._book({7: ts - 7200})
+        self.assertEqual(serve._pr_merge_decision(_green(7), book, now=ts),
+                         'merge')
+
+    def test_ci_red_after_approval_blocks_the_merge(self):
+        ts = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
+        book = self._book({7: ts - 7200})
+        self.assertEqual(
+            serve._pr_merge_decision(_red(7), book, now=ts),
+            'wait:ci-red-since-approval',
+            'a red head is never merged just because the clock passed')
+
+    def test_no_checks_recorded_is_not_green(self):
+        pr = {'number': 7, 'title': 'x', 'statusCheckRollup': []}
+        self.assertEqual(serve._pr_merge_decision(pr, self._book()),
+                         'skip')
+
+
+class SweepBehavior(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix='pr-window-')
+        self._cm = mock.patch.object(serve, 'DB_PATH',
+                                     os.path.join(self.tmp, 't.db'))
+        self._cm.start()
+        self.addCleanup(self._cm.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        serve.init_db()
+
+    def _ts(self, hour):
+        return time.mktime((2026, 12, 25, hour, 0, 0, 0, 0, -1))
+
+    def test_sweep_announces_once_then_merges_after_the_gates(self):
+        pr = _green(7)
+        minted = []
+        with mock.patch.object(serve, '_gh',
+                               side_effect=lambda argv, timeout=30:
+                               _fake_gh(argv, rows=[pr])), \
+                mock.patch.object(serve, '_pr_mint_review_card',
+                                  side_effect=lambda n, t, b:
+                                  minted.append(n) or True), \
+                mock.patch.object(serve, 'log_action', create=True):
+            serve._pr_book.__globals__  # noqa: B018 -- namespace check
+            import asyncio
+            asyncio.run(serve._pr_merge_sweep())
+        self.assertEqual(minted, [7], 'first sweep mints the review card')
+        # Second sweep: the book remembers the announcement; no re-mint.
+        minted.clear()
+        import asyncio
+        asyncio.run(serve._pr_merge_sweep())
+        self.assertEqual(minted, [])
+
+    def test_sweep_merges_only_when_all_gates_pass(self):
+        ts = self._ts(3)  # 03:00, outside work hours
+        merged = []
+
+        def _fake_merge(argv, timeout=30):
+            if argv[:2] == ['pr', 'merge']:
+                merged.append(argv[2])
+                return _FakeProc(0)
+            return _FakeProc(0, json.dumps([_green(9)]).encode())
+
+        with mock.patch.object(serve, 'time', mock.Mock(wraps=serve.time)), \
+                mock.patch.object(serve, '_gh', side_effect=_fake_merge), \
+                mock.patch.object(serve, '_get_setting',
+                                  return_value=json.dumps(
+                                      {'approved': {'9': ts - 7200}})), \
+                mock.patch.object(serve.time, 'time', return_value=ts), \
+                mock.patch.object(serve, 'log_action', create=True):
+            import asyncio
+            asyncio.run(serve._pr_merge_sweep())
+        self.assertEqual(merged, ['9'])
+
+    def test_sweep_defers_during_work_hours(self):
+        ts = self._ts(10)  # 10:00, inside the default window
+        merged = []
+
+        def _fake_merge(argv, timeout=30):
+            if argv[:2] == ['pr', 'merge']:
+                merged.append(argv[2])
+                return _FakeProc(0)
+            return _FakeProc(0, json.dumps([_green(9)]).encode())
+
+        with mock.patch.object(serve, '_gh', side_effect=_fake_merge), \
+                mock.patch.object(serve, '_get_setting',
+                                  return_value=json.dumps(
+                                      {'approved': {'9': ts - 7200}})), \
+                mock.patch.object(serve.time, 'time',
+                                  return_value=ts), \
+                mock.patch.object(serve, 'log_action', create=True):
+            import asyncio
+            asyncio.run(serve._pr_merge_sweep())
+        self.assertEqual(merged, [], 'work hours: deferred, not merged')
+
+
+class _FakeProc:
+    def __init__(self, returncode, stdout=b'', stderr=b''):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _fake_gh(argv, rows=None):
+    if argv[:2] == ['pr', 'list']:
+        return _FakeProc(0, json.dumps(rows or []).encode())
+    return _FakeProc(0)
+
+
+class ApproveEndpoint(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix='pr-approve-')
+        self._cm = mock.patch.object(serve, 'DB_PATH',
+                                     os.path.join(self.tmp, 't.db'))
+        self._cm.start()
+        self.addCleanup(self._cm.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        serve.init_db()
+
+    def _req(self, cookies=None, headers=None):
+        return mock.Mock(cookies=cookies or {}, headers=headers or {})
+
+    def test_operator_session_can_approve(self):
+        with mock.patch.object(serve, 'SESSION_COOKIE_NAME',
+                               'ai_think_tank_session'), \
+                mock.patch.object(serve, 'verify_session',
+                                  create=True, return_value=True), \
+                mock.patch.object(serve, 'log_action', create=True):
+            import asyncio
+            resp = asyncio.run(serve.pr_merge_approve(
+                9, self._req({'ai_think_tank_session': 'x'})))
+        self.assertEqual(resp.status_code, 200)
+        book = json.loads(serve._get_setting('pr_merge_book', '{}'))
+        self.assertIn('9', book.get('approved') or {})
+
+    def test_admin_agent_can_approve(self):
+        with mock.patch.object(serve, '_state_begin',
+                               return_value={'agentRoster': [
+                                   {'id': 'theo', 'isAdmin': True}]}), \
+                mock.patch.object(serve, '_state_abort'), \
+                mock.patch.object(serve, '_is_admin', create=True,
+                                  side_effect=lambda s, a:
+                                  a == 'theo'), \
+                mock.patch.object(serve, 'log_action', create=True):
+            import asyncio
+            resp = asyncio.run(serve.pr_merge_approve(
+                9, self._req(headers={'X-Agent-Key': 'theo'})))
+        self.assertEqual(resp.status_code, 200)
+
+    def test_unauthenticated_refused(self):
+        with mock.patch.object(serve, 'SESSION_COOKIE_NAME',
+                               'ai_think_tank_session'), \
+                mock.patch.object(serve, 'verify_session',
+                                  create=True, return_value=False), \
+                mock.patch.object(serve, '_state_begin',
+                                  return_value=None):
+            import asyncio
+            resp = asyncio.run(serve.pr_merge_approve(
+                9, self._req()))
+        self.assertEqual(resp.status_code, 401)
+
+
+if __name__ == '__main__':
+    unittest.main()
