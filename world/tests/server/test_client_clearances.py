@@ -331,6 +331,36 @@ class TaskScope(unittest.TestCase):
                  return_value=(set(), set())):
             self.assertFalse(serve._may_see_task({}, 'a1', task))
 
+    def test_collab_card_visible_to_every_participant(self):
+        # Slice 3 (2026-12-24): a cross-renter collab card names every
+        # participating customer; their workers see it, other renters
+        # still do not.
+        task = {'ownerCustomer': 'acme', 'collabCustomers': ['beta'],
+                'title': 'Joint sweep'}
+        with unittest.mock.patch.object(
+                bank, '_pilot_customer_for_agent',
+                side_effect=lambda aid: {'a1': 'acme', 'b1': 'beta',
+                                         'c1': 'gamma'}.get(aid)):
+            self.assertTrue(serve._may_see_task({}, 'a1', task),
+                            'the owner sees the collab card')
+            self.assertTrue(serve._may_see_task({}, 'b1', task),
+                            'the collab partner sees it')
+            self.assertFalse(serve._may_see_task({}, 'c1', task),
+                             'a non-participating renter never sees it')
+
+    def test_collab_only_card_has_no_single_owner(self):
+        # A card can be collab-only (no ownerCustomer): every named
+        # customer's workers see it; the tank's unbound staff do too.
+        task = {'collabCustomers': ['beta', 'gamma']}
+        with unittest.mock.patch.object(
+                bank, '_pilot_customer_for_agent',
+                side_effect=lambda aid: {'a1': 'acme', 'b1': 'beta',
+                                         'c1': 'gamma'}.get(aid)):
+            self.assertTrue(serve._may_see_task({}, 'b1', task))
+            self.assertTrue(serve._may_see_task({}, 'c1', task))
+            self.assertFalse(serve._may_see_task({}, 'a1', task),
+                             'an uninvolved renter never sees it')
+
 
 class MeetingStaffing(unittest.TestCase):
     """A meeting over client material is staffed only by cleared agents
