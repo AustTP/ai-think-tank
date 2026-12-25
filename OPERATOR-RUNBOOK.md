@@ -1474,3 +1474,9 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   endpoints. NOTE for the operator: the JEV lane runs freepool-only
   until the Jan 1 ledger reset; the $0.50/month cap is undersized for
   ~25k decisions/day -- raise it in .env if paid JEV should serve.
+- **JEV lane cap lowered to $0.10/month (2026-12-25, operator directive)**:
+  `JEV_SPEND_CAP_USD` 0.50 -> 0.10 in `.env` (and `.env.template`). The
+  December ledger is already at $0.5003, so the lane stays freepool-only
+  until the Jan 1 reset either way; from January the decisions lane stops
+  paid OpenRouter spend at $0.10/month and serves the rest from the free
+  pool. Code behavior unchanged -- the cap is env-only.
