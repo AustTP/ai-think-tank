@@ -2499,6 +2499,8 @@ def _state_lock_recover_leaked():
 # interrupted -- long legitimate holds (a big save pass) are allowed; only
 # the diagnosis is recorded.
 _STATE_LOCK_WATCHDOG_LOGGED_AT = {'at': 0.0}
+# One Telegram page per 30 minutes per hold episode (2026-12-26 postmortem).
+_STATE_LOCK_HOLD_ALERT = {'at': 0.0}
 
 
 def _state_lock_watchdog_loop():
@@ -2531,6 +2533,28 @@ def _state_lock_watchdog_loop():
                        authorized=True)
         except Exception:
             pass
+        # Player page (2026-12-26 overnight postmortem): the 02:59 lock
+        # leak held _STATE_LOCK for 3h45m while every other watchdog was
+        # blind, and this loop's single log row was the only trace. A heavy
+        # pass never legitimately holds the lock past ~5 minutes; past 15
+        # minutes page the operator (deduped to one Telegram message per
+        # 30 minutes per hold episode). Best-effort: a send failure must
+        # never take this thread down.
+        if held_for > 900:
+            try:
+                _alert_at = float(_STATE_LOCK_HOLD_ALERT.get('at') or 0.0)
+                if time.time() - _alert_at > 1800:
+                    _STATE_LOCK_HOLD_ALERT['at'] = time.time()
+                    from integrations.notify import send_player_telegram_sync
+                    send_player_telegram_sync(
+                        '[AI Think Tank] state lock wedged',
+                        f'_STATE_LOCK has been held by {holder_name!r} for '
+                        f'{held_for:.0f}s. Writers are timing out every '
+                        f'{_STATE_LOCK_TIMEOUT_S}s; the sim and the task '
+                        f'lifecycle are frozen until the holder exits or the '
+                        f'service restarts.')
+            except Exception as e:
+                print(f'[state-lock] player page failed: {e}', flush=True)
 
 
 def _ensure_state_lock_watchdog():

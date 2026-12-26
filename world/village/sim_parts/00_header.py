@@ -134,6 +134,21 @@ _PASS_HELD_SINCE = 0.0
 _PASS_SKIP_LOGGED = False
 _PASS_FORCE_AFTER_S = 600
 
+# Pass-error streak (2026-12-26 overnight postmortem): a wedge that makes
+# EVERY pass fail (the _pr_mint_review_card lock leak froze the tank 3h45m
+# on 2026-12-25 with the watchdog silent) produces no successful tick, so
+# _LAST_TICK_WALL_EPOCH goes stale -- but the watchdog skips the staleness
+# check while the tank is dormant, which is exactly when a silent wedge is
+# most likely. The sim loop stamps consecutive failed passes here; the
+# watchdog treats a streak >= 5 as a wedge even while dormant.
+_SIM_LOOP_HEALTH = {'error_streak': 0, 'last_error_at': 0.0}
+
+# One-shot flag: the sim heartbeat's write failure prints exactly once per
+# process (2026-12-26 postmortem -- a fully silent EPERM on the heartbeat
+# replace left the external watchdog blind and restart-looping with no
+# diagnostic anywhere).
+_HEARTBEAT_WRITE_FAILED_LOGGED = False
+
 # Sim-loop failure event (R6 escalation ladder), stamped by serve's watchdog
 # thread and consumed ONCE by the next non-dormant _sim_loop_pass (clear-on-read,
 # inside the single read-modify-write -- the watchdog thread must never touch

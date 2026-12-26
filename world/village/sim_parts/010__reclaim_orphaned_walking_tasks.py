@@ -720,9 +720,15 @@ async def _sim_loop():
             continue
         try:
             await asyncio.to_thread(_sim_loop_pass)
+            # A clean pass (worked, skipped, or dormant) clears the streak:
+            # only CONSECUTIVE failures count toward the watchdog's
+            # error-storm signal.
+            _SIM_LOOP_HEALTH['error_streak'] = 0
         except _SimCancelledError:
             raise
         except BaseException as e:
+            _SIM_LOOP_HEALTH['error_streak'] += 1
+            _SIM_LOOP_HEALTH['last_error_at'] = time.time()
             print(f'[sim] loop error: {e!r}', flush=True)
         # Drain any queued player emails OUTSIDE the tick (its own thread) so a
         # slow SMTP round-trip never stalls the think tank tick. Best-effort -- the
@@ -1124,7 +1130,15 @@ def _write_sim_heartbeat(state, phase=''):
     Written at each phase stamp, so a heavy pass stays fresh; a genuinely
     wedged pass stops writing. Best-effort: a full or read-only /tmp must
     never take down the sim. Path override is for tests/other installs.
+
+    2026-12-26 postmortem: the failure here is FULLY silent, and silence
+    hid a dead heartbeat for 30 minutes -- the file had been left
+    root-owned in sticky /tmp by an earlier root-running process, so every
+    os.replace from the (uid 1001) tank failed EPERM and the external
+    sim-watchdog ran toward a restart loop with no diagnostic anywhere.
+    Print the FIRST failure per process; stay quiet afterwards.
     """
+    global _HEARTBEAT_WRITE_FAILED_LOGGED
     try:
         import json as _json
         import os as _os
@@ -1144,10 +1158,15 @@ def _write_sim_heartbeat(state, phase=''):
                 handle.write(payload)
             _os.replace(tmp, path)
         finally:
-            if _os.path.exists(tmp):
+            try:
                 _os.unlink(tmp)
-    except Exception:
-        pass
+            except OSError:
+                pass
+    except Exception as e:
+        if not _HEARTBEAT_WRITE_FAILED_LOGGED:
+            _HEARTBEAT_WRITE_FAILED_LOGGED = True
+            print(f'[sim] heartbeat write failed (once per process): '
+                  f'{type(e).__name__}: {e}', flush=True)
 
 
 def _tick_phase_stamp(state, name):

@@ -168,26 +168,41 @@ def _pr_mint_review_card(number, title, book):
         # begin/mutate/save contract every state writer follows).
         from serve import _state_begin, _state_abort, save_state_to_db
         state = _state_begin()
-        if not state:
-            return False
-        sim.queue_work(state, [{
-            'title': f'Review PR #{number}: {str(title)[:80]}',
-            'instructions': (
-                'Review pull request #%d on AustTP/ai-think-tank '
-                '(`gh pr view %d` / `gh pr diff %d`). You are the '
-                'approval chain for public-repo merges: check the diff '
-                'against the codebase standards, run the reasoning, and '
-                'if it is sound approve it via POST '
-                '/api/ops/pr/%d/approve (the merge then waits out the '
-                "operator's one-hour notice and the work-hours window). "
-                'If it is not sound, close the PR or request changes and '
-                'log why.' % (number, number, number, number)),
-            'room': 'observatory',
-            'taskType': 'report',
-            'deliverable': 'report',
-            'assignedTo': _PR_REVIEWER_AGENT,
-        }])
-        save_state_to_db(state)
+        try:
+            if not state:
+                return False
+            sim.queue_work(state, [{
+                'title': f'Review PR #{number}: {str(title)[:80]}',
+                'instructions': (
+                    'Review pull request #%d on AustTP/ai-think-tank '
+                    '(`gh pr view %d` / `gh pr diff %d`). You are the '
+                    'approval chain for public-repo merges: check the diff '
+                    'against the codebase standards, run the reasoning, and '
+                    'if it is sound approve it via POST '
+                    '/api/ops/pr/%d/approve (the merge then waits out the '
+                    "operator's one-hour notice and the work-hours window). "
+                    'If it is not sound, close the PR or request changes and '
+                    'log why.' % (number, number, number, number)),
+                'room': 'observatory',
+                'taskType': 'report',
+                'deliverable': 'report',
+                'assignedTo': _PR_REVIEWER_AGENT,
+            }])
+            save_state_to_db(state)
+        finally:
+            # 2026-12-26, overnight postmortem: the SUCCESS path never
+            # released _STATE_LOCK. The sweep minted three cards in one
+            # pass; each _state_begin re-entered the RLock on the same
+            # thread and none was released, so after the sweep the loop
+            # thread held the lock with nobody left to release it. Every
+            # writer then timed out on the bounded acquire every 120s and
+            # the tank froze for 3h45m (02:59-06:43) while the sim
+            # heartbeat looked healthy to every external watchdog. The
+            # except path below had _state_abort; only the success path
+            # leaked. _state_abort is idempotent and checks _state_txn,
+            # so calling it here on every path is safe: after a failed
+            # _state_begin it no-ops, after a held begin it releases.
+            _state_abort()
     except Exception:
         try:
             from serve import log_action, _state_abort

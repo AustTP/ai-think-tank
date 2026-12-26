@@ -317,6 +317,15 @@ def _launch_village_container(vid, port, env_path, image, bind_host,
             '--network', 'host', '--restart', 'unless-stopped',
             '--user', '1001:1001', '--init', '--memory', '6g',
             '--env-file', env_path,
+            # 2026-12-26, overnight postmortem: every village worker
+            # bind-mounts /tmp, and the sim heartbeat has a single default
+            # path (/tmp/think-tank-sim-heartbeat.json). pilotdemo's healthy
+            # tick overwrote the parent's stale heartbeat all night, so
+            # sim_liveness.py reported 'fresh' every minute while the parent
+            # tank sat wedged for 3h45m. Each village gets its OWN heartbeat
+            # path; the parent keeps the default the liveness unit reads.
+            # (Explicit -e after --env-file wins over any env-file value.)
+            '-e', f'THINK_TANK_SIM_HEARTBEAT=/tmp/think-tank-sim-heartbeat-{vid}.json',
             '-v', f'{root}:{root}', '-v', '/tmp:/tmp',
             image, 'python3', 'serve.py', str(port),
             f'--host={bind_host}', '--max-idle-minutes=0']

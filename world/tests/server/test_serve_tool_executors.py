@@ -383,6 +383,58 @@ class SimWatchdogLoopTest(unittest.TestCase):
                 mock.patch('sim._LAST_TICK_WALL_EPOCH', 0.0),
                 mock.patch.object(serve, '_sim_watchdog_note_healthy')])
 
+    def test_error_streak_recycles_even_when_dormant(self):
+        # 2026-12-26 overnight postmortem: a pass that fails every cycle
+        # (the _pr_mint_review_card lock leak) leaves no fresh tick stamp,
+        # and the dormancy skip hid the staleness while the tank froze
+        # 3h45m. A streak of consecutive failed passes must recycle even
+        # while dormant, and must reset the streak after the recycle so
+        # the ladder counts recycles rather than raw repeats.
+        task = mock.Mock()
+        task.done.return_value = False
+        holder = {'shutting_down': False, 'task': task}
+        noted = []
+        with self.assertRaises(asyncio.CancelledError):
+            self._run(holder, [
+                mock.patch('sim._LAST_TICK_WALL_EPOCH', time.time()),
+                mock.patch('sim._SIM_LOOP_HEALTH',
+                           new={'error_streak': 5, 'last_error_at': 1.0}),
+                mock.patch.object(serve, '_dormant', return_value=True),
+                mock.patch.object(serve, '_sim_watchdog_note_healthy'),
+                mock.patch('asyncio.wait_for',
+                           side_effect=asyncio.TimeoutError()),
+                mock.patch('asyncio.create_task',
+                           side_effect=RuntimeError('no task')),
+                mock.patch.object(serve, '_sim_watchdog_note_failure',
+                                  side_effect=lambda kind, detail, restarted:
+                                  noted.append(kind))])
+        task.cancel.assert_called_once()
+        self.assertEqual(noted, ['error-storm'])
+
+    def test_error_streak_resets_after_successful_recycle(self):
+        task = mock.Mock()
+        task.done.return_value = False
+        health = {'error_streak': 5, 'last_error_at': 1.0}
+        holder = {'shutting_down': False, 'task': task}
+
+        async def _new_loop():
+            return None
+
+        with self.assertRaises(asyncio.CancelledError):
+            self._run(holder, [
+                mock.patch('sim._LAST_TICK_WALL_EPOCH', time.time()),
+                mock.patch('sim._SIM_LOOP_HEALTH', new=health),
+                mock.patch.object(serve, '_dormant', return_value=True),
+                mock.patch.object(serve, '_sim_watchdog_note_healthy'),
+                mock.patch('asyncio.wait_for',
+                           side_effect=asyncio.TimeoutError()),
+                mock.patch('asyncio.create_task', return_value=task),
+                mock.patch('sim._sim_loop', new=_new_loop),
+                mock.patch.object(serve, '_sim_watchdog_note_failure')])
+        self.assertEqual(health['error_streak'], 0,
+                         'recycle must reset the streak so the next storm '
+                         're-arms the escalation ladder')
+
     def test_tick_stamp_conversion_fails(self):
         task = mock.Mock()
         task.done.return_value = False

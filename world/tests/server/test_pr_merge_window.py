@@ -129,6 +129,34 @@ class SweepBehavior(unittest.TestCase):
     def _ts(self, hour):
         return time.mktime((2026, 12, 25, hour, 0, 0, 0, 0, -1))
 
+    def test_mint_review_card_releases_the_state_lock_on_success(self):
+        # 2026-12-26 overnight postmortem: the success path never called
+        # _state_abort. Three mints in one sweep re-entered the RLock on
+        # the loop thread and the sweep left it held forever -- the tank
+        # froze 3h45m (02:59-06:43) with every writer timing out on the
+        # bounded acquire. The mint must release on EVERY exit path.
+        released = []
+        with mock.patch.object(serve, '_state_begin',
+                               return_value={'agents': {}, 'workQueue': []}), \
+                mock.patch.object(serve, '_state_abort',
+                                  side_effect=lambda: released.append(True)), \
+                mock.patch.object(serve, 'save_state_to_db'):
+            ok = serve._pr_mint_review_card(999, 'PR 999', {})
+        self.assertTrue(ok)
+        self.assertTrue(released, 'success path must release _STATE_LOCK')
+
+    def test_mint_review_card_releases_the_state_lock_on_failure(self):
+        released = []
+        with mock.patch.object(serve, '_state_begin',
+                               return_value={'agents': {}, 'workQueue': []}), \
+                mock.patch.object(serve, '_state_abort',
+                                  side_effect=lambda: released.append(True)), \
+                mock.patch.object(serve, 'save_state_to_db',
+                                  side_effect=RuntimeError('save boom')):
+            ok = serve._pr_mint_review_card(998, 'PR 998', {})
+        self.assertFalse(ok)
+        self.assertTrue(released, 'failure path must release _STATE_LOCK')
+
     def test_sweep_announces_once_then_merges_after_the_gates(self):
         pr = _green(7)
         minted = []

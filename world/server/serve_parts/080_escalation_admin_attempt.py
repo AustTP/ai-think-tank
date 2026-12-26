@@ -1245,6 +1245,44 @@ async def _sim_watchdog_loop(sim_holder, interval_s=None, stale_s=None):
                           f'(dormancy does not mask a held pass){holder}', flush=True)
             except AttributeError:
                 pass
+            # Error-storm signal (2026-12-26 overnight postmortem): a wedge
+            # that fails EVERY pass (the _pr_mint_review_card lock leak froze
+            # the tank 02:59-06:43 with this watchdog silent) produces no
+            # successful tick, so `last` above goes stale -- but the
+            # dormancy skip hides a stale tick exactly when the tank is
+            # idle, which is when a silent wedge is most likely. A streak of
+            # consecutive failed passes is never legitimate, awake or
+            # dormant. The streak resets in the sim loop on any clean pass
+            # and is cleared here after each recycle so the escalation
+            # ladder counts recycles, not raw repeats.
+            _streak = 0
+            try:
+                _streak = int(getattr(_sim_module, '_SIM_LOOP_HEALTH', {})
+                              .get('error_streak') or 0)
+            except Exception:
+                _streak = 0
+            if _streak >= 5:
+                print(f'[sim-watchdog] pass error streak {_streak} (loop failing '
+                      f'every cycle); recycling sim loop', flush=True)
+                task.cancel()
+                try:
+                    await asyncio.wait_for(task, timeout=5.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                    pass
+                restarted = False
+                try:
+                    sim_holder['task'] = asyncio.create_task(_sim_module._sim_loop())
+                    restarted = True
+                    _sim_module._SIM_LOOP_HEALTH['error_streak'] = 0
+                except Exception as e:
+                    print(f'[sim-watchdog] restart failed: {e}', flush=True)
+                try:
+                    _sim_watchdog_note_failure(
+                        'error-storm', f'{_streak} consecutive failed passes',
+                        restarted)
+                except Exception as e:
+                    print(f'[sim-watchdog] note failure error: {e}', flush=True)
+                continue
             if held_wedge or (last and not _dormant()):
                 gap = time.time() - (held_since if held_wedge else last)
                 if gap > stale_s:
