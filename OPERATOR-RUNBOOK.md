@@ -1496,3 +1496,37 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   `.env.template` documents the ladder. The Dec JEV ledger is at $0.5003,
   but with the lane uncapped the paid slug (`z-ai/glm-5.3-flash`) leads
   the chain again with the freepool as failover -- verified live.
+
+### Dispatcher stall postmortem: PR-sweep lock leak + heartbeat mask (2026-12-26, commit 1f1ff3f3)
+
+The 2026-12-25 dispatcher stall (3h45m overnight freeze, plus shorter evening gaps) had four
+compounding causes, all fixed in commit 1f1ff3f3:
+
+1. **Lock leak (root cause).** `_pr_mint_review_card` (396_pr_merge_window.py) called
+   `_state_begin()` and released `_STATE_LOCK` only on its except path. On boot the PR merge
+   sweep minted three review cards in one pass; each mint re-entered the RLock on the loop
+   thread and none released, so after the sweep the loop held the lock forever. Every writer
+   then timed out on the bounded acquire (120s) every ~4 minutes. Fixed: release on every
+   path (try/finally), two regression tests.
+2. **Heartbeat mask.** Every village worker bind-mounts /tmp and the sim heartbeat has one
+   default path, so pilotdemo's healthy tick overwrote the parent's stale heartbeat all night;
+   `sim_liveness.py` (think-tank-sim-watchdog.timer) read "fresh" through the whole freeze.
+   Fixed in provision (202) + the live pilotdemo container was recreated with
+   `THINK_TANK_SIM_HEARTBEAT=/tmp/think-tank-sim-heartbeat-pilotdemo.json`. The systemd
+   tank-server-container.sh script already gave villages distinct paths.
+3. **Watchdog blind spots.** The in-process sim watchdog skips the tick-staleness check while
+   the tank is dormant (idle auto-sleep) — exactly when a silent wedge is most likely. The sim
+   loop now stamps consecutive pass failures (`sim._SIM_LOOP_HEALTH`) and the watchdog recycles
+   on a streak >= 5 even while dormant, resetting the streak per recycle. A hold of `_STATE_LOCK`
+   past 15 minutes now also pages the operator on Telegram (30-min dedupe); previously a 3h45m
+   hold produced a single action_log row.
+4. **Silent heartbeat EPERM.** After a restart the heartbeat file was left root-owned in sticky
+   /tmp while the tank runs as uid 1001, so every `os.replace` failed EPERM and the write path
+   swallowed it — the external watchdog went blind twice with no diagnostic. The write failure
+   now prints once per process. If you ever see `[sim] heartbeat write failed ... PermissionError`,
+   `sudo chown 1001:1001 /tmp/think-tank-sim-heartbeat.json`.
+
+Recovery timeline of the overnight incident for the record: 02:58:23 external restart, 02:59:09
+boot sweep mints 3 PR-review cards and leaks the lock, 03:01-06:43 every writer times out
+('state lock not acquired within 120s') while news_desk/tier refresh on other threads kept
+logging, 06:42:54 next external restart recovers it.
