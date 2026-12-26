@@ -91,6 +91,46 @@ class ChatFallbackParse(unittest.TestCase):
         out = self._fallback('My pick: {"choice": "reject", "confidence": 0.6} thanks')
         self.assertEqual(out['answers']['choice']['choice'], 'reject')
 
+    def _fallback_message(self, message):
+        data = {'choices': [{'message': message}], 'usage': {'cost': 0.0}}
+        with unittest.mock.patch.object(serve, '_call_openrouter_once_sync',
+                                        return_value=data):
+            return serve._decision_via_chat_completions(
+                'm', {'messages': [], 'signals': {}}, self.QUESTIONS)
+
+    def test_stop_with_reasoning_only_is_an_answer_not_a_failure(self):
+        # 2026-12-25: reasoning models return content:null with the whole
+        # reply in the reasoning field; the decision path must fall back to
+        # it or a healthy leg counts as an outage and trips the breaker.
+        out = self._fallback_message({
+            'content': None,
+            'reasoning': 'Let me decide. {"choice": "approve", "confidence": 0.8}'})
+        self.assertEqual(out['answers']['choice']['choice'], 'approve')
+        self.assertEqual(out['answers']['choice']['confidence'], 0.8)
+
+    def test_reasoning_content_fallback_shape(self):
+        out = self._fallback_message({
+            'content': '', 'reasoning_content': 'approve'})
+        self.assertEqual(out['answers']['choice']['choice'], 'approve')
+
+    def test_reasoning_details_fallback_shape(self):
+        out = self._fallback_message({
+            'content': None,
+            'reasoning_details': [{'type': 'reasoning.text', 'text': 'reject'}]})
+        self.assertEqual(out['answers']['choice']['choice'], 'reject')
+
+    def test_empty_reply_without_reasoning_still_fails_closed(self):
+        out = self._fallback_message({'content': '', 'reasoning': ''})
+        self.assertEqual(out['answers']['choice'], {})
+
+    def test_reasoning_without_a_parseable_choice_fails_closed(self):
+        # The fallback widens where the text comes from, never what counts
+        # as an answer: reasoning prose without an exact option name is
+        # still no decision.
+        out = self._fallback_message({
+            'content': None, 'reasoning': 'I thought about it at length.'})
+        self.assertEqual(out['answers']['choice'], {})
+
 
 if __name__ == '__main__':
     unittest.main()

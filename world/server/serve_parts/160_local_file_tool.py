@@ -439,7 +439,25 @@ def _decision_via_chat_completions(slug, state, questions):
             _model_circuit_state.pop(slug, None)
         else:
             _model_circuit_state[slug] = saved_circuit
-    text = (((data.get('choices') or [{}])[0].get('message') or {}).get('content') or '')
+    msg = (data.get('choices') or [{}])[0].get('message') or {}
+    text = (msg.get('content') or '')
+    if not (text or '').strip():
+        # 2026-12-26: reasoning models (gpt-oss via Groq, deepseek via
+        # amazee.ai) return content:null with the whole answer in the
+        # reasoning field and finish_reason=stop. An empty content is an
+        # answer-shaped reply, not a failure: fall back to the reasoning
+        # text before parsing, the same convention the chat reply paths
+        # (140_call_agent_tool_loop / 310_photo_review_album) use. The
+        # reply still has to parse as the choice protocol (an exact
+        # option name) or it fails closed below.
+        fallback = (msg.get('reasoning') or msg.get('reasoning_content') or '')
+        if not fallback:
+            for detail in (msg.get('reasoning_details') or []):
+                t = detail.get('text') if isinstance(detail, dict) else None
+                if t:
+                    fallback = t
+                    break
+        text = fallback or text
     usage = (data.get('usage') or {}) if isinstance(data.get('usage'), dict) else {}
     parsed = None
     try:
