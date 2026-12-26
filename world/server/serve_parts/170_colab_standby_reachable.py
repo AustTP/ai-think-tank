@@ -33,12 +33,28 @@ async def _colab_failover_loop():
     stalls the event loop that serves the think tank. Nothing happens at all
     unless COLAB_ENABLED and the colab CLI is present."""
     healthy_cycles = 0
+    # 2026-12-26: the disabled branch used to be a SILENT sleep. The tank's
+    # move into a container dropped the colab CLI, the gate went False, and
+    # Laya vanished from every decision chain for two weeks with zero log
+    # lines -- two 100%-failure JEV hours passed with no hint the standby
+    # existed. Log the disabled state ONCE per process (and once again on
+    # any state change) naming exactly which leg is missing.
+    disabled_note = None
     while True:
         try:
             session = COLAB_STANDBY_SESSION
             if not _colab_standby_enabled():
+                missing = [name for name, on in (
+                    ('COLAB_ENABLED', COLAB_ENABLED),
+                    ('colab CLI', COLAB_CLI_AVAILABLE),
+                    ('COLAB_STANDBY_ENABLED', COLAB_STANDBY_ENABLED)) if not on]
+                note = 'disabled (missing: ' + ', '.join(missing) + ')'
+                if note != disabled_note:
+                    print(f'[colab-standby] {note}', flush=True)
+                    disabled_note = note
                 await asyncio.sleep(COLAB_FAILOVER_INTERVAL_S)
                 continue
+            disabled_note = None
             if _jev_is_degraded():
                 healthy_cycles = 0
                 ok, msg = await asyncio.to_thread(_colab_standby_ensure_session, session)
