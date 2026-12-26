@@ -887,6 +887,15 @@ async def chat(request: Request):
             priced = False
             reply = data['choices'][0]['message']['content']
             if not reply:
+                # Capture the reasoning text BEFORE the retry overwrites data:
+                # a finish_reason=stop with content=null and a full reasoning
+                # field is a complete turn from a reasoning model, not a
+                # failure (2026-12-26 postmortem: free reasoning models via
+                # the fallback pool starved the chat lane and opened circuit
+                # breakers on empty-reply failures).
+                _orig_message = ((data.get('choices') or [{}])[0].get('message') or {})
+                _orig_reasoning = str(_orig_message.get('reasoning')
+                                      or _orig_message.get('reasoning_content') or '')
                 print(f'[chat-debug] empty reply for model={model} raw={json.dumps(data)[:2000]}', flush=True)
                 # Reasoning-tier models sometimes burn the entire max_tokens on
                 # hidden reasoning and return content:null (finish_reason
@@ -898,10 +907,18 @@ async def chat(request: Request):
                     reply = data['choices'][0]['message']['content']
                     if reply:
                         print(f'[chat-debug] empty-reply recovered on reasoning-off retry model={model}', flush=True)
-                    else:
-                        print(f'[chat-debug] empty reply after retry model={model}', flush=True)
                 except Exception as retry_exc:
                     print(f'[chat-debug] empty-reply retry failed model={model} err={retry_exc}', flush=True)
+                if not reply and _orig_reasoning.strip():
+                    # The reasoning-off retry also came back empty: the
+                    # reasoning text IS the answer (finish_reason=stop turns
+                    # from reasoning models put everything there). Return it
+                    # instead of counting the call as infrastructure-failed.
+                    reply = _orig_reasoning
+                    print(f'[chat-debug] empty reply recovered from reasoning '
+                          f'text for model={model}', flush=True)
+                if not reply:
+                    print(f'[chat-debug] empty reply after retry model={model}', flush=True)
             raw_usage = data.get('usage')
             raw_cost = (raw_usage or {}).get('cost')
             priced = isinstance(raw_cost, (int, float))

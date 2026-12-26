@@ -290,7 +290,27 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
                     else:
                         content = sanitize_text((message.get('content') or '').strip())
                 if not content and not tool_calls:
-                    print(f'[ask-debug] empty content for model={model} raw={json.dumps(data)[:2000]}', flush=True)
+                    # 2026-12-26: reasoning models on FREE endpoints also
+                    # finish (finish_reason=stop) with content=null and the
+                    # whole answer in the reasoning field (gpt-oss-120b via
+                    # Groq, deepseek-v4.1-flash:free via amazee.ai observed
+                    # live). Counting that as an empty reply killed the call,
+                    # opened circuit breakers, and starved the JEV classifier
+                    # for hours (06:00-13:00 2026-12-26, ~300 failed
+                    # decisions) while execute commands blocked with
+                    # 'classifier unavailable' and supervise cards churned.
+                    # A reasoning turn that produced no visible content is
+                    # still a real answer: use it.
+                    _reasoning_text = str(message.get('reasoning')
+                                          or message.get('reasoning_content') or '')
+                    if _reasoning_text.strip():
+                        content = sanitize_text(_reasoning_text)
+                        message = dict(message)
+                        message['content'] = content
+                        print(f'[ask-debug] empty content recovered from '
+                              f'reasoning text for model={model}', flush=True)
+                    else:
+                        print(f'[ask-debug] empty content for model={model} raw={json.dumps(data)[:2000]}', flush=True)
             if not tool_calls:
                 current_messages.append(message)
                 return (content, current_messages) if return_transcript else content

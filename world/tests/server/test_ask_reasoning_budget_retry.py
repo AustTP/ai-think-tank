@@ -120,3 +120,23 @@ def test_breaker_open_primary_with_no_healthy_sibling_still_raises():
         except RuntimeError as e:
             raised = 'circuit-broken' in str(e)
         assert raised, 'all pool members broken -> the raise must stand'
+
+
+def test_stop_with_reasoning_returns_reasoning_text():
+    # 2026-12-26: free reasoning models (gpt-oss-120b via Groq,
+    # deepseek-v4.1-flash:free via amazee.ai) finish with finish_reason=stop,
+    # content=null, and the WHOLE answer in the reasoning field. Counting
+    # that as an empty reply killed the call, opened circuit breakers, and
+    # starved the JEV classifier for hours. A complete-thinking turn with no
+    # visible content must return the reasoning text instead.
+    with unittest.mock.patch.object(
+            serve, '_post_openrouter_raw',
+            side_effect=lambda *a, **k: _resp(None, 'stop',
+                                              reasoning='Let me work it out.\nCommand:\n```\nls\n```')), \
+         unittest.mock.patch.object(serve, 'record_model_result', lambda *a, **k: None), \
+         unittest.mock.patch.object(serve, '_accrue_spend', lambda *a, **k: None), \
+         unittest.mock.patch.object(serve, '_accrue_task_spend', lambda *a, **k: None):
+        out = serve._call_agent_tool_loop('test-model', [{'role': 'user', 'content': 'q'}],
+                                          tools=[], execute_tool=lambda n, a: '',
+                                          max_tokens=300)
+    assert out and 'ls' in out, out
