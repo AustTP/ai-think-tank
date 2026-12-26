@@ -1497,6 +1497,59 @@ row). Next slices: S4 second host, S5 receipts partitioning.
   but with the lane uncapped the paid slug (`z-ai/glm-5.3-flash`) leads
   the chain again with the freepool as failover -- verified live.
 
+### Laya/Colab standby orphaned by containerization + JEV chain failover restored (2026-12-26, commits b1071fe2 + d4e157dd)
+
+Two weeks of silent degradation, found while answering "why didn't Laya
+serve during the JEV failure":
+
+- The tank moved into a container around Dec 14. The colab CLI stayed on
+  the host, so inside the container `COLAB_CLI_AVAILABLE` became False and
+  the triple gate in `_colab_standby_enabled` (COLAB_ENABLED AND colab CLI
+  AND COLAB_STANDBY_ENABLED) silently returned False: no log line, no
+  fallback leg. The 15-min failover loop (`170_colab_standby_reachable`)
+  slept in its disabled branch forever. Last `[colab-standby]` host log
+  line: Dec 14 04:00 UTC.
+- Consequence: during the Dec 25 storm (12:00-15:00 UTC, 100% decision
+  failures) and again Dec 26 06:00-12:00 UTC, the chain had NO Laya leg --
+  just the paid slug and the freepool. The standby would have served.
+- `jev_model` had drifted to a SINGLE slug (`gemini-4-carbon`), which by
+  design disarms the paid failover; its only appended legs were Laya
+  (dead) and the freepool (same storm). 429s from straitly circuit-broke
+  the whole chain repeatedly. Restored the multi-slug chain via the
+  settings row: `typesafe/jev-1.14,@cheaperinference:jev-1.14.0,
+  gemini-4-carbon` (price-ordered, cheapest measured per-call cost leads;
+  gemini-4-carbon is the expensive deep fallback). Verified live: Cheaper
+  served 8/8 decisions ok immediately after the switch.
+- Fix, all three layers:
+  1. CLI: `uv tool upgrade google-colab-cli` (the host venv had drifted to
+     Python 3.14 while the shim shebang pointed at the 3.12 venv -- the
+     CLI itself was broken on the host too, `ModuleNotFoundError`).
+  2. Container: `tank-server-container.sh` now bind-mounts the colab venv
+     (`~/.local/share/uv`), the CLI shim (`~/.local/bin/colab`), the
+     file keyring (`~/.local/share/python_keyring`, keyrings.alt file
+     backend -- no dbus needed), `~/.config/colab-cli`,
+     `~/.colab-accounts`, and the standby ssh keypair
+     (`~/.ssh/id_ed25519_colab`, freshly generated). Host uid 1001 ==
+     the container's tank uid, so ownership needed no changes. The image
+     now includes openssh-client (derived `Dockerfile.ssh` build;
+     host /usr/bin/ssh is glibc-2.42-linked and cannot be bind-mounted
+     into the older-base image). The CLI's self-update check is disabled
+     in `~/.config/colab-cli/settings.json` (the uv mount is read-only).
+  3. Code: the failover loop's disabled branch logs ONCE per state change
+     naming the missing gate leg (d4e157dd), so a silently-disabled
+     standby can never hide again.
+- End-to-end verified in-container as tank: `colab status` reads the
+  keyring token; `colab new -s think-tank-standby` provisions;
+  the `_COLAB_STANDBY_BOOT_CODE` exec boots laya-serve (health 200);
+  the exact ssh forward command the loop uses tunnels to it (test port
+  8942, /health 200, then torn down). The loop will do all of this itself
+  on the next `_jev_is_degraded()` poll, or proactively when credits hit
+  the free floor.
+- Also shipped: the JEV decision chat-fallback now treats a
+  stop-with-reasoning-only reply as an answer (b1071fe2), closing the
+  last gap from the Dec 25 storm -- the chat paths got this fix a day
+  earlier, the decision transport did not.
+
 ### Dispatcher stall postmortem: PR-sweep lock leak + heartbeat mask (2026-12-26, commit 1f1ff3f3)
 
 The 2026-12-25 dispatcher stall (3h45m overnight freeze, plus shorter evening gaps) had four
