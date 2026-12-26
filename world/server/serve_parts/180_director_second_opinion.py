@@ -1141,15 +1141,27 @@ def _apply_band_price_ceiling(band, candidate_pool):
     *_TIER_MAX_PRICE_USD constant. A model over the ceiling is never offered,
     even if it tops the score table -- price is a hard bound for these
     tiers, not a tiebreak. For sublow the ceiling IS the band (see
-    SUBLOW_TIER_MAX_PRICE_USD). Every other band passes through unchanged."""
+    SUBLOW_TIER_MAX_PRICE_USD). Every other band passes through unchanged.
+
+    2026-12-26: some pinned-provider listings carry no price field at all
+    (funded free rows, provider-direct entries). The KeyError killed the
+    whole price-watch cycle every run. A missing price reads as 0.0 -- the
+    same convention the funded-pool sort key below uses
+    (float(m.get('price') or 0)) -- and a NON-NUMERIC price fails closed."""
+    def _price(m):
+        raw = m.get('price') if isinstance(m, dict) else None
+        try:
+            return float(raw if raw is not None else 0)
+        except (TypeError, ValueError):
+            return float('inf')
     if band == 'high' and HIGH_TIER_MAX_PRICE_USD:
-        return [m for m in candidate_pool if m['price'] <= HIGH_TIER_MAX_PRICE_USD]
+        return [m for m in candidate_pool if _price(m) <= HIGH_TIER_MAX_PRICE_USD]
     if band == 'coding' and CODING_TIER_MAX_PRICE_USD:
-        return [m for m in candidate_pool if m['price'] <= CODING_TIER_MAX_PRICE_USD]
+        return [m for m in candidate_pool if _price(m) <= CODING_TIER_MAX_PRICE_USD]
     if band == 'vision' and VISION_TIER_MAX_PRICE_USD:
-        return [m for m in candidate_pool if m['price'] <= VISION_TIER_MAX_PRICE_USD]
+        return [m for m in candidate_pool if _price(m) <= VISION_TIER_MAX_PRICE_USD]
     if band == 'sublow' and SUBLOW_TIER_MAX_PRICE_USD:
-        return [m for m in candidate_pool if m['price'] <= SUBLOW_TIER_MAX_PRICE_USD]
+        return [m for m in candidate_pool if _price(m) <= SUBLOW_TIER_MAX_PRICE_USD]
     return candidate_pool
 
 

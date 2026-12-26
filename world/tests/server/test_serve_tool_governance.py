@@ -766,6 +766,26 @@ class HighTierPriceCeiling(unittest.TestCase):
         self.assertEqual([m['id'] for m in filtered], ['vendor/mid'],
                          'the ceiling is high-tier-only')
 
+    def test_high_tier_price_ceiling_missing_price_counts_as_free(self):
+        # 2026-12-26: the price-watch crashed KeyError 'price' every cycle
+        # when a pinned-provider listing carried no price field (funded free
+        # rows). A missing price reads as 0.0 (the same convention the
+        # funded-pool sort uses); a non-numeric price fails closed.
+        models = [
+            self._model('vendor/free-funded', None),
+            self._model('vendor/bad-price', 'free?'),
+            self._model('vendor/priced', 4.00),
+            self._model('vendor/over', 30.00),
+        ]
+        with unittest.mock.patch.object(serve, 'HIGH_TIER_MAX_PRICE_USD', 5.0):
+            filtered = serve._apply_band_price_ceiling('high', models)
+        ids = [m['id'] for m in filtered]
+        self.assertIn('vendor/free-funded', ids)
+        self.assertIn('vendor/priced', ids)
+        self.assertNotIn('vendor/bad-price', ids,
+                         'unparseable price must fail closed')
+        self.assertNotIn('vendor/over', ids)
+
 
 class AuthSessions(unittest.TestCase):
     @classmethod
