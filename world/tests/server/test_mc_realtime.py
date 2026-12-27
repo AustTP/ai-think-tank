@@ -118,6 +118,48 @@ class ProjectionTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_own_connection_sync_is_rate_limited(self):
+        # The self-connection path (the sim's per-save projection) is
+        # rate-limited to SYNC_MIN_INTERVAL_S: the sim saves every ~1.5s
+        # coalesced, and each save used to pay the full-table diff of every
+        # mc_* table (168k seq scans / 3 days, 2.07B mc_tasks tuples).
+        # Eventually-consistent by contract, so a throttled save is
+        # projected by the next one a few seconds later. Explicit-conn
+        # callers (tests, realtime paths) are never throttled.
+        import tempfile
+        import unittest.mock
+        tmpdir = tempfile.mkdtemp(prefix='think-tank-mc-throttle-')
+        state = {'tasks': {'t1': {'id': 't1', 'title': 'A', 'status': 'working',
+                                  'createdAt': 1}}}
+        self.addCleanup(mcp.__dict__.pop, '_LAST_OWN_SYNC', None)
+        clock = {'now': 1_000.0}
+        try:
+            with unittest.mock.patch.dict(
+                    os.environ, {'THINK_TANK_DB': os.path.join(tmpdir, 'mc.db')}), \
+                    unittest.mock.patch.object(
+                        mcp.time, 'time', side_effect=lambda: clock['now']):
+                mcp._LAST_OWN_SYNC = 0.0
+                task_calls = []
+                real_upsert = mcp._upsert_tasks
+                with unittest.mock.patch.object(
+                        mcp, '_upsert_tasks',
+                        side_effect=lambda *a, **k: (
+                            task_calls.append(1), real_upsert(*a, **k))[1]):
+                    first = mcp.sync(state)
+                    self.assertIn('mc_tasks', first)
+                    # a second save 1.5s later is throttled to a no-op
+                    clock['now'] += 1.5
+                    self.assertEqual(mcp.sync(state), [])
+                    self.assertEqual(len(task_calls), 1)
+                    # ...and the next save past the interval runs again (the
+                    # unchanged row projects no change, but the diff ran)
+                    clock['now'] += 6.0
+                    self.assertIsInstance(mcp.sync(state), list)
+                    self.assertEqual(len(task_calls), 2)
+        finally:
+            import shutil
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
 
 if __name__ == '__main__':
     unittest.main()

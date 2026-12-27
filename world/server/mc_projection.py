@@ -8,6 +8,18 @@ Control's invariant). Every change notifies the 'mc_changed' channel so
 the realtime proxy re-runs exactly the affected live queries.
 """
 import json
+import time
+
+# The per-save resync diffs every mc_* table from the live state, and the
+# sim saves every ~1.5s coalesced -- measured 2026-12-26 as 168k full-table
+# seq scans per 3 days (mc_tasks 15.5k rows x 6 scans/save ≈ 2.07B tuples
+# read). The projection's contract is eventually-consistent ("NEVER raises:
+# a failed sync is counted and skipped, and the next committed save retries
+# with fresher data"), so rate-limiting the self-connection path to one pass
+# per SYNC_MIN_INTERVAL_S bounds board staleness at that interval without
+# touching callers that bring their own connection (tests, realtime paths).
+SYNC_MIN_INTERVAL_S = 5.0
+_LAST_OWN_SYNC = 0.0
 
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS mc_tasks (
@@ -297,6 +309,14 @@ def sync(state, conn=None, notify_tables=True) -> list:
     the next committed save retries with fresher data."""
     changed = []
     own = conn is None
+    global _LAST_OWN_SYNC
+    if own:
+        # Self-connection rate limit (see SYNC_MIN_INTERVAL_S): callers that
+        # bring their own connection are never throttled.
+        now_s = time.time()
+        if now_s - _LAST_OWN_SYNC < SYNC_MIN_INTERVAL_S:
+            return []
+        _LAST_OWN_SYNC = now_s
     try:
         if own:
             import db_backend

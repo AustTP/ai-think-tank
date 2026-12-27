@@ -172,17 +172,36 @@ def _sync_provider_catalog_rows(provider, models):
                 continue
             keep.add(mid)
             arch = m.get('architecture') or {}
+            # Content-conditional upsert (2026-12-26): every sweep used to
+            # rewrite every keep row's content columns + last_seen -- 2.27M
+            # row updates for 2171 rows in 3 days (one sweep every ~4 min)
+            # and an autovacuum pass every ~3.5 min on the live store. The
+            # WHERE skips rows whose content is byte-identical UNLESS their
+            # last_seen has aged past half the grace window: last_seen stays
+            # fresh enough that the one-cycle grace purge below keeps its
+            # full "absent for a whole refresh interval" semantics even for
+            # a model whose prices never move (a vendor whose /models blips
+            # empties its slice must still get the grace, not an instant
+            # purge of stale-but-kept rows).
             conn.execute(
                 'INSERT INTO model_provider_catalog (provider, model_id, name, context_length, prompt_price, completion_price, price_per_m, image_capable, last_seen) '
                 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) '
                 'ON CONFLICT(provider, model_id) DO UPDATE SET name=excluded.name, '
                 'context_length=excluded.context_length, prompt_price=excluded.prompt_price, '
                 'completion_price=excluded.completion_price, price_per_m=excluded.price_per_m, '
-                'image_capable=excluded.image_capable, last_seen=excluded.last_seen',
+                'image_capable=excluded.image_capable, last_seen=excluded.last_seen '
+                'WHERE model_provider_catalog.name IS DISTINCT FROM excluded.name '
+                'OR model_provider_catalog.context_length IS DISTINCT FROM excluded.context_length '
+                'OR model_provider_catalog.prompt_price IS DISTINCT FROM excluded.prompt_price '
+                'OR model_provider_catalog.completion_price IS DISTINCT FROM excluded.completion_price '
+                'OR model_provider_catalog.price_per_m IS DISTINCT FROM excluded.price_per_m '
+                'OR model_provider_catalog.image_capable IS DISTINCT FROM excluded.image_capable '
+                'OR model_provider_catalog.last_seen < ?',
                 (provider, mid, m.get('name', mid), m.get('context_length'),
                  prompt_price, completion_price,
                  (prompt_price + completion_price) * 1_000_000,
-                 1 if 'image' in (arch.get('input_modalities') or []) else 0, now),
+                 1 if 'image' in (arch.get('input_modalities') or []) else 0,
+                 now, now - MODEL_TIER_REFRESH_INTERVAL_S / 2),
             )
         if keep:
             placeholders = ','.join('?' * len(keep))
@@ -363,7 +382,11 @@ def _sync_model_catalog(models, keep_ids=None):
             _providers = ','.join(m['providers']) if m.get('providers') else None
             catalog_rows.append(
                 (mid, m.get('name', mid), prompt_price, completion_price,
-                 _blended, image_capable, _providers, now, now),
+                 _blended, image_capable, _providers, now, now,
+                 # Presence floor: skip rewriting identical rows until the
+                 # one-cycle purge grace could go stale (see the
+                 # model_provider_catalog upsert above -- same rationale).
+                 now - MODEL_TIER_REFRESH_INTERVAL_S / 2),
             )
             # Daily price snapshot: append today's price for every model so
             # the market-wide history survives model_catalog's in-place
@@ -376,7 +399,15 @@ def _sync_model_catalog(models, keep_ids=None):
             'ON CONFLICT(model_id) DO UPDATE SET name=excluded.name, prompt_price=excluded.prompt_price, '
             'completion_price=excluded.completion_price, price_per_m=excluded.price_per_m, '
             'image_capable=excluded.image_capable, '
-            'providers=COALESCE(excluded.providers, model_catalog.providers), last_seen=excluded.last_seen',
+            'providers=COALESCE(excluded.providers, model_catalog.providers), last_seen=excluded.last_seen '
+            'WHERE model_catalog.name IS DISTINCT FROM excluded.name '
+            'OR model_catalog.prompt_price IS DISTINCT FROM excluded.prompt_price '
+            'OR model_catalog.completion_price IS DISTINCT FROM excluded.completion_price '
+            'OR model_catalog.price_per_m IS DISTINCT FROM excluded.price_per_m '
+            'OR model_catalog.image_capable IS DISTINCT FROM excluded.image_capable '
+            'OR model_catalog.providers IS DISTINCT FROM '
+            'COALESCE(excluded.providers, model_catalog.providers) '
+            'OR model_catalog.last_seen < ?',
             catalog_rows,
         )
         _batched_execute(
@@ -387,13 +418,18 @@ def _sync_model_catalog(models, keep_ids=None):
         )
         # Carry over each model's known benchmark scores into the catalog row
         # (batched -- same round-trip economics as the catalog sync above).
+        # Scores re-serialize identically every sweep, so skip the row when
+        # the stored JSON already matches (another 600+ no-op rewrites per
+        # sweep on the live store otherwise).
         known = {}
         for r in conn.execute('SELECT model_id, benchmark, score, evaluator FROM model_benchmark_scores').fetchall():
             known.setdefault(r[0], {})[r[1]] = {'score': r[2], 'evaluator': r[3]}
         _batched_execute(
             conn,
-            'UPDATE model_catalog SET scores = ? WHERE model_id = ?',
-            [(json.dumps(bench_scores), mid) for mid, bench_scores in known.items()],
+            'UPDATE model_catalog SET scores = ? WHERE model_id = ? '
+            'AND scores IS DISTINCT FROM ?',
+            [(json.dumps(bench_scores), mid, json.dumps(bench_scores))
+             for mid, bench_scores in known.items()],
         )
         # Purge models that are gone from EVERY provider -- both the catalog
         # row and any player-entered benchmark scores for that model.

@@ -910,5 +910,127 @@ class ExplabsTransport(unittest.TestCase):
                          '_fetch_explabs_catalog_sync')
 
 
+class NoOpRewriteSkip(unittest.TestCase):
+    """Content-conditional catalog upserts (2026-12-26): a sweep that finds
+    nothing new must not rewrite every keep row. Before the WHERE clauses,
+    each ~4-min sweep rewrote all 2171 model_provider_catalog + 1254
+    model_catalog rows (2.27M + 2.0M updates / 3 days, autovacuum every
+    ~3.5 min) -- and the one-cycle purge grace only survived because
+    last_seen was bumped along with the churn. The presence floor (half the
+    grace interval) keeps last_seen fresh enough that a model whose prices
+    never move still gets its full grace window when its provider blips."""
+
+    def setUp(self):
+        _clear()
+        self._counts = {'model_provider_catalog': 0, 'model_catalog': 0}
+        self._triggers = []
+        with serve._db() as conn:
+            for table in self._counts:
+                log = f'{table}_upd_log'
+                conn.execute(f'DROP TABLE IF EXISTS {log}')  # nosec B608 -- test-only name
+                conn.execute(f'CREATE TABLE {log} (n INTEGER)')  # nosec B608 -- test-only name
+                trig = f'{table}_upd_watcher'
+                conn.execute(
+                    f'CREATE TRIGGER {trig} AFTER UPDATE ON {table} '  # nosec B608 -- test-only name
+                    f'BEGIN INSERT INTO {log} VALUES (1); END')  # nosec B608 -- test-only name
+                self._triggers.append((trig, log))
+
+    def tearDown(self):
+        with serve._db() as conn:
+            for trig, log in self._triggers:
+                conn.execute(f'DROP TRIGGER IF EXISTS {trig}')  # nosec B608 -- test-only name
+                conn.execute(f'DROP TABLE IF EXISTS {log}')  # nosec B608 -- test-only name
+
+    def _updates(self, table):
+        with serve._db() as conn:
+            return conn.execute(
+                f'SELECT COUNT(*) FROM {table}_upd_log').fetchone()[0]  # nosec B608 -- test-only name
+
+    def test_identical_provider_resweep_writes_nothing(self):
+        serve._sync_provider_catalog_rows(
+            'straitly', [_model('fresh/a', 1, 1, ctx=4096)])
+        self.assertEqual(self._updates('model_provider_catalog'), 0)
+        serve._sync_provider_catalog_rows(
+            'straitly', [_model('fresh/a', 1, 1, ctx=4096)])
+        self.assertEqual(self._updates('model_provider_catalog'), 0)
+
+    def test_price_change_writes_and_refreshes_last_seen(self):
+        serve._sync_provider_catalog_rows(
+            'straitly', [_model('fresh/a', 1, 1)])
+        serve._sync_provider_catalog_rows(
+            'straitly', [_model('fresh/a', 2, 3)])
+        self.assertEqual(self._updates('model_provider_catalog'), 1)
+        with serve._db() as conn:
+            row = conn.execute(
+                'SELECT prompt_price, completion_price, last_seen FROM '
+                "model_provider_catalog WHERE provider = 'straitly' "
+                "AND model_id = 'fresh/a'").fetchone()
+        self.assertEqual((row[0], row[1]), (2.0, 3.0))
+        self.assertAlmostEqual(row[2], serve.time.time(), delta=60)
+
+    def test_presence_refresh_rewrites_a_aged_identical_row(self):
+        serve._sync_provider_catalog_rows(
+            'straitly', [_model('fresh/a', 1, 1)])
+        aged = serve.time.time() - serve.MODEL_TIER_REFRESH_INTERVAL_S / 2 - 60
+        with serve._db() as conn:
+            conn.execute(
+                'UPDATE model_provider_catalog SET last_seen = ? '
+                "WHERE provider = 'straitly' AND model_id = 'fresh/a'",
+                (aged,))
+        base = self._updates('model_provider_catalog')  # the aging step itself fires the watcher
+        # Same slice, same content: the row is rewritten once so last_seen
+        # stays within the grace window (a purge never sees a kept row look
+        # older than the grace).
+        serve._sync_provider_catalog_rows(
+            'straitly', [_model('fresh/a', 1, 1)])
+        self.assertEqual(self._updates('model_provider_catalog'), base + 1)
+        with serve._db() as conn:
+            row = conn.execute(
+                'SELECT prompt_price, last_seen FROM model_provider_catalog '
+                "WHERE provider = 'straitly' AND model_id = 'fresh/a'").fetchone()
+        self.assertEqual(row[0], 1.0)
+        self.assertAlmostEqual(row[1], serve.time.time(), delta=60)
+
+    def test_identical_canonical_resweep_writes_nothing(self):
+        union = [_model('shared/m', 1, 1, name='Shared M')]
+        union[0]['providers'] = ['openrouter', 'straitly']
+        serve._sync_model_catalog(union, keep_ids={'shared/m'})
+        self.assertEqual(self._updates('model_catalog'), 0)
+        serve._sync_model_catalog(union, keep_ids={'shared/m'})
+        self.assertEqual(self._updates('model_catalog'), 0)
+
+    def test_legacy_null_providers_resweep_writes_nothing(self):
+        # COALESCE(excluded.providers, model_catalog.providers) keeps the
+        # stored provenance for a legacy-shaped entry; the WHERE must agree
+        # with that assignment or every legacy sweep would rewrite anyway.
+        serve._sync_model_catalog([_model('or/kept', 6, 6)])
+        serve._sync_model_catalog([_model('or/kept', 6, 6)])
+        self.assertEqual(self._updates('model_catalog'), 0)
+        with serve._db() as conn:
+            providers = conn.execute(
+                'SELECT providers FROM model_catalog '
+                "WHERE model_id = 'or/kept'").fetchone()[0]
+        self.assertIsNone(providers)
+
+    def test_canonical_price_and_score_changes_each_write_once(self):
+        union = [_model('shared/m', 1, 1)]
+        serve._sync_model_catalog(union, keep_ids={'shared/m'})
+        with serve._db() as conn:
+            conn.execute(
+                'INSERT INTO model_benchmark_scores (model_id, benchmark, score, evaluator, checked_at) '
+                "VALUES ('shared/m', 'intelligence_index', 50.0, 'aa', ?)",
+                (serve.time.time(),))
+        serve._sync_model_catalog(union, keep_ids={'shared/m'})
+        # scores carry-over: one write (scores went NULL -> 50.0)
+        self.assertEqual(self._updates('model_catalog'), 1)
+        union = [_model('shared/m', 2, 2)]
+        serve._sync_model_catalog(union, keep_ids={'shared/m'})
+        # price change: one more write
+        self.assertEqual(self._updates('model_catalog'), 2)
+        # and a fully identical pass after that writes nothing
+        serve._sync_model_catalog(union, keep_ids={'shared/m'})
+        self.assertEqual(self._updates('model_catalog'), 2)
+
+
 if __name__ == '__main__':
     unittest.main()
