@@ -1583,3 +1583,42 @@ Recovery timeline of the overnight incident for the record: 02:58:23 external re
 boot sweep mints 3 PR-review cards and leaks the lock, 03:01-06:43 every writer times out
 ('state lock not acquired within 120s') while news_desk/tier refresh on other threads kept
 logging, 06:42:54 next external restart recovers it.
+
+### PG write churn: conditional catalog upserts + throttled MC resync (2026-12-27, commit b4780acb)
+
+The idle tank was churning Postgres at ~100 commits/s with three writer families, measured
+2026-12-26 via pg_stat_user_tables + pg_stat_statements:
+
+1. **MC projection resync per save (root cause).** Every coalesced state save (~every 1.5s)
+   ran mc_projection.sync(), whose per-row diff did a full seq scan of every mc_* table:
+   mc_tasks (15.5k rows) alone read 2.07B tuples/3d across 168k scans; mc_issues 178M,
+   mc_inbox 93M, tier_daily_log 37M -- seq_scan counts matched the kv_state save count.
+   Fixed in mc_projection.py: the self-connection path (the production caller,
+   460_mission_control.py's _mc_save_and_project) is rate-limited to one pass per
+   SYNC_MIN_INTERVAL_S (5s); explicit-connection callers are never throttled. Verified
+   live: mc_tasks seq scans fell ~240/6min to 32/6min and fall further on quiet minutes.
+2. **Catalog rewrites per sweep.** refresh_model_tiers() runs on the 30-min price watch AND
+   every cap-crossing/triggered re-pick, so the effective sweep cadence was ~4 min, and both
+   upserts rewrote EVERY row unconditionally: model_provider_catalog 2.27M updates for 2171
+   rows, model_catalog 2.0M for 1254, plus 600+ score-carryover UPDATEs; autovacuum ran every
+   ~3.5 min on each (1248/1287 counts). Fixed in 190_ingest_hf_open_llm_fallback.py: the
+   upserts now carry `WHERE <content cols> IS DISTINCT FROM excluded...` so an identical
+   sweep writes nothing, plus a presence floor `OR last_seen < now - grace/2` so last_seen
+   stays within the one-cycle purge grace (a provider whose /models blips must still get the
+   full 6h grace -- a failed fetch empties its slice but the purge still runs, so skipping
+   last_seen bumps outright would have nuked the catalog on the first vendor outage). The
+   scores carry-over UPDATE got the same `scores IS DISTINCT FROM` guard. Verified live:
+   the first post-fix sweep wrote 193/166 rows (genuine changes + midnight ingest), the next
+   quiet sweep wrote zero, autovacuum_count stopped climbing.
+3. **Left alone (by design).** wake_entry churn (~47 rows/save, dedupe window), kv_state
+   coalescing (3s), catalog_price_daily (daily-change semantics, not hot: 22 sweeps/3d),
+   tier_daily_log same-day overwrite.
+
+Grace-purge semantics that make (2) safe: the purge only deletes rows NOT IN `keep` with
+last_seen < grace; rows in `keep` are never purged regardless of last_seen, so a
+content-conditional upsert never loses data. The presence floor exists purely to keep the
+NOT-IN rows' grace math honest.
+
+Regression tests: NoOpRewriteSkip in tests/server/test_model_catalog_providers.py (SQLite
+AFTER UPDATE trigger counting), test_own_connection_sync_is_rate_limited in
+tests/server/test_mc_realtime.py.
