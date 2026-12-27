@@ -99,7 +99,20 @@ async def _lifespan(app):
     backup_task = asyncio.create_task(_backup_loop())
     prune_task = asyncio.create_task(_log_prune_loop())
     disk_task = asyncio.create_task(_disk_hygiene_loop())
-    tier_refresh_task = asyncio.create_task(_model_tier_refresh_loop())
+    # Village slim profile (2026-12-27): a village worker keeps its tiers
+    # as picked at boot (the boot backfill below still runs), so the
+    # recurring full re-pick sweep (catalog fetch + upserts + LLM band
+    # picks + live-verify probes) and the midnight benchmark ingest add
+    # most of a village's idle CPU and DB churn without serving its sim.
+    # Default on for village mode; THINK_TANK_VILLAGE_SLIM=0 restores the
+    # full profile. The parent keeps repricing for its own DB; a slim
+    # village's bands go stale between restarts (accepted, fail-open).
+    if VILLAGE_SLIM:
+        print('[village-slim] skipping tier refresh + score ingest '
+              '(tiers come from boot backfill only; opt out with '
+              'THINK_TANK_VILLAGE_SLIM=0)', flush=True)
+    tier_refresh_task = None if VILLAGE_SLIM \
+        else asyncio.create_task(_model_tier_refresh_loop())
     # The tank merges its own public-repo PRs through the approval
     # chain + notice + work-hours window (2026-12-25, operator
     # directive: the operator is not a required approver).
@@ -108,7 +121,8 @@ async def _lifespan(app):
     # after boot (the tier sweep's first pass is 6h out), then alongside the
     # sweep cadence.
     freepool_reconcile_task = asyncio.create_task(_freepool_reconcile_loop())
-    score_ingest_task = asyncio.create_task(_score_ingest_loop())
+    score_ingest_task = None if VILLAGE_SLIM \
+        else asyncio.create_task(_score_ingest_loop())
     fleet_alert_task = asyncio.create_task(_fleet_alert_loop())
     # External watches (owner expansion, 2026-10-27): dead-man switch ping,
     # new free-model discovery, weekly OSV dependency audit, GitHub CI/issue
@@ -288,9 +302,11 @@ async def _lifespan(app):
         colab_compute_task.cancel()
     prune_task.cancel()
     disk_task.cancel()
-    tier_refresh_task.cancel()
+    if tier_refresh_task is not None:
+        tier_refresh_task.cancel()
     pr_merge_task.cancel()
-    score_ingest_task.cancel()
+    if score_ingest_task is not None:
+        score_ingest_task.cancel()
     freepool_reconcile_task.cancel()
     fleet_alert_task.cancel()
     tier_boot_backfill_task.cancel()

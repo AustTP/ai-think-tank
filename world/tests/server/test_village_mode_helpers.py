@@ -329,3 +329,29 @@ class InboxDelivery(unittest.TestCase):
                                         return_value=state):
             serve._village_deliver_inbox([{'to': 'theo', 'text': 'x'}])
         self.assertLessEqual(len(state['agents']['theo']['mailbox']), 200)
+
+
+class VillageSlimFlag(unittest.TestCase):
+    """The slim village profile (2026-12-27): village mode skips the
+    recurring tier sweep and the midnight score ingest (090_lifespan
+    reads VILLAGE_SLIM); tiers still arrive from the one-shot boot
+    backfill. The flag is env-overridable so an operator can restore the
+    full profile per village without a redeploy."""
+
+    def test_default_on_in_village_mode(self):
+        self.assertTrue(serve._village_slim_flag(True))
+
+    def test_env_zero_restores_full_profile(self):
+        for raw in ('0', 'false', 'no'):
+            with unittest.mock.patch.dict(
+                    serve.os.environ, {'THINK_TANK_VILLAGE_SLIM': raw}):
+                self.assertFalse(serve._village_slim_flag(True), raw)
+
+    def test_env_junk_and_absent_stay_slim(self):
+        self.assertTrue(serve._village_slim_flag(True))  # absent
+        with unittest.mock.patch.dict(serve.os.environ,
+                                      {'THINK_TANK_VILLAGE_SLIM': '1'}):
+            self.assertTrue(serve._village_slim_flag(True))
+
+    def test_parent_mode_never_slims(self):
+        self.assertFalse(serve._village_slim_flag(False))

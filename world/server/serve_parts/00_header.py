@@ -53,6 +53,22 @@ READ_ONLY_MODE = bool(os.environ.get('THINK_TANK_READ_ONLY'))
 # partitions inside it -- until a village is spun out.
 VILLAGE_ID = (os.environ.get('THINK_TANK_VILLAGE') or '').strip() or None
 VILLAGE_MODE = VILLAGE_ID is not None
+
+
+def _village_slim_flag(enabled):
+    """Village slim profile (2026-12-27): default on in village mode; the
+    recurring tier sweep and midnight benchmark ingest are skipped so a
+    village worker's idle CPU and row churn come only from its sim and
+    serve paths (tiers stay as picked by the boot backfill). THINK_TANK_
+    VILLAGE_SLIM=0 restores the full profile (parent call or a village
+    that must keep repricing). Not village mode -> always off."""
+    if not enabled:
+        return False
+    raw = (os.environ.get('THINK_TANK_VILLAGE_SLIM') or '1').strip().lower()
+    return raw not in ('0', 'false', 'no')
+
+
+VILLAGE_SLIM = _village_slim_flag(VILLAGE_MODE)
 PARENT_URL = (os.environ.get('THINK_TANK_PARENT_URL') or '').strip().rstrip('/')
 # Village -> parent spend reporting (G5, spun-out villages): every priced
 # call in a village process appends here; the heartbeat loop (105) flushes
