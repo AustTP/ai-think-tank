@@ -186,6 +186,7 @@ class ProvisionTests(_ProvisionHarness):
         self.assertIn('THINK_TANK_PARENT_URL=http://100.88.51.79:8936',
                       contents)
         self.assertIn('THINK_TANK_PARENT_TOKEN=tok-123', contents)
+        self.assertIn('THINK_TANK_PG_POOL_MAX=10', contents)
         self.assertIn('THINK_TANK_SEED_ROSTER=pd1|Pia|#7c4dff|Director',
                       contents)
         self.assertEqual(steps['container'], 'ai-village-vtest')
@@ -580,3 +581,24 @@ class PlacementTests(_ProvisionHarness):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class VillagePgPoolMax(unittest.TestCase):
+    """The provisioning-time knob (operator, 2026-12-27): default 10,
+    THINK_TANK_VILLAGE_PG_POOL_MAX override, junk falls back."""
+
+    def test_default(self):
+        with unittest.mock.patch.dict(serve.os.environ, {}, clear=False):
+            serve.os.environ.pop('THINK_TANK_VILLAGE_PG_POOL_MAX', None)
+            self.assertEqual(serve._village_pg_pool_max(), '10')
+
+    def test_override(self):
+        with unittest.mock.patch.dict(serve.os.environ,
+                                      {'THINK_TANK_VILLAGE_PG_POOL_MAX': '20'}):
+            self.assertEqual(serve._village_pg_pool_max(), '20')
+
+    def test_junk_falls_back(self):
+        with unittest.mock.patch.dict(serve.os.environ,
+                                      {'THINK_TANK_VILLAGE_PG_POOL_MAX':
+                                       'bogus'}):
+            self.assertEqual(serve._village_pg_pool_max(), '10')

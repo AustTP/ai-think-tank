@@ -230,6 +230,19 @@ def _village_env_dir():
     return _ENV_DIR or os.path.dirname(os.path.abspath(__file__))
 
 
+def _village_pg_pool_max():
+    """Provisioning-time pool size for village workers (operator,
+    2026-12-27): default 10, settable as THINK_TANK_VILLAGE_PG_POOL_MAX in
+    the parent's env or repo .env. Resolved once per provision and written
+    into the village's env file, so it stays a per-tenant artifact a human
+    can hand-edit without touching the parent."""
+    raw = (_config('THINK_TANK_VILLAGE_PG_POOL_MAX') or '10').strip()
+    try:
+        return str(max(1, int(raw)))
+    except ValueError:
+        return '10'
+
+
 def _write_village_env_file(vid, dsn, seeds, parent_origin):
     """The village env file, mode 0600, ALWAYS written: the container
     boots with --env-file and a seedless boot was the live drill's bug."""
@@ -238,11 +251,16 @@ def _write_village_env_file(vid, dsn, seeds, parent_origin):
         return None, f'{path} already exists'
     parent_url = parent_origin
     token = _config('THINK_TANK_PARENT_TOKEN')
+    # Shared-Postgres connection budget (operator, 2026-12-27): every
+    # village process sharing the same tank-pg instance gets a small
+    # per-process pool, so PG's max_connections=100 stays clear for the
+    # parent (whose own pool peaks near its 50 default) as villages scale.
     lines = [
         f'THINK_TANK_DB_URL={dsn}',
         f'THINK_TANK_VILLAGE={vid}',
         f'THINK_TANK_PARENT_URL={parent_url}',
         f'THINK_TANK_PARENT_TOKEN={token}',
+        f'THINK_TANK_PG_POOL_MAX={_village_pg_pool_max()}',
     ]
     for key, val in (('THINK_TANK_SEED_ROSTER', seeds.get('seedRoster')),
                      ('THINK_TANK_SEED_DIRECTOR_MAP',
