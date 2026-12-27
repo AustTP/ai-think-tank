@@ -19,7 +19,7 @@ class WorkTypes(unittest.TestCase):
         self.assertEqual(work_types.subset('deliverable'),
                          {'code', 'bug', 'research', 'spike', 'report'})
         self.assertEqual(work_types.subset('non_gated'),
-                         {'spike', 'bug', 'research', 'meeting',
+                         {'spike', 'bug', 'research', 'meeting', 'forum',
                           'supervise', 'report'})
 
     def test_normalize_and_is_known(self):

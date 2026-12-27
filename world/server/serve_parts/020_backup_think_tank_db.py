@@ -1753,6 +1753,9 @@ EXTRACTED_SECTIONS = (
     ('_usedNames', 'used_name', 'list-seq'),
     ('_simPauseWindows', 'sim_pause_window', 'list-seq'),
     ('wiki', 'wiki_section', 'dict'),
+    # The agent forum (2026-12-27): 'threads' is the only child (a dict of
+    # thread records) -- same coarse blob-row shape the wiki section uses.
+    ('forum', 'forum_section', 'dict'),
     ('_replanCappedLoggedAt', 'replan_capped_logged_at', 'dict-scalar'),
     ('agentFailureMemory', 'agent_failure_memory', 'dict'),
     ('teamLessons', 'team_lesson', 'dict'),

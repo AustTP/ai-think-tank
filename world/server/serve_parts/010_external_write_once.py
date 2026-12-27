@@ -510,6 +510,12 @@ def init_db():
             blob TEXT NOT NULL,
             updated_at REAL NOT NULL
         )''')
+        conn.execute('''CREATE TABLE IF NOT EXISTS forum_section (
+            id TEXT PRIMARY KEY,
+            seq INTEGER NOT NULL DEFAULT 0,
+            blob TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        )''')
         conn.execute('''CREATE TABLE IF NOT EXISTS replan_capped_logged_at (
             id TEXT PRIMARY KEY,
             seq INTEGER NOT NULL DEFAULT 0,

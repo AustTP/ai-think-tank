@@ -280,6 +280,11 @@ def _server_content_dispatcher(snapshot, agent_id, task, base_ctx=None):
         # A SUPERVISE card is a director's facilitation turn: scoped to their
         # own team, read-only except for a budget top-up. Room-agnostic.
         'supervise': _run_supervisor_content,
+        # A FORUM card is one deliberate turn in the agent forum
+        # (thread open/reply through the server-authoritative write
+        # helper). Room-agnostic like a meeting -- a debate is not a
+        # room's craft.
+        'forum': _run_forum_content,
         # A report is a written deliverable, not a repo change. With explicit
         # local sources it reads them directly; without them it uses the spike
         # lane's web tools.

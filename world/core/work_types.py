@@ -30,6 +30,12 @@ TASK_TYPES = {
                   'context': 'written report from named sources'},
     'meeting':   {'deliverable': False, 'code': False, 'peer_gated': False,
                   'context': 'deliberate conversation whose minutes land on the card'},
+    # Forum lane (2026-12-27): a standing thread card, room-agnostic like a
+    # meeting. The executor reads the requesting agent's village forum, then
+    # opens or answers a thread through the server-authoritative write helper.
+    # The thread rows ARE the deliverable; the note on the card closes it.
+    'forum':     {'deliverable': False, 'code': False, 'peer_gated': False,
+                  'context': 'open or answer a durable forum thread in the agent forum'},
     'supervise': {'deliverable': False, 'code': False, 'peer_gated': False,
                   'context': 'supervisor oversight, no hands-on work'},
     'task':      {'deliverable': False, 'code': False, 'peer_gated': False,
@@ -45,7 +51,7 @@ TASK_TYPES = {
 SUBSETS = {
     'code_like': frozenset({'code', 'bug', 'qa'}),
     'deliverable': frozenset({'code', 'bug', 'research', 'spike', 'report'}),
-    'non_gated': frozenset({'spike', 'bug', 'research', 'meeting',
+    'non_gated': frozenset({'spike', 'bug', 'research', 'meeting', 'forum',
                             'supervise', 'report'}),
     'peer_gated': frozenset({'code', 'qa', 'review'}),
     'breakdown_allowed': frozenset({'code', 'review', 'qa', 'spike', 'research'}),
