@@ -168,11 +168,14 @@ def _card_detail_decider_default(state, card, goal):
             'Write: "acceptanceCriteria" (one line), "never" (list of 0-2 hard '
             'prohibitions, omit if none), "checklist" (1-3 entries, each '
             '{"section":"short area","question":"one checkable requirement",'
-            '"type":"code" or "jev"}; type "code" means mechanically checkable '
-            '(tests, lint, CI green) -- give every story/spike/research card at '
-            'least one "code" entry; "jev" means a specific acceptance check a '
-            'reviewer verifies by reading the deliverable; omit the checklist on '
-            'report cards). '
+            '"type":"code" or "jev" or "human"}; type "code" means '
+            'mechanically checkable (tests, lint, CI green) -- give every '
+            'story/spike/research card at least one "code" entry; "jev" means '
+            'a specific acceptance check a reviewer verifies by reading the '
+            'deliverable; "human" means a decision only the OPERATOR can make '
+            '(legal sign-off, third-party approval, budget release) -- use it '
+            'sparingly and only when the card cannot proceed without it; omit '
+            'the checklist on report cards). '
             'Respond with ONLY valid JSON, no other text: '
             '{"acceptanceCriteria":"one line or omitted","never":["..."],"checklist":[{"section":"...","question":"...","type":"code"}],"hypothesis":"one line or omitted"}'
         )
@@ -267,12 +270,15 @@ _CHECKLIST_MAX_ENTRIES = 4
 
 def _sanitize_checklist(raw, task_type):
     """Normalize a breakdown card's checklist into what the review grader
-    consumes: [{section, question, type}] with type in {'code','jev'},
+    consumes: [{section, question, type}] with type in {'code','jev','human'},
     bounded lengths, capped at _CHECKLIST_MAX_ENTRIES, malformed entries
     dropped. A 'report' card loses its 'code' entries (its quality pipeline
     is skipped -- a mechanical gate over prose is not evidence of anything
-    and would only surface UNSURE noise to the player). Returns [] when
-    nothing survives."""
+    and would only surface UNSURE noise to the player). 'human' entries
+    survive untouched -- the grader escalates them to the player instead of
+    grading, and the compliance gate (core/compliance_gate.py) resolves
+    them from recorded operator sign-offs. Returns [] when nothing
+    survives."""
     if not isinstance(raw, list):
         return []
     out = []
@@ -286,7 +292,7 @@ def _sanitize_checklist(raw, task_type):
         if not question:
             continue
         rtype = str(entry.get('type') or 'jev').strip().lower()
-        if rtype not in ('code', 'jev'):
+        if rtype not in ('code', 'jev', 'human'):
             rtype = 'jev'
         if task_type == 'report' and rtype == 'code':
             continue
