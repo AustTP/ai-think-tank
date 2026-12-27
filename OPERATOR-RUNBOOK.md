@@ -1622,3 +1622,16 @@ NOT-IN rows' grace math honest.
 Regression tests: NoOpRewriteSkip in tests/server/test_model_catalog_providers.py (SQLite
 AFTER UPDATE trigger counting), test_own_connection_sync_is_rate_limited in
 tests/server/test_mc_realtime.py.
+
+### Village slim profile (2026-12-27, commit pending-push b4780acb+1)
+
+Village workers now default to a slim profile (00_header `_village_slim_flag`,
+gated in 090_lifespan): the recurring full tier re-pick sweep and the midnight
+benchmark-score ingest are SKIPPED — a village keeps the tiers its boot
+backfill picked, so its idle cost is only its sim + serve paths. Opt out per
+village with `THINK_TANK_VILLAGE_SLIM=0` in that village's env file. The 6h
+sweep, 30-min price watch and cap-crossing re-picks were already parent-only;
+this commit removes the two heavy loops that villages still ran. Nuance: a
+slim village's band picks go stale until its next restart (fail-open fallbacks
+cover availability failures). Live pilotdemo picks this up on its next
+container restart; no provision change needed (the flag defaults on).
