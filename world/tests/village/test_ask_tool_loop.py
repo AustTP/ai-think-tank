@@ -80,15 +80,24 @@ class AskToolLoop(unittest.TestCase):
         # iteration is compressed to a gist in the messages the MODEL sees on
         # later rounds, while the returned transcript keeps full fidelity
         # (the spike synthesis pass reads the transcript).
+        # browse_page, not search_web: search_web is a CONDITIONAL ask tool
+        # (absent from AGENT_ASK_TOOLS without TAVILY_API_KEY), so in CI the
+        # tool-selection feedback would attach its menu to the second result
+        # and break the exact-length asserts below. Gisting is name-agnostic.
         page = 'P' * 20000
         seen_views = []
+
+        def _browse_call(cid):
+            return {'id': cid, 'type': 'function', 'function': {
+                'name': 'browse_page',
+                'arguments': json_dumps({'url': 'https://example.com'})}}
 
         def fake_post(model, messages, tools=None, max_tokens=None, tool_choice=None):
             seen_views.append(list(messages))
             if len(seen_views) < 3:
                 return {'choices': [{'message': {'role': 'assistant', 'content': None,
                                                  'tool_calls': [
-                                                     _search_tool_call(f'c{len(seen_views)}')]}}]}
+                                                     _browse_call(f'c{len(seen_views)}')]}}]}
             return {'choices': [{'message': {'role': 'assistant', 'content': 'settled'}}]}
 
         with unittest.mock.patch.object(serve, '_post_openrouter_raw', side_effect=fake_post):
