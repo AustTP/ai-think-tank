@@ -554,6 +554,15 @@ def write_telegram_alert_digest(now=None, since_ts=None):
         if 'CONCENTRATION' in ln:
             log_action('system', 'digest_attention', {'line': ln[:300]},
                        authorized=True)
+    if readout_rows:
+        # Before the digest file write, deliberately: the roll-up is the
+        # band-fitting deliverable and must land even if the digest write
+        # fails, and append-mode side files must never interleave with the
+        # digest text in callers that capture one write per path.
+        try:
+            append_readout_rollup(readout_rows, now)
+        except Exception:
+            pass  # the roll-up is a deliverable, never a dependency
     rel = telegram_digest_scan_path(now)
     target = _safe_library_path(rel)
     if not target:
@@ -566,11 +575,6 @@ def write_telegram_alert_digest(now=None, since_ts=None):
                 'internalSignals': len(internal_rows),
                 'internalClasses': len(internal_by_class)},
                authorized=True)
-    if readout_rows:
-        try:
-            append_readout_rollup(readout_rows, now)
-        except Exception:
-            pass  # the roll-up is a deliverable, never a dependency
     return rel
 
 

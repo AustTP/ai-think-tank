@@ -124,7 +124,7 @@ def readout_grade_counters(now, cutoff, alerts_count, internal_rows):
         skip_verdict = 'RED'
     else:
         skip_verdict = 'amber'
-    counters.append(('scheduled_skips_nonquiet', 'scheduled skips (non-quiet)',
+    counters.append(('scheduled_skips_nonquiet', 'scheduled skips (real reasons)',
                      n_skips, skip_verdict,
                      'green <=2 one reason, red >4 or >=2 reasons'))
     # Zombie census: latest row's values, collect-only until bands exist.
@@ -149,7 +149,7 @@ def readout_grade_section(now, cutoff, alerts_count, internal_rows):
     lines = [
         'Counters graded continuously (RealSim-method steal; bands are',
         'FIRST-CUT from one day of digests -- refit from the roll-up CSV',
-        'after 7d. Deduped and quiet-filtered per the probe design).',
+        'after 7d. Deduped and machinery-skip-filtered per the probe design).',
         '']
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime(
         '%Y-%m-%dT%H:%M:%SZ')
