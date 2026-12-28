@@ -811,7 +811,13 @@ def test_supervisor_unknown_tool_branch(monkeypatch):
     content._run_supervisor_content(
         {'teams': [{'id': 'team-a', 'directorId': 'cora'}], 'agents': {'cora': {}}},
         'cora', {'id': 't', 'teamId': 'team-a'})
-    assert seen == ['unknown tool bogus']
+    # 2026-12-28 tool-selection feedback: the unknown-tool error names the
+    # closest real tool and lists the full offered menu (the supervisor lane
+    # builds `tools` from the real schemas even with executors mocked out).
+    assert seen and seen[0].startswith("unknown tool 'bogus'")
+    assert 'Nothing was executed' in seen[0]
+    assert 'Valid tools in this conversation:' in seen[0]
+    assert 'supervisor_report' in seen[0]
 
 
 def test_coding_inner_heartbeat_and_library_limit(monkeypatch):
