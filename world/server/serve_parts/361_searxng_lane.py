@@ -45,6 +45,15 @@ def _fetch(url, timeout=_TIMEOUT_S):
         return 0, str(e)[:200]
 
 
+_QUERY_STOPWORDS = frozenset({
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'what', 'how',
+    'why', 'are', 'was', 'not', 'but', 'has', 'had', 'was', 'its', 'his',
+    'her', 'our', 'your', 'their', 'about', 'into', 'over', 'than', 'then',
+    'does', 'did', 'can', 'could', 'should', 'would', 'will', 'shall',
+    'using', 'use', 'used', 'new', 'all', 'any', 'one', 'two', 'top',
+})
+
+
 def _searxng_search(agent_id, query, max_results=_MAX_RESULTS):
     """Query the local SearXNG (format=json) and return the Tavily-shaped
     text block: lines of `- title (url): snippet`. None when the lane is
@@ -64,6 +73,32 @@ def _searxng_search(agent_id, query, max_results=_MAX_RESULTS):
     except Exception:
         return None
     out = []
+    # Junk gate (operator, 2026-12-28): a bot-walled upstream engine serves
+    # results for the WRONG query -- bing's HTML endpoint returned
+    # Thrillist/AOL/dictionary noise for rare tokens (the 9/9 failure the
+    # task-47289 review hit), and that junk is WORSE than an empty lane:
+    # an empty result falls through to the fan-out and Tavily, but junk
+    # looks like real answers and poisons the card. A real engine's results
+    # contain the query's own terms; require at least two of them to name a
+    # query token (len>=3, stopwords dropped) or treat the whole lane as
+    # junk and fall through unchanged.
+    tokens = {t for t in str(query).lower().split()
+              if len(t) >= 3 and t not in _QUERY_STOPWORDS}
+    if tokens and any(data.get('results')):
+        matched = sum(
+            1 for r in (data.get('results') or [])
+            if tokens & set(str(r.get('title') or '').lower().split())
+            or tokens & set(str(r.get('content') or '').lower().split()))
+        if matched < 2:
+            try:
+                serve.log_action(agent_id, 'searxng_search',
+                                 {'query': query, 'hit': 0,
+                                  'junk': 1,
+                                  'count': len(data.get('results') or [])},
+                                 authorized=True)
+            except Exception:
+                pass
+            return None
     for r in (data.get('results') or []):
         link = r.get('url') or ''
         if not link or link.startswith('data:'):

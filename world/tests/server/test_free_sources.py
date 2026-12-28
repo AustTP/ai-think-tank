@@ -129,6 +129,45 @@ class SearxngLane(unittest.TestCase):
     def test_blank_query_skipped(self):
         self.assertIsNone(serve._searxng_search('a1', '   '))
 
+    def test_junk_results_return_none(self):
+        """A bot-walled upstream serves results for the WRONG query (bing
+        HTML returned Thrillist/AOL noise for 'matsim', the 9/9 failure in
+        the task-47289 review); junk looks like real answers and poisons
+        the card, so the lane falls through when no result names a query
+        token (operator, 2026-12-28)."""
+        junk = json.dumps({'results': [
+            {'title': 'Thrillist - Adventure is always around the corner',
+             'url': 'https://www.thrillist.com/', 'content': 'Best restaurants'},
+            {'title': 'How to Print a Contact Group List in AOL',
+             'url': 'https://www.justanswer.com/email/g', 'content': 'aol mail'},
+            {'title': 'THINK Definition & Meaning - Merriam-Webster',
+             'url': 'https://www.merriam-webster.com/dictionary/think',
+             'content': 'definition of think'},
+        ]})
+        with mock.patch.object(serve, '_fetch', return_value=(200, junk)), \
+             mock.patch.object(serve, 'log_action') as logged, \
+             mock.patch.object(serve, '_searxng_url',
+                               return_value='http://127.0.0.1:8888'):
+            self.assertIsNone(serve._searxng_search('a1', 'matsim'))
+        rows = [c[0][2] for c in logged.call_args_list]
+        self.assertTrue(any(r.get('junk') for r in rows if isinstance(r, dict)),
+                        'the junk fall-through is logged')
+
+    def test_relevant_results_still_served(self):
+        payload = json.dumps({'results': [
+            {'title': 'MATSim: Multi-Agent Transport Simulation',
+             'url': 'https://www.matsim.org/', 'content': 'matsim framework'},
+            {'title': 'MATSim - Wikipedia',
+             'url': 'https://en.wikipedia.org/wiki/MATSim',
+             'content': 'agent-based transport simulation matsim'},
+            {'title': 'Install MATSim', 'url': 'https://www.matsim.org/install/',
+             'content': 'how to install'},
+        ]})
+        with mock.patch.object(serve, '_fetch', return_value=(200, payload)), \
+             mock.patch.object(serve, 'log_action'):
+            out = serve._searxng_search('a1', 'matsim', max_results=5)
+        self.assertIn('https://www.matsim.org/', out)
+
 
 class SearxngLaneWiring(unittest.TestCase):
     """search_web tries the SearXNG lane FIRST; the 362 fan-out and Tavily
