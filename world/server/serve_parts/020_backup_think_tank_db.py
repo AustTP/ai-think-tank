@@ -2473,23 +2473,77 @@ def _state_lock_recover_leaked():
     '''If the recorded holder thread no longer exists, the lock is leaked:
     release it so the tank can proceed. Returns True when a leak was healed.
     Death is judged from the recorded Thread object's is_alive(), never from
-    ident matching -- idents recycle.'''
+    ident matching -- idents recycle.
+
+    2026-12-28: a live holder can ALSO be a leak. Executor pool workers
+    (_worker in concurrent/futures/thread.py) outlive their work items; a
+    work item that ended while still holding _STATE_LOCK (RLock recursion
+    imbalance: an inner _state_begin/abort pair released the outer hold)
+    leaves the lock held by a thread parked forever at the idle
+    work_queue.get -- no future work item on that thread can run, so
+    nothing will ever release it (the 2026-12-28 00:29 wedge: every writer
+    timed out for 40+ minutes while the recorded holder sat idle in the
+    worker loop, and is_alive()==True blocked every heal). An idle pool
+    worker is proven DONE, so heal it like a dead holder. An actively
+    running work item (a _WorkItem.run frame on the stack) is still a real
+    wedged holder and is never stolen.'''
     held_for = time.time() - float(_STATE_LOCK_OWNER.get('at') or 0)
     holder = _STATE_LOCK_OWNER.get('thread')
     if holder is not None:
         if holder.is_alive():
-            return False   # a live wedged holder is not a leak
-    elif _STATE_LOCK_OWNER.get('ident') is None:
-        return False       # no owner recorded; nothing to heal
-    print(f'[state-lock] holder thread {_STATE_LOCK_OWNER["name"]!r} '
-          f'is gone but held _STATE_LOCK for {held_for:.0f}s -- leaked lock '
-          f'force-released', flush=True)
-    try:
-        _STATE_LOCK.release()
-    except RuntimeError:
-        pass
+            if not _holder_is_idle_pool_worker(holder):
+                return False   # a live wedged holder is not a leak
+            print(f'[state-lock] holder thread {_STATE_LOCK_OWNER["name"]!r} '
+                  f'is an IDLE pool worker that ended its work item holding '
+                  f'_STATE_LOCK for {held_for:.0f}s -- leaked lock '
+                  f'force-released', flush=True)
+        else:
+            if _STATE_LOCK_OWNER.get('ident') is None:
+                return False   # no owner recorded; nothing to heal
+            print(f'[state-lock] holder thread {_STATE_LOCK_OWNER["name"]!r} '
+                  f'is gone but held _STATE_LOCK for {held_for:.0f}s -- leaked '
+                  f'lock force-released', flush=True)
+        _force_release_state_lock()
+        return True
+    return False       # no owner recorded; nothing to heal
+
+
+def _holder_is_idle_pool_worker(holder):
+    '''True when the holder thread is an executor pool worker that is NOT
+    running a work item right now: its stack bottoms out in _worker waiting
+    on work_queue.get with no _WorkItem.run frame above it. Such a thread
+    can never release a lock it still holds -- the leak is proven.'''
+    import sys as _sys
+    top = _sys._current_frames().get(holder.ident)
+    if top is None:
+        return False
+    saw_worker = False
+    frame = top
+    while frame is not None:
+        code = frame.f_code
+        if code.co_filename.endswith('concurrent/futures/thread.py'):
+            if code.co_name == 'run':
+                return False   # actively running a work item
+            if code.co_name == '_worker':
+                saw_worker = True
+        frame = frame.f_back
+    return saw_worker
+
+
+def _force_release_state_lock():
+    '''Abandon the held _STATE_LOCK and install a fresh one. An RLock cannot
+    be released from a foreign thread (CPython checks the owner and raises
+    RuntimeError -- the 2026-11-08 and 2026-12-20 heal paths never actually
+    released a foreign-thread hold, they only cleared the owner record).
+    Rebidding the module global works because every part reads _STATE_LOCK
+    at call time. Waiters blocked on the old object drain out through their
+    own 120s timeout + retry; the heal only fires when no critical section
+    can be open (dead holder or idle pool worker), so nothing legitimate
+    is orphaned. Always clears the owner record.'''
+    import threading as _t
+    global _STATE_LOCK
+    _STATE_LOCK = _t.RLock()
     _state_lock_owner_clear()
-    return True
 
 
 # Hold-time watchdog (2026-12-11): every writer holds _STATE_LOCK from

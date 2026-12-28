@@ -34,11 +34,14 @@ DISCUSSION_QUEUE_COMMENT = (
     'tank works through the queue in its own time (one meeting scheduled per '
     'pass); when the minutes land the item is removed. You may edit this '
     'file directly.')
-# Sweep cadence: every 6h. At most ONE queued item is scheduled per pass (the
-# tank works through the queue in its own time); the removal check runs every
-# pass so a finished meeting clears its item promptly.
-DISCUSSION_QUEUE_INTERVAL_S = 6 * 3600
-DISCUSSION_QUEUE_FIRST_PASS_S = 60
+# Sweep cadence (operator, 2026-12-27: meetings should be quick, and many
+# can convene at once -- the conflict check trims busy agents per meeting
+# instead of serializing meetings, so a fast sweep drains the queue into
+# parallel meeting cards rather than one-per-six-hours). At most ONE queued
+# item is scheduled per pass; the removal check runs every pass so a finished
+# meeting clears its item promptly.
+DISCUSSION_QUEUE_INTERVAL_S = 5 * 60
+DISCUSSION_QUEUE_FIRST_PASS_S = 15
 # A scheduled meeting that failed/cancelled is requeued this many times
 # before the item is parked as 'blocked' for the operator to see.
 _DISCUSSION_MAX_RETRIES = 2

@@ -1,6 +1,7 @@
 """Split part of test_cov_gap_serve.py (hermetic serve.py coverage tests)."""
 import asyncio
 import collections
+import concurrent.futures
 import datetime
 import shutil
 import tempfile
@@ -1120,6 +1121,86 @@ class StateLockRecoveryTest(unittest.TestCase):
     def test_no_owner_recorded_is_a_no(self):
         self.assertFalse(serve._state_lock_recover_leaked())
 
+    def test_idle_pool_worker_holder_heals(self):
+        """2026-12-28 wedge: an executor worker whose work item ended while
+        still holding _STATE_LOCK goes back to the idle work_queue.get with
+        the lock held forever -- is_alive() is True, so the old check never
+        healed it and every writer timed out for 40+ minutes. An idle pool
+        worker is proven done: heal it."""
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+
+        def _leak_hold():
+            serve._STATE_LOCK.acquire()
+            serve._STATE_LOCK_OWNER['thread'] = threading.current_thread()
+            serve._STATE_LOCK_OWNER['ident'] = threading.get_ident()
+            serve._STATE_LOCK_OWNER['name'] = threading.current_thread().name
+            serve._STATE_LOCK_OWNER['at'] = time.time() - 300
+            # ends WITHOUT releasing: the lock stays held by the pool thread
+
+        try:
+            pool.submit(_leak_hold).result(timeout=10)
+            holder = serve._STATE_LOCK_OWNER['thread']
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                top = sys._current_frames().get(holder.ident)
+                stack = []
+                frame = top
+                while frame is not None:
+                    stack.append(frame)
+                    frame = frame.f_back
+                running = any(f.f_code.co_name == 'run' and
+                              f.f_code.co_filename.endswith(
+                                  'concurrent/futures/thread.py')
+                              for f in stack)
+                idle = any(f.f_code.co_name == '_worker' and
+                           f.f_code.co_filename.endswith(
+                               'concurrent/futures/thread.py')
+                           for f in stack)
+                if idle and not running:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(serve._state_lock_recover_leaked())
+            self.assertTrue(serve._STATE_LOCK.acquire(blocking=False))
+            serve._STATE_LOCK.release()
+        finally:
+            pool.shutdown(wait=True)
+            serve._state_lock_owner_clear()
+
+    def test_active_work_item_holder_is_never_stolen(self):
+        """A live holder that IS running a work item (a _WorkItem.run frame
+        on its stack) is a legitimate long save or a wedged model call --
+        still not the recovery's call to steal."""
+        gate = threading.Event()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        holder_id = []
+
+        def _hold_inside_work_item():
+            holder_id.append(threading.get_ident())
+            serve._STATE_LOCK.acquire()
+            serve._STATE_LOCK_OWNER['thread'] = threading.current_thread()
+            serve._STATE_LOCK_OWNER['ident'] = threading.get_ident()
+            serve._STATE_LOCK_OWNER['name'] = threading.current_thread().name
+            serve._STATE_LOCK_OWNER['at'] = time.time()
+            gate.wait(30)
+
+        try:
+            pool.submit(_hold_inside_work_item)
+            deadline = time.time() + 10
+            while time.time() < deadline and not holder_id:
+                time.sleep(0.05)
+            time.sleep(0.3)   # let the thread settle inside gate.wait
+            self.assertFalse(serve._state_lock_recover_leaked())
+        finally:
+            gate.set()
+            pool.shutdown(wait=True)
+            # the pool thread exited holding the lock (that is the scenario);
+            # a dead holder is the classic leak -- heal it for the next test
+            serve._state_lock_recover_leaked()
+            serve._state_lock_owner_clear()
+
+    def test_no_owner_recorded_is_a_no(self):
+        self.assertFalse(serve._state_lock_recover_leaked())
+
     def test_state_begin_heals_a_known_dead_holder_before_waiting(self):
         dead = self._dead_thread()
         lock = mock.MagicMock()
@@ -1134,5 +1215,10 @@ class StateLockRecoveryTest(unittest.TestCase):
             serve._STATE_LOCK_OWNER['at'] = time.time() - 30
             state = serve._state_begin()
             self.assertEqual(state, {'agents': {}})
-            lock.release.assert_called_once()   # the proactive heal
+            # the proactive heal: a foreign-thread RLock hold cannot be
+            # released (CPython checks the owner), so the heal ABANDONS the
+            # wedged object and installs a fresh one
+            lock.release.assert_not_called()
+            self.assertIsNot(serve._STATE_LOCK, lock)
+            self.assertTrue(serve._STATE_LOCK.acquire(blocking=False))
             serve._state_abort()
