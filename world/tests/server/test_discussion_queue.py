@@ -249,6 +249,52 @@ class RemovalPassTest(_QueueBase):
         self.assertEqual(serve._discussion_queue_load(), [])
         self.assertEqual(qm.call_count, 0)
 
+    def test_done_task_without_minutes_requeues_not_removes(self):
+        # 2026-12-28 lesson: the meeting lane fail-closes a broken panel as a
+        # DONE task ("no minutes were written"); removal keyed on the task
+        # status alone silently dropped the item. A fail-closed note makes
+        # the meeting 'dead' -> the item requeues into the retry path.
+        item_title = serve._discussion_task_title(
+            {'id': 'dq-a-1', 'title': 'Probe'})
+        serve._discussion_queue_enqueue('Probe', self._write_doc(), '')
+        items = serve._discussion_queue_load()
+        items[0]['status'] = 'scheduled'
+        items[0]['taskTitle'] = item_title
+        serve._discussion_queue_save(items)
+        state = self._roster_state()
+        state['tasks'] = {'t1': {
+            'title': item_title, 'status': 'done',
+            'note': 'Meeting "Probe" was convened by June, but the turn-based '
+                    'panel could not complete (a speaker or scribe call '
+                    'failed); no minutes were written. Fail-closed: no '
+                    'role-played substitute was written.'}}
+        with mock.patch.object(serve, '_discussion_queue_pick_attendees',
+                               return_value=(None, [])), \
+                mock.patch('sim.queue_meeting') as qm:
+            summary = serve._discussion_queue_pass(state, now_ms=2_000)
+        self.assertEqual(summary['removed'], 0)
+        self.assertEqual(summary['requeued'], 1)
+        self.assertEqual(serve._discussion_queue_load()[0]['status'], 'queued')
+        self.assertEqual(qm.call_count, 0)
+
+    def test_done_minutes_with_a_real_note_still_removes(self):
+        item_title = serve._discussion_task_title(
+            {'id': 'dq-a-1', 'title': 'Probe'})
+        serve._discussion_queue_enqueue('Probe', self._write_doc(), '')
+        items = serve._discussion_queue_load()
+        items[0]['status'] = 'scheduled'
+        items[0]['taskTitle'] = item_title
+        serve._discussion_queue_save(items)
+        state = self._roster_state()
+        state['tasks'] = {'t1': {'title': item_title, 'status': 'done',
+                                 'note': 'Minutes: the panel recommends '
+                                         'adoption with a pilot.'}}
+        with mock.patch('sim.queue_meeting') as qm:
+            summary = serve._discussion_queue_pass(state, now_ms=2_000)
+        self.assertEqual(summary['removed'], 1)
+        self.assertEqual(serve._discussion_queue_load(), [])
+        self.assertEqual(qm.call_count, 0)
+
     def test_dead_meeting_requeues_then_blocks(self):
         item_title = serve._discussion_task_title(
             {'id': 'dq-a-1', 'title': 'Probe'})

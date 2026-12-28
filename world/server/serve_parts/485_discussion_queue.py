@@ -45,6 +45,17 @@ DISCUSSION_QUEUE_FIRST_PASS_S = 15
 # A scheduled meeting that failed/cancelled is requeued this many times
 # before the item is parked as 'blocked' for the operator to see.
 _DISCUSSION_MAX_RETRIES = 2
+# A 'done' meeting TASK is not automatically a successful meeting: the
+# meeting lane fail-closes a broken panel as a DONE task whose note says no
+# minutes were written (2026-12-28: both DeepSeek retries were silently
+# dropped that way -- removal keyed on task status, not on minutes landing).
+# A done task carrying one of these markers counts as 'dead' so the item
+# requeues; only a real minutes-landing removes it.
+_DISCUSSION_NO_MINUTES_MARKERS = (
+    'no minutes were written',
+    'no model tier is configured yet',
+    'was paused before it started',
+)
 # Meeting spend ceiling of record for the meeting lane (the groomer prices
 # meeting cards the same way -- 020_work_request_room_thin.py).
 _DISCUSSION_MEETING_BUDGET_USD = 0.10
@@ -264,12 +275,17 @@ def _discussion_task_title(item):
 
 
 def _discussion_meeting_state(item, state):
-    """'working' (live/queued), 'done', or 'dead' -- same lookup shape as
-    _program_meeting_state, keyed by the item's deterministic task title."""
+    """'working' (live/queued), 'done' (minutes landed), or 'dead' -- same
+    lookup shape as _program_meeting_state, keyed by the item's deterministic
+    task title. A done task whose note carries a fail-closed marker is
+    'dead', not 'done' (see _DISCUSSION_NO_MINUTES_MARKERS)."""
     title = item.get('taskTitle') or _discussion_task_title(item)
     for t in (state.get('tasks') or {}).values():
         if isinstance(t, dict) and t.get('title') == title:
             if t.get('status') == 'done':
+                note = str(t.get('note') or '')
+                if any(m in note for m in _DISCUSSION_NO_MINUTES_MARKERS):
+                    return 'dead'
                 return 'done'
             if t.get('status') in ('failed', 'cancelled'):
                 return 'dead'
