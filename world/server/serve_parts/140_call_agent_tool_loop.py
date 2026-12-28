@@ -82,6 +82,19 @@ def _gist_older_tool_messages(messages, keep_from):
     return out
 
 
+# Tool-selection feedback (2026-12-28): the schema list is the only source of
+# truth for "does this tool exist in this conversation". A call to any other
+# name is the model reaching for a tool it was never offered; after
+# _UNKNOWN_TOOL_MENU_AFTER such calls in one run, every tool result carries
+# the real menu (the model already ignored per-result corrections), and -- when
+# the caller configured a model chain -- the run escalates ONE time to the
+# strongest chain member: repeated bad selection is the same "this model
+# cannot follow the protocol" signal as prose-instead-of-tool, and it should
+# cost extra only on that failure path.
+_UNKNOWN_TOOL_MENU_AFTER = 2
+_UNKNOWN_TOOL_MENU_STAMP = 'Valid tools: '
+
+
 def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3, max_tokens=None,
                           service='__player_ask__', force_first_tool=False, return_transcript=False,
                           task_id=None, village_id=None, escalate_model=None,
@@ -144,8 +157,14 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
     current_messages = list(messages)
     denied_tools = set()
     raw_execute_tool = execute_tool
+    offered_names = sorted({
+        str((t.get('function') or {}).get('name') or '')
+        for t in (tools or []) if isinstance(t, dict)} - {''})
+    unknown_name_calls = 0
+    escalated_for_unknown = False
 
     def execute_tool(name, args):
+        nonlocal unknown_name_calls
         try:
             allowed = True if conversation_policy is None else bool(conversation_policy(name))
         except Exception:
@@ -161,7 +180,15 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
                     'This is a hard policy refusal, not a transient error. Do not retry it. '
                     'State plainly that the action needs player approval and finish the work '
                     'you can do without it.')
-        return raw_execute_tool(name, args)
+        output = raw_execute_tool(name, args)
+        if name and offered_names and name not in offered_names:
+            unknown_name_calls += 1
+            if unknown_name_calls >= _UNKNOWN_TOOL_MENU_AFTER \
+                    and isinstance(output, str) \
+                    and not output.startswith(_UNKNOWN_TOOL_MENU_STAMP):
+                output = (_UNKNOWN_TOOL_MENU_STAMP + ', '.join(offered_names)
+                          + '\n\n' + output)
+        return output
 
     # Index where the MOST RECENT tool-result batch begins: everything at or
     # after it stays full-length in the model view; everything older is
@@ -344,6 +371,17 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
                 output = execute_tool(name, args)
             except Exception as e:  # noqa: BLE001 - surface tool failure to the model
                 output = f'__TOOL_ERROR__: {e}'
+            if (unknown_name_calls >= _UNKNOWN_TOOL_MENU_AFTER
+                    and escalate_model and not escalated_for_unknown):
+                chain = [m for m in (escalate_model if isinstance(escalate_model, (list, tuple))
+                                     else [escalate_model]) if m]
+                stronger = [m for m in chain if m != model]
+                if stronger:
+                    escalated_for_unknown = True
+                    model = stronger[-1]
+                    print(f'[ask-debug] {unknown_name_calls} unknown-tool calls '
+                          f'in this run; escalating to {model} for the rest of '
+                          f'it', flush=True)
             current_messages.append({'role': 'tool', 'tool_call_id': call.get('id'), 'content': output})
         last_batch_start = min(first_tool_index + 1, len(current_messages))
         if on_after_tools:

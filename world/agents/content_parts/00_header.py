@@ -786,6 +786,21 @@ def _run_observatory_content(snapshot, agent_id, task, base_ctx=None):
             _run_research_bare_content(snapshot, agent_id, task, base_ctx)
 
 
+def _unknown_tool_message(tool_name, offered_names):
+    """The unknown-tool error a model can recover from: name the closest real
+    tool (typo-level hallucination is the common case) and list the full
+    menu of what this conversation actually offers, so the model never has
+    to reconstruct its schema list from memory."""
+    names = sorted({str(n or '') for n in (offered_names or [])} - {''})
+    if not names:
+        return f'unknown tool {tool_name}'
+    import difflib
+    close = difflib.get_close_matches(str(tool_name or ''), names, n=1)
+    hint = f" Closest valid tool: '{close[0]}'." if close else ''
+    return (f"unknown tool '{tool_name}'. Nothing was executed.{hint} "
+            f"Valid tools in this conversation: {', '.join(names)}.")
+
+
 def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
     """A supervisor's monitoring turn: scoped to their own team, read-only
     except for one budget top-up. Uses supervisor_report for live state,
@@ -887,7 +902,12 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
                               authorized=True)
         except Exception:
             pass
-        return f'unknown tool {tool_name}'
+        # Tool-selection feedback (2026-12-28): the offered schema list is
+        # the source of truth for what exists in this conversation.
+        offered = sorted({
+            str((t.get('function') or {}).get('name') or '')
+            for t in (tools or []) if isinstance(t, dict)} - {''})
+        return _unknown_tool_message(tool_name, offered)
 
     def execute_tool(tool_name, args):
         return _serve.idempotent_tool_call(agent_id, task.get('id'), _execute_tool_raw,
