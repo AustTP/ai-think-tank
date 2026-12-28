@@ -878,6 +878,15 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
             return runbook_tool(tool_name, args)
         if tool_name == 'execute_script':
             return sandbox_tool(tool_name, args)
+        # Post-hoc auditor feed (2026-12-28): the dispatch loop stays purely
+        # mechanical (error back to the model); the action_log row is what
+        # the 15-minute _tool_pattern_audit_step samples for patterns.
+        try:
+            _serve.log_action('system', 'tool_unknown',
+                              {'tool': tool_name, 'taskId': task.get('id')},
+                              authorized=True)
+        except Exception:
+            pass
         return f'unknown tool {tool_name}'
 
     def execute_tool(tool_name, args):

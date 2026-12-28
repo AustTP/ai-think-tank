@@ -1539,6 +1539,7 @@ def _task_cycle(state, now=None, grid=None, doors=None, task_id_holder=None):
     _stale_work_step(state, now, now_ms)
     _reject_pattern_step(state, now_ms)
     _reciprocal_approval_step(state, now_ms)
+    _tool_pattern_audit_step(state, now_ms)
 
     # W5: daily coaching catch-up sweep. Re-checks agents with an applied
     # coaching plan whose real trailing grade is still below the floor, and
