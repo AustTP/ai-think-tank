@@ -1063,6 +1063,34 @@ class ErrorsForumItemTests(unittest.TestCase):
         self.assertEqual(item['taskType'], 'forum')
         self.assertIn('forum', item['feature'])
 
+    def test_v2_migration_refreshes_instructions_once(self):
+        st = _state()
+        st['_villageScanSeeded'] = True
+        st['_errorsForumSeeded'] = True
+        old = 'pre-global-boards instructions'
+        st['scheduledItems'] = [{
+            'id': 'sch-errors-forum', 'title': 'stale title',
+            'cadence': 'daily', 'ownerRole': 'regional-vp',
+            'taskType': 'forum', 'instructions': old,
+            'enabled': True, 'lastRunAtMs': 0,
+        }]
+        with mock.patch.object(sim, 'queue_work', return_value=1), \
+                mock.patch.object(sim, 'serve', create=True):
+            sim._scheduled_items_pass(st, now_ms=10_000_000_000)
+        item = next(i for i in st['scheduledItems']
+                    if i['id'] == 'sch-errors-forum')
+        self.assertEqual(item['instructions'],
+                         sim._SCHEDULED_ERRORS_FORUM_ITEM['instructions'])
+        self.assertIn('infra', item['instructions'])
+        self.assertTrue(st['_errorsForumV2Migrated'])
+        # A second pass does not re-apply (the operator may edit afterwards).
+        item['instructions'] = 'operator edit'
+        with mock.patch.object(sim, 'queue_work', return_value=1), \
+                mock.patch.object(sim, 'serve', create=True):
+            sim._scheduled_items_pass(st, now_ms=10_000_000_000 + 60_000)
+        self.assertEqual(item['instructions'], 'operator edit')
+
+
     def test_owner_role_regional_vp(self):
         self.assertEqual(
             sim._resolve_scheduled_owners(

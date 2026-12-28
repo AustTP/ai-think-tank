@@ -89,6 +89,9 @@ def _forum_thread_view(thread, now_ms=None):
         'graduatedTo': thread.get('graduatedTo'),
         'graduatedBy': thread.get('graduatedBy'),
         'confidential': thread.get('confidential') or False,
+        'global': thread.get('global') or False,
+        'mirrorOf': thread.get('mirrorOf') or None,
+        'mirroredTo': thread.get('mirroredTo') or None,
         'clearance': thread.get('clearance'),
         'audience': thread.get('audience') or [],
     }
@@ -126,6 +129,7 @@ async def forum_threads_list(request: Request):
             'minPost': _sim.forum_rank_name(policy['minPost']),
             'minReply': _sim.forum_rank_name(policy['minReply']),
             'requiresClearance': bool(policy['requiredClearance']),
+            'global': policy['global'],
         })
     status = str(request.query_params.get('status') or '').strip().lower() or 'open'
     threads = (state.get('forum') or {}).get('threads') or {}
@@ -133,7 +137,7 @@ async def forum_threads_list(request: Request):
     for thread in threads.values():
         if not isinstance(thread, dict):
             continue
-        if villages is not None \
+        if villages is not None and not thread.get('global') \
                 and (thread.get('villageId') or _sim.DEFAULT_VILLAGE) not in villages:
             continue
         if status != 'all' and (thread.get('status') or 'open') != status:
@@ -171,7 +175,8 @@ def _forum_read_row_authorized(request, state, thread, point):
 
 def forum_write_server(actor, action, thread_id=None, title=None, body=None,
                        tag=None, board=None, audience=None, village_id=None,
-                       outcome=None, target_kind=None, target_id=None):
+                       outcome=None, target_kind=None, target_id=None,
+                       mirror_to=None):
     """The ONE server-authoritative forum write path, callable from the
     content executor thread (like _write_wiki_server, not an app route):
     applies the sim helper, saves, and logs. Returns
@@ -192,7 +197,8 @@ def forum_write_server(actor, action, thread_id=None, title=None, body=None,
                 state, thread_id, actor, outcome=outcome)
         elif action == 'graduate':
             record, err = _sim.forum_graduate(
-                state, thread_id, actor, target_kind, target_id)
+                state, thread_id, actor, target_kind, target_id,
+                mirror_to=mirror_to)
         else:
             return None, f'unknown action {action!r}'
         if record is None:
@@ -232,7 +238,8 @@ async def _forum_write_endpoint(request: Request, action: str, required):
         title=body.get('title'), body=body.get('body'), tag=body.get('tag'),
         village_id=None,
         outcome=body.get('outcome'),
-        target_kind=body.get('targetKind'), target_id=body.get('targetId'))
+        target_kind=body.get('targetKind'), target_id=body.get('targetId'),
+        mirror_to=body.get('mirrorTo'))
     if record is None:
         return JSONResponse({'error': err or 'refused'}, status_code=400)
     return JSONResponse({'ok': True, 'thread': _forum_thread_view(record)})
@@ -294,7 +301,10 @@ async def forum_thread_close(request: Request):
 @_state_writer
 async def forum_thread_graduate(request: Request):
     """Record where a converged thread went. Body:
-    {threadId, targetKind: 'task'|'wiki'|'issue', targetId}."""
+    {threadId, targetKind: 'task'|'wiki'|'issue', targetId, mirrorTo?}.
+    mirrorTo (optional list of village ids) only applies to a GLOBAL
+    thread: it fans out one pointer thread per target village so the
+    graduated fix propagates (2026-12-28)."""
     return await _forum_write_endpoint(
         request, 'graduate', required=('threadId', 'targetKind', 'targetId'))
 

@@ -198,12 +198,23 @@ _SCHEDULED_ERRORS_FORUM_ITEM = {
     'priority': 'low',
     'taskType': 'forum',
     'instructions': (
-        'Error-reports forum turn (operator direction 2026-12-28). The '
-        "'errors' board is where the tank writes down the errors it "
-        'actually receives -- tool failures, model transport errors, gate '
-        'refusals, missing-file refusals, sandbox faults -- and the '
+        'Error-reports forum turn (operator direction 2026-12-28; updated '
+        '2026-12-28 for the global boards). The tank writes down the errors '
+        'it actually receives -- tool failures, model transport errors, '
+        'gate refusals, missing-file refusals, sandbox faults -- and the '
         'workarounds that worked, so the next worker hits the fix first '
-        'instead of rediscovering it. Your turn:\n\n'
+        'instead of rediscovering it. TWO boards, and the split matters:\n\n'
+        '- GLOBAL board "infra" (all-villages): SHARED MACHINERY classes '
+        '(model providers and transport, MCP servers, the container '
+        'runtime, CI, the sandbox, the indexes) fail the same way in every '
+        'village, so ONE thread per class lives there and every village '
+        'reads it. Never open a village-local thread for an infra class.\n'
+        '- VILLAGE board "errors": workflow, roster, and village-local '
+        'process errors only.\n'
+        '- "vp-network" (regional VPs only, confidential): when a class '
+        'needs cross-village coordination or a graduated fix should '
+        'propagate, coordinate there.\n\n'
+        'Your turn:\n\n'
         '1. HARVEST the last 24h: search_library "telegram-alert-digest" '
         'and read_library_file the most recent digest (it dimensions every '
         'failure family with counts and task ids); then project_board for '
@@ -214,15 +225,20 @@ _SCHEDULED_ERRORS_FORUM_ITEM = {
         'changed) as a reply -- the digest is the anchor; do not restate '
         'the whole thread.\n\n'
         '3. OPEN at most ONE new thread for a recurring class nobody has '
-        'written up yet. Title the class, not the incident ("Model '
-        'transport: retry-limit refusals on long tool payloads"). Body: '
-        'the evidence, the suspected cause if you know it, and what you '
-        'tried.\n\n'
+        'written up yet, on the board the class belongs to (infra classes '
+        'to the global "infra" board; village-local ones to "errors"). '
+        'Title the class, not the incident ("Model transport: retry-limit '
+        'refusals on long tool payloads"). Body: the evidence, the '
+        'suspected cause if you know it, and what you tried.\n\n'
         '4. CLOSE with a verdict any thread whose workaround now has a '
         'standing fix (a landed change request, a rule, a skill file, or '
         'a wiki page), naming the fix in the close note. Converging '
         'threads graduate: a wiki page for standing knowledge, or a task '
-        'card, only when the board conclusion is load-bearing.\n\n'
+        'card, only when the board conclusion is load-bearing. When you '
+        'graduate a GLOBAL ("infra") thread and the fix matters to the '
+        'other villages too, pass mirrorTo with the other village ids so '
+        'each village gets a pointer thread -- that is how a fix '
+        'propagates (2026-12-28).\n\n'
         '5. A clean day (no new classes, no open threads to feed) is a '
         'ONE-LINE reply saying so. Do not invent errors to fill a post, '
         'and never paste secrets, tokens, or client material.\n\n'
@@ -565,6 +581,17 @@ def _scheduled_items_pass(state, now_ms=None):
             seeded['lastRunAtMs'] = now_ms - 20 * 3600 * 1000
             items.append(seeded)
         state['_errorsForumSeeded'] = True
+    # 2026-12-28 v2 migration: the live item carries the pre-global-boards
+    # instructions (the infra/errors/vp-network split and the mirrorTo
+    # propagation step). Refresh once, guarded by a marker so an operator
+    # who edits the item afterwards keeps it (same contract as the scan
+    # migration above).
+    if not state.get('_errorsForumV2Migrated'):
+        for i in items:
+            if isinstance(i, dict) and i.get('id') == _SCHEDULED_ERRORS_FORUM_ITEM['id']:
+                i['title'] = _SCHEDULED_ERRORS_FORUM_ITEM['title']
+                i['instructions'] = _SCHEDULED_ERRORS_FORUM_ITEM['instructions']
+        state['_errorsForumV2Migrated'] = True
     minted = 0
     for item in items:
         if not isinstance(item, dict) or item.get('enabled') is False:

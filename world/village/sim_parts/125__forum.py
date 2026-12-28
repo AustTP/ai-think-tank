@@ -125,6 +125,20 @@ FORUM_DEFAULT_BOARDS = {
     'errors': {'label': 'Errors & workarounds', 'minRead': 'worker',
                'minPost': 'worker', 'minReply': 'worker',
                'confidential': False},
+    # GLOBAL boards (2026-12-28): threads opened here are visible and
+    # actionable from EVERY village -- the shared machinery (model providers,
+    # MCP servers, the container runtime, CI) fails the same way in all of
+    # them, so one thread per class beats one per village, and a graduated
+    # fix propagates with the thread. The VP network is the leadership band:
+    # regional VPs coordinate cross-village without dragging workers in.
+    # Confidentiality and rank gates still apply per board; 'global' only
+    # lifts the VILLAGE boundary, never a rank or clearance gate.
+    'infra': {'label': 'Infrastructure & shared errors', 'minRead': 'worker',
+              'minPost': 'worker', 'minReply': 'worker',
+              'confidential': False, 'global': True},
+    'vp-network': {'label': 'Regional VP network', 'minRead': 'vp',
+                   'minPost': 'vp', 'minReply': 'vp',
+                   'confidential': True, 'global': True},
     'directors': {'label': 'Directors', 'minRead': 'director',
                   'minPost': 'director', 'minReply': 'director',
                   'confidential': True},
@@ -216,6 +230,7 @@ def board_policy(state, board):
         'minReply': forum_rank_point(
             policy.get('minReply', policy.get('minPost'))),
         'confidential': bool(policy.get('confidential')),
+        'global': bool(policy.get('global')),
         'requiredClearance': str(clearance).strip().lower() if clearance else None,
         # Advisory audience (worker role names), NEVER a gate: a board may
         # be *for* a job title -- "aimed at the tellers" -- while still
@@ -429,7 +444,13 @@ def forum_create_thread(state, title, body, author, now_ms=None,
 
     `village_id` explicitly given wins (the serve write path resolves it
     from the OPERATOR side and passes its own scoping check); otherwise the
-    author's own village is used."""
+    author's own village is used.
+
+    A GLOBAL board (policy 'global': True) lifts the village boundary for
+    the thread it stamps: the thread stays tagged with the author's village
+    (provenance needs a home) but is readable and actionable from every
+    village. 'global' only lifts the VILLAGE boundary -- the board's rank
+    and clearance gates still decide who may act."""
     title = (title or '').strip()
     body = (body or '').strip()
     if not title:
@@ -487,6 +508,7 @@ def forum_create_thread(state, title, body, author, now_ms=None,
                    'body': body}],
         'postSeq': 1,
         'confidential': policy['confidential'],
+        'global': policy['global'],
         'minRead': policy['minRead'],
         'clearance': policy['requiredClearance'],
         # Advisory: who the thread is AIMED at. Read/post access is decided
@@ -545,7 +567,8 @@ def forum_reply(state, thread_id, body, author, now_ms=None):
     if status != 'open':
         return None, f'thread is {status} -- no further posts'
     actor_vid = _forum_actor_village_id(state, author)
-    if actor_vid is not None and (thread.get('villageId') or DEFAULT_VILLAGE) != actor_vid:
+    if not thread.get('global') and actor_vid is not None \
+            and (thread.get('villageId') or DEFAULT_VILLAGE) != actor_vid:
         return None, 'thread is in another village'
     slug = thread.get('board') or FORUM_DEFAULT_BOARD
     policy = board_policy(state, slug)
@@ -597,7 +620,8 @@ def forum_close_thread(state, thread_id, closer, now_ms=None, outcome=None):
     if thread.get('status') != 'open':
         return None, f'thread already {thread.get("status")}'
     actor_vid = _forum_actor_village_id(state, closer)
-    if actor_vid is not None and (thread.get('villageId') or DEFAULT_VILLAGE) != actor_vid:
+    if not thread.get('global') and actor_vid is not None \
+            and (thread.get('villageId') or DEFAULT_VILLAGE) != actor_vid:
         return None, 'thread is in another village'
     slug = thread.get('board') or FORUM_DEFAULT_BOARD
     policy = board_policy(state, slug)
@@ -620,21 +644,34 @@ def forum_close_thread(state, thread_id, closer, now_ms=None, outcome=None):
 
 
 def forum_graduate(state, thread_id, actor, target_kind, target_id,
-                   now_ms=None):
+                   now_ms=None, mirror_to=None):
     """Explicit graduation: the thread converged, so record where it went.
     The target must EXIST in state at graduation time -- a thread that names
     nowhere is refused, because an unclaimed graduation is exactly the
     'second home for knowledge' failure this exit path exists to prevent.
     Holds no argument: the thread keeps its posts and its provenance; only
     its status and the pointer change. Same gate as close (minReply, or the
-    author always)."""
+    author always).
+
+    PROPAGATION (2026-12-28): a GLOBAL thread that graduated carries a fix
+    worth every village, so `mirror_to` fans out one POINTER thread per
+    target village -- an open, village-local thread whose single post names
+    the verdict, the graduated target, and the source thread id. The mirror
+    is a pointer, never a copy of the debate: each village's daily forum
+    turn reads it as fresh executor context and the local thread closes or
+    graduates again once its own village applied the fix. Mirrors are
+    internal writes (the closer's position already gates the graduation)
+    and skip villages that do not exist or already hold the graduation's
+    home; a thread that is not global cannot mirror -- its conclusion never
+    left its own village, so there is nothing to propagate."""
     thread = forum_find_thread(state, thread_id)
     if thread is None:
         return None, 'thread not found'
     if thread.get('status') != 'open':
         return None, f'thread already {thread.get("status")}'
     actor_vid = _forum_actor_village_id(state, actor)
-    if actor_vid is not None and (thread.get('villageId') or DEFAULT_VILLAGE) != actor_vid:
+    if not thread.get('global') and actor_vid is not None \
+            and (thread.get('villageId') or DEFAULT_VILLAGE) != actor_vid:
         return None, 'thread is in another village'
     slug = thread.get('board') or FORUM_DEFAULT_BOARD
     policy = board_policy(state, slug)
@@ -666,6 +703,62 @@ def forum_graduate(state, thread_id, actor, target_kind, target_id,
     thread['graduatedTo'] = {'kind': target_kind, 'id': target_id}
     thread['graduatedBy'] = actor or None
     thread['graduatedAt'] = int(now_ms)
+
+    mirrored = []
+    threads = forum_threads(state)
+    if mirror_to and thread.get('global'):
+        # Pointer threads, not copies: one open thread per target village
+        # so the fix lands in every digest while the debate stays here.
+        # Bounded: 12 villages is already past any planned org shape, and
+        # an unbounded fan-out would be a thread-cap denial of service
+        # through the close gate.
+        targets = [str(v).strip() for v in (mirror_to or []) if str(v).strip()]
+        targets = [v for v in dict.fromkeys(targets)
+                   if v in {str(x.get('id')) for x in (state.get('villages') or [])}]
+        home = thread.get('villageId') or DEFAULT_VILLAGE
+        targets = [v for v in targets if v != home][:12]
+        verdict = (thread.get('graduatedTo') or {})
+        pointer = (
+            f'Graduated from [{thread["id"]}] "{thread.get("title") or ""}" '
+            f'({thread.get("board") or FORUM_DEFAULT_BOARD}, all-villages '
+            f'thread): {verdict.get("kind")} {verdict.get("id")}. Verdict '
+            f'and evidence live there; read it, apply the fix locally, then '
+            f'close or graduate this pointer once your village is done.')
+        for vid in targets:
+            mtid = _forum_thread_id(state)
+            threads[mtid] = {
+                'id': mtid,
+                'title': f'[MIRROR] {thread.get("title") or thread_id}',
+                'board': thread.get('board') or FORUM_DEFAULT_BOARD,
+                'villageId': vid,
+                'author': actor or None,
+                'createdAt': int(now_ms),
+                'status': 'open',
+                'reviewAfterMs': int(now_ms) + FORUM_REVIEW_DAYS * _DAY_MS,
+                'posts': [{'n': 1, 'by': actor or None, 'at': int(now_ms),
+                           'body': pointer}],
+                'postSeq': 1,
+                'confidential': thread.get('confidential') or False,
+                'global': False,
+                'minRead': thread.get('minRead') or 0,
+                'clearance': thread.get('clearance') or None,
+                'audience': list(thread.get('audience') or []),
+                'mirrorOf': thread['id'],
+            }
+            record_memory_provenance(
+                state, actor, f'{mtid}#p1',
+                threads[mtid]['title']
+                if not threads[mtid]['confidential']
+                else '[confidential board]',
+                _forum_board_redacted_claim(
+                    state, threads[mtid]['board'],
+                    threads[mtid]['title'], pointer),
+                source=None, scope='village', clock=SLOW_CLOCK,
+                review_after_ms=threads[mtid]['reviewAfterMs'],
+                village_id=vid)
+            mirrored.append(vid)
+    if mirrored:
+        thread['mirroredTo'] = mirrored
     return thread, None
 
 
@@ -681,7 +774,10 @@ def forum_open_threads(state, village_id, now_ms, actor_point=0,
         return []
     out = []
     for thread in forum_threads(state).values():
-        if (thread.get('villageId') or DEFAULT_VILLAGE) != village_id:
+        # A GLOBAL thread (board policy 'global': True) is visible from
+        # every village; a village thread stays inside its own.
+        if not thread.get('global') \
+                and (thread.get('villageId') or DEFAULT_VILLAGE) != village_id:
             continue
         if thread.get('status') != 'open':
             continue
@@ -708,7 +804,8 @@ def forum_context_digest(state, village_id, now_ms, actor_point=0,
         tail = posts[-posts_per_thread:]
         aim = (f' FOR: {", ".join(t.get("audience") or [])}'
                if t.get('audience') else '')
-        lines = [f'[{t["id"]}] ({t.get("board") or "commons"}) '
+        scope = ' (all-villages)' if t.get('global') else ''
+        lines = [f'[{t["id"]}] ({t.get("board") or "commons"}){scope} '
                  f'{t.get("title") or ""} '
                  f'(by={t.get("author") or "?"}, posts={len(posts)},'
                  f' opened={t.get("createdAt")}){aim}']

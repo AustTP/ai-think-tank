@@ -278,3 +278,55 @@ class BoardCreationAndClearance(ForumApiBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GlobalThreadScoping(unittest.TestCase):
+    """Global boards (2026-12-28): a thread on a 'global': True board is
+    readable by every village's worker through the API; a village thread
+    stays invisible outside its village."""
+
+    def setUp(self):
+        _persist()
+        self.client = _client()
+        self.keys = {a: serve.get_or_create_agent_key(a) for a in
+                     ('ada', 'vera')}
+        import time as _time
+        now = int(_time.time() * 1000)
+        state = serve.get_state_from_db()
+        threads = sim.forum_threads(state)
+        threads['thread-g'] = {
+            'id': 'thread-g', 'title': 'Model transport class', 'board': 'infra',
+            'villageId': 'main', 'author': 'ada', 'createdAt': now,
+            'status': 'open', 'global': True, 'confidential': False,
+            'minRead': 0, 'posts': [{'n': 1, 'by': 'ada', 'at': now,
+                                     'body': 'evidence'}], 'postSeq': 1,
+            'audience': [],
+        }
+        threads['thread-v'] = {
+            'id': 'thread-v', 'title': 'Village workflow', 'board': 'errors',
+            'villageId': 'main', 'author': 'ada', 'createdAt': now,
+            'status': 'open', 'confidential': False,
+            'minRead': 0, 'posts': [{'n': 1, 'by': 'ada', 'at': now,
+                                     'body': 'body'}], 'postSeq': 1,
+            'audience': [],
+        }
+        serve.save_state_to_db(state)
+
+    def test_global_thread_crosses_villages_in_the_api(self):
+        self.client.headers['X-Agent-Key'] = self.keys['vera']
+        r = self.client.get('/api/forum/threads?status=all')
+        self.assertEqual(r.status_code, 200, r.text)
+        ids = [t['id'] for t in r.json()['threads']]
+        self.assertIn('thread-g', ids)
+        self.assertNotIn('thread-v', ids)
+        boards = {b['name']: b for b in r.json()['boards']}
+        self.assertTrue(boards['infra']['global'])
+
+    def test_global_board_reply_crosses_villages(self):
+        self.client.headers['X-Agent-Key'] = self.keys['vera']
+        r = self.client.post('/api/forum/reply', json={
+            'threadId': 'thread-g', 'body': 'Same class in south.'})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.client.post('/api/forum/reply', json={
+            'threadId': 'thread-v', 'body': 'Should not land.'})
+        self.assertEqual(r.status_code, 400, r.text)

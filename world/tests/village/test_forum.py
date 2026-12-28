@@ -533,3 +533,154 @@ class ErrorsBoard(unittest.TestCase):
         self.assertIsNone(err)
         # forum_reply returns the THREAD; the appended post row carries 'by'.
         self.assertEqual(reply['posts'][-1]['by'], 'rita')
+
+
+class GlobalThreads(unittest.TestCase):
+    """Global boards (operator direction 2026-12-28): 'infra' is the
+    all-villages machinery-error board; 'vp-network' is the VP-only
+    leadership band. 'global' lifts the village boundary ONLY -- rank and
+    clearance gates still decide who may act. Graduate mirrorTo fans one
+    pointer thread per target village so a graduated fix propagates."""
+
+    def _two_village_state(self):
+        return _seed(agentRoster=[
+            {'id': 'ada', 'name': 'Ada', 'villageId': 'main'},
+            {'id': 'vera', 'name': 'Vera', 'villageId': 'south'},
+            {'id': 'rita', 'name': 'Rita', 'villageChief': True,
+             'chiefOfVillage': 'main'},
+            {'id': 'nadia', 'name': 'Nadia', 'villageChief': True,
+             'chiefOfVillage': 'south'},
+        ], villages=[
+            {'id': 'main'}, {'id': 'south'},
+        ])
+
+    def test_global_boards_seed(self):
+        state = _seed()
+        boards = sim.forum_boards(state)
+        self.assertTrue(boards['infra']['global'])
+        self.assertFalse(boards['infra']['confidential'])
+        self.assertEqual(boards['vp-network']['minRead'], 'vp')
+        self.assertTrue(boards['vp-network']['global'])
+
+    def test_worker_reads_and_replies_across_villages_on_infra(self):
+        import time as _time
+        state = self._two_village_state()
+        thread, err = sim.forum_create_thread(
+            state, 'Model transport: retry-limit refusals',
+            'Evidence body.', 'ada', now_ms=NOW, board='infra')
+        self.assertIsNone(err)
+        self.assertTrue(thread['global'])
+        self.assertEqual(thread['villageId'], 'main')
+        # A worker in ANOTHER village reads it and replies: that is the
+        # point -- one thread per class, not one per village.
+        digest = sim.forum_context_digest(
+            state, 'south', NOW + 1000, actor_point=sim.forum_position_of(
+                state, 'vera'), actor='vera')
+        self.assertIn(thread['id'], digest)
+        self.assertIn('all-villages', digest)
+        reply, err = sim.forum_reply(
+            state, thread['id'], 'Same class here in south.',
+            'vera', now_ms=NOW + 1000)
+        self.assertIsNone(err)
+        self.assertEqual(reply['posts'][-1]['by'], 'vera')
+
+    def test_village_thread_stays_village_bound(self):
+        state = self._two_village_state()
+        thread, err = sim.forum_create_thread(
+            state, 'Village workflow', 'Body.', 'ada', now_ms=NOW,
+            board='errors')
+        self.assertIsNone(err)
+        self.assertFalse(thread['global'])
+        digest = sim.forum_context_digest(
+            state, 'south', NOW + 1000, actor_point=sim.forum_position_of(
+                state, 'vera'), actor='vera')
+        self.assertNotIn(thread['id'], digest)
+        _, err = sim.forum_reply(state, thread['id'], 'Hi.', 'vera',
+                                 now_ms=NOW + 1000)
+        self.assertEqual(err, 'thread is in another village')
+
+    def test_vp_network_gates_workers_out(self):
+        state = self._two_village_state()
+        thread, err = sim.forum_create_thread(
+            state, 'Cross-village plan', 'Body.', 'ada', now_ms=NOW,
+            board='vp-network')
+        self.assertIsNone(thread)
+        self.assertIn('needs position', err)
+        thread, err = sim.forum_create_thread(
+            state, 'Cross-village plan', 'Body.', 'nadia', now_ms=NOW,
+            board='vp-network')
+        self.assertIsNone(err)
+        self.assertTrue(thread['global'])
+        # A main-village VP reads the south VP's thread.
+        digest = sim.forum_context_digest(
+            state, 'main', NOW + 1000, actor_point=sim.forum_position_of(
+                state, 'rita'), actor='rita')
+        self.assertIn(thread['id'], digest)
+        # A worker never sees it, in either village.
+        for vid, worker in (('main', 'ada'), ('south', 'vera')):
+            digest = sim.forum_context_digest(
+                state, vid, NOW + 1000,
+                actor_point=sim.forum_position_of(state, worker),
+                actor=worker)
+            self.assertNotIn(thread['id'], digest)
+
+    def test_graduate_mirrors_pointer_threads_to_other_villages(self):
+        state = self._two_village_state()
+        thread, err = sim.forum_create_thread(
+            state, 'MCP server spawn failures', 'Evidence.', 'ada',
+            now_ms=NOW, board='infra')
+        self.assertIsNone(err)
+        _, err = sim.forum_reply(
+            state, thread['id'], 'Workaround: set X.', 'vera',
+            now_ms=NOW + 1000)
+        self.assertIsNone(err)
+        import os as _os
+        page_id = 'wp-test'
+        (state.setdefault('wiki', {}).setdefault('pages', {}))[page_id] = {
+            'id': page_id, 'title': 'MCP spawn workaround',
+            'villageId': 'main',
+        }
+        graduated, err = sim.forum_graduate(
+            state, thread['id'], 'vera', 'wiki', page_id, now_ms=NOW + 2000,
+            mirror_to=['south', 'nowhere', 'main', 'main'])
+        self.assertIsNone(err)
+        self.assertEqual(graduated['mirroredTo'], ['south'],
+                         'unknown and home villages are skipped; dedup')
+        mirrored = [t for t in sim.forum_threads(state).values()
+                    if t.get('mirrorOf') == thread['id']]
+        self.assertEqual(len(mirrored), 1)
+        self.assertEqual(mirrored[0]['villageId'], 'south')
+        self.assertEqual(mirrored[0]['board'], 'infra')
+        self.assertFalse(mirrored[0]['global'])
+        self.assertIn(page_id, mirrored[0]['posts'][0]['body'])
+        # The pointer is readable in the target village's digest...
+        digest = sim.forum_context_digest(
+            state, 'south', NOW + 3000, actor_point=sim.forum_position_of(
+                state, 'vera'), actor='vera')
+        self.assertIn(mirrored[0]['id'], digest)
+        # ...and a non-global thread cannot mirror at all.
+        vthread, err = sim.forum_create_thread(
+            state, 'Village thing', 'Body.', 'ada', now_ms=NOW,
+            board='errors')
+        self.assertIsNone(err)
+        _, err = sim.forum_graduate(
+            state, vthread['id'], 'ada', 'wiki', page_id, now_ms=NOW + 4000,
+            mirror_to=['south'])
+        self.assertIsNone(err)
+        self.assertNotIn('mirroredTo', vthread)
+
+    def test_mirror_is_bounded(self):
+        state = self._two_village_state()
+        villages = [{'id': f'v{i}'} for i in range(20)]
+        state['villages'] = villages
+        thread, err = sim.forum_create_thread(
+            state, 'Infra class', 'Body.', 'ada', now_ms=NOW, board='infra')
+        self.assertIsNone(err)
+        page_id = 'wp-x'
+        (state.setdefault('wiki', {}).setdefault('pages', {}))[page_id] = {
+            'id': page_id, 'title': 'T', 'villageId': 'main'}
+        graduated, err = sim.forum_graduate(
+            state, thread['id'], 'ada', 'wiki', page_id, now_ms=NOW + 1000,
+            mirror_to=[f'v{i}' for i in range(20)])
+        self.assertIsNone(err)
+        self.assertEqual(len(graduated['mirroredTo']), 12)
