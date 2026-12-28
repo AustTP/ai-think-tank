@@ -222,6 +222,25 @@ def _participation_lines(now):
     return lines
 
 
+# Fast/Slow pre-triage for the digest's internal-signal section (prototype
+# shipped 2026-12-28, from the DeepSeek-harness panel's "integrate the
+# Fast/Slow Path event filtering" verdict): deterministic code rules the
+# routine scatter out of the model's triage BEFORE any model call, and the
+# slow path sees CANDIDATES ONLY. A routine class is promoted back to the
+# slow path when any of its rows sits within _DIGEST_PROMOTION_WINDOW_S of a
+# failure-signature row: reroutes that track failures are exactly the
+# funding storm the pivot exists to avoid, and the volume itself is the
+# signal then. Operator-additive via 059 agent rules (the same overlay the
+# internal-signal action list uses): internalSignalRoutineActions adds
+# routine classes, internalSignalCandidateActions forces the slow path even
+# for a listed routine class. Never touches the Telegram-alert section.
+_DIGEST_FASTPATH_ROUTINE = frozenset({'provider_pivot'})
+_DIGEST_FAILURE_SIGNATURES = frozenset({
+    'credits_pause_started', 'model_circuit_broken',
+    'jev_model_auto_failover'})
+_DIGEST_PROMOTION_WINDOW_S = 120
+
+
 def write_telegram_alert_digest(now=None, since_ts=None):
     """Land the last 24h of outbound Telegram alerts into the Library so the
     regional VP's daily scan card can read them with read_library_file.
@@ -339,6 +358,36 @@ def write_telegram_alert_digest(now=None, since_ts=None):
             tail = str(d.get('title') or d.get('taskId') or d.get('path') or '')
         internal_by_class.setdefault(action, []).append(
             (int(ts), tail[:160]))
+    # --- Fast/Slow pre-triage (see _DIGEST_FASTPATH_ROUTINE above) ---
+    _failure_ts = sorted(
+        _ts for _action, _rows in internal_by_class.items()
+        if _action in _DIGEST_FAILURE_SIGNATURES
+        for _ts, _tail in _rows)
+    try:
+        _routine = set(_DIGEST_FASTPATH_ROUTINE) | set(
+            _agent_rules_table('internalSignalRoutineActions') or [])
+        _routine = _routine - set(
+            _agent_rules_table('internalSignalCandidateActions') or ())
+    except Exception:
+        _routine = set(_DIGEST_FASTPATH_ROUTINE)
+    _fastpath_summary = {}
+    for _action, _rows in list(internal_by_class.items()):
+        if _action not in _routine:
+            continue
+        _promoted = any(
+            any(abs(_ts - _f) <= _DIGEST_PROMOTION_WINDOW_S
+                for _f in _failure_ts)
+            for _ts, _tail in _rows)
+        _fastpath_summary[_action] = {
+            'count': len(_rows),
+            'latestAgeH': max(
+                0.0, (now - max(_ts for _ts, _tail in _rows)) / 3600.0),
+            'promoted': _promoted,
+        }
+        if not _promoted:
+            # Fully routine: the class collapses to one Fast-path summary
+            # line and never reaches the model's triage sections.
+            del internal_by_class[_action]
     day = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
     window_h = max(0.25, round((now - cutoff) / 3600.0, 2))
     lines = [
@@ -365,6 +414,26 @@ def write_telegram_alert_digest(now=None, since_ts=None):
             lines.append(f'- {stamp} UTC: {tail}'.rstrip())
         if len(occurrences) > 6:
             lines.append(f'- ... {len(occurrences) - 6} more')
+        lines.append('')
+    if _fastpath_summary:
+        lines.append('## Fast-path pre-triage (deterministic rules, before '
+                     'any model call)')
+        lines.append('')
+        for _action in sorted(_fastpath_summary):
+            _info = _fastpath_summary[_action]
+            if _info['promoted']:
+                _note = ('promoted: a row sat within 2min of failure '
+                         'evidence (credits pause / circuit breaker / JEV '
+                         'failover) -- triage it below')
+            else:
+                _note = 'routine by rule; no occurrences sampled'
+            lines.append(
+                f'- {_action}: x{_info["count"]}, latest '
+                f'{_info["latestAgeH"]:.1f}h ago -- {_note}')
+        lines.append('')
+        lines.append('(the internal-signal classes below are CANDIDATES '
+                     'ONLY -- the fast path already ruled the routine '
+                     'scatter above out of your triage)')
         lines.append('')
     lines.append('## Internal tank signals (these never pinged the operator;')
     lines.append('triage them the same way -- which were REAL issues the tank')

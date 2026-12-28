@@ -71,11 +71,18 @@ class BudgetGateTests(unittest.TestCase):
             'straitly': {'at': 9e9, 'remaining': None}})
 
     def test_below_floor_when_balance_read(self):
-        with unittest.mock.patch.object(serve, '_provider_remaining_usd',
-                                        return_value=4.99):
+        # The floor is an operator .env knob (2026-12-28: pinned to 1.0 while
+        # the account holds real funds); the test pins its own floor so the
+        # threshold semantics stay asserted regardless of live env state.
+        with unittest.mock.patch.object(
+                serve, 'OPENROUTER_PIVOT_FLOOR_USD', 5.0), \
+                unittest.mock.patch.object(serve, '_provider_remaining_usd',
+                                           return_value=4.99):
             self.assertTrue(serve._openrouter_budget_below_pivot_floor())
-        with unittest.mock.patch.object(serve, '_provider_remaining_usd',
-                                        return_value=5.01):
+        with unittest.mock.patch.object(
+                serve, 'OPENROUTER_PIVOT_FLOOR_USD', 5.0), \
+                unittest.mock.patch.object(serve, '_provider_remaining_usd',
+                                           return_value=5.01):
             self.assertFalse(serve._openrouter_budget_below_pivot_floor())
 
     def test_unreadable_balance_falls_back_to_pause_latch(self):
