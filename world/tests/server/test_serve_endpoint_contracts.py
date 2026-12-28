@@ -588,7 +588,7 @@ class OpenrouterOnceTest(unittest.TestCase):
         # (real state, 2026-11-27) pivots the call to straitly, making
         # is_custom=True and legitimately skipping the broken-key check.
         # The broken-key contract under test requires a pivot-free call.
-        with mock.patch.object(serve, '_openrouter_budget_below_pivot_floor',
+        with mock.patch.object(serve, '_straitly_has_budget',
                                return_value=False), \
              mock.patch.object(serve, '_think_tank_spend_cap_exceeded',
                                return_value=False), \
@@ -597,7 +597,7 @@ class OpenrouterOnceTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 serve._call_openrouter_once_sync('m', [], 10)
         import urllib.error
-        with mock.patch.object(serve, '_openrouter_budget_below_pivot_floor',
+        with mock.patch.object(serve, '_straitly_has_budget',
                                return_value=False), \
              mock.patch.object(serve, '_think_tank_spend_cap_exceeded',
                                return_value=False), \

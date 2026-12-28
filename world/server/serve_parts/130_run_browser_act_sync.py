@@ -929,18 +929,21 @@ _PROVIDER_DIALING = {
     },
 }
 
-# Budget-aware provider pivot (operator, 2026-11-14): paid tier calls dial a
-# provider that still HAS budget. OpenRouter and Straitly are both prepaid
-# accounts; when OpenRouter's live balance falls to the pivot floor (default
-# $5 -- the existing balance-critical threshold), every non-JEV paid band call
-# reroutes to Straitly's catalog instead of draining the last OpenRouter
-# dollars (observed live 2026-11-14: $2.27 left on OpenRouter while ~$90 sat
-# in Straitly and the low band kept dialing paid Ling). Exemptions:
-#   * the JEV decisions lane -- the operator's deliberate model chain; its
-#     transports pass allow_provider_pivot=False.
-#   * the sublow band -- it never spends at all (see _sublow_tier_slug).
-#   * free routes and custom endpoints -- structurally exempt (they never
-#     reach the pivot check).
+# Budget-aware provider pivot (operator, 2026-11-14; REWRITTEN by the
+# 2026-12-28 budget-window policy): Straitly is the ONLY main-band
+# transport -- OpenRouter serves the sublow and JEV lanes exclusively
+# (sublow rides its free routes and never spends; JEV keeps the operator's
+# deliberate chain via allow_provider_pivot=False, and its below-floor
+# degrade to the free pool / Straitly is unchanged). The gate is therefore
+# simply "Straitly can pay": when Straitly is dry, non-pivoted dials fall
+# back to OpenRouter and the normal pause/degrade machinery governs, so a
+# main-band call never dies while OpenRouter still has budget. The
+# OPENROUTER_PIVOT_FLOOR_USD knob ($5.0) now lives in the pick layer and
+# defines the sublow/JEV window top; the $0.10 watchdog floor is the
+# window bottom. Exemptions from the pivot:
+#   * the JEV decisions lane -- allow_provider_pivot=False (unchanged).
+#   * the sublow band -- never spends (see _sublow_tier_slug).
+#   * free routes and custom endpoints -- structurally exempt.
 # The pivot is runtime dialing only: model_tiers rows stay untouched, so the
 # spend-cap accrual, pool cap, and budget probes decide per call.
 OPENROUTER_PIVOT_FLOOR_USD = float(
@@ -983,16 +986,6 @@ def _provider_remaining_usd(name):
             remaining = None
     _PROVIDER_BUDGET_CACHE[name] = {'at': now, 'remaining': remaining}
     return remaining
-
-
-def _openrouter_budget_below_pivot_floor():
-    """True when OpenRouter's live balance is at/below the pivot floor. When
-    the balance is unreadable, the credits-pause latch is the conservative
-    fallback -- an unreadable balance alone never blocks a call."""
-    remaining = _provider_remaining_usd('openrouter')
-    if remaining is not None:
-        return remaining <= OPENROUTER_PIVOT_FLOOR_USD
-    return credits_pause_active()
 
 
 def _provider_out_of_credits(provider_name):
@@ -1815,7 +1808,7 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     # funded account, and the free pool stays the answer when Straitly has
     # nothing to carry.
     if not is_custom and not free_route and allow_provider_pivot \
-            and _openrouter_budget_below_pivot_floor():
+            and _straitly_has_budget():
         pivot = _straitly_pivot_provider(model)
         if pivot is not None:
             print(f'[tier-pivot] {model} -> straitly:{pivot["model"]} '
@@ -2171,7 +2164,7 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
     # call above (operator, 2026-11-14): paid work moves to the funded
     # account before the free-pool degrade gets a turn.
     if not is_custom and not free_route and allow_provider_pivot \
-            and _openrouter_budget_below_pivot_floor():
+            and _straitly_has_budget():
         pivot = _straitly_pivot_provider(model)
         if pivot is not None:
             print(f'[tier-pivot] {model} -> straitly:{pivot["model"]} '

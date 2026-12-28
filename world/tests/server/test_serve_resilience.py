@@ -1057,7 +1057,7 @@ class CreditsPauseTest(unittest.TestCase):
 
         with mock.patch.object(serve, 'is_model_circuit_broken',
                                side_effect=lambda m: m in broken), \
-             mock.patch.object(serve, '_openrouter_budget_below_pivot_floor',
+             mock.patch.object(serve, '_straitly_has_budget',
                                return_value=False), \
              mock.patch.object(serve, '_low_paid_blocked', return_value=None), \
              mock.patch.object(serve, 'log_action'), \
@@ -1131,7 +1131,7 @@ class CreditsPauseTest(unittest.TestCase):
 
         pivot = {'model': 'straitly/broken-model',
                  'provider': 'straitly', 'is_custom': True, 'free': False}
-        with mock.patch.object(serve, '_openrouter_budget_below_pivot_floor',
+        with mock.patch.object(serve, '_straitly_has_budget',
                                return_value=True), \
              mock.patch.object(serve, '_straitly_pivot_provider',
                                return_value=pivot) as pivot_call, \

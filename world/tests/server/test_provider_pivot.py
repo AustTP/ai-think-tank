@@ -1,7 +1,9 @@
-"""Budget-aware provider pivot tests (operator, 2026-11-14): paid tier calls
-move to Straitly when OpenRouter's live balance is at/below the pivot floor;
-sublow never spends; the JEV decisions lane is exempt. Everything network,
-.env, and DB shaped is patched or redirected into a temp dir.
+"""Budget-aware provider pivot tests (operator, 2026-11-14; revised
+2026-12-28): paid tier calls pivot to Straitly whenever Straitly has
+budget -- a readable balance above zero with no local cap tripped makes it
+the main band's only paid transport; sublow never spends; the JEV decisions
+lane is exempt. Everything network, .env, and DB shaped is patched or
+redirected into a temp dir.
 
 Run:
   cd /Users/poole86/ai-village-template/world
@@ -70,34 +72,27 @@ class BudgetGateTests(unittest.TestCase):
             'openrouter': {'at': 9e9, 'remaining': None},
             'straitly': {'at': 9e9, 'remaining': None}})
 
-    def test_below_floor_when_balance_read(self):
-        # The floor is an operator .env knob (2026-12-28: pinned to 1.0 while
-        # the account holds real funds); the test pins its own floor so the
-        # threshold semantics stay asserted regardless of live env state.
-        with unittest.mock.patch.object(
-                serve, 'OPENROUTER_PIVOT_FLOOR_USD', 5.0), \
+    def test_gate_blocks_when_straitly_balance_is_spent(self):
+        # Operator policy 2026-12-28: Straitly is the only main-band
+        # transport, so the dial gate is Straitly's own budget. A readable
+        # balance at or below zero blocks the pivot; a positive one lets it
+        # through. The old OpenRouter-floor gate is gone, and the credits
+        # pause latch is enforced separately by _credits_pause_blocks in the
+        # dial path (it self-heals on a positive live balance).
+        with unittest.mock.patch.object(serve, '_provider_cap_exceeded',
+                                        return_value=False), \
+                unittest.mock.patch.object(serve, '_model_pool_cap_exceeded',
+                                           return_value=False), \
                 unittest.mock.patch.object(serve, '_provider_remaining_usd',
-                                           return_value=4.99):
-            self.assertTrue(serve._openrouter_budget_below_pivot_floor())
-        with unittest.mock.patch.object(
-                serve, 'OPENROUTER_PIVOT_FLOOR_USD', 5.0), \
+                                           return_value=0.0):
+            self.assertFalse(serve._straitly_has_budget())
+        with unittest.mock.patch.object(serve, '_provider_cap_exceeded',
+                                        return_value=False), \
+                unittest.mock.patch.object(serve, '_model_pool_cap_exceeded',
+                                           return_value=False), \
                 unittest.mock.patch.object(serve, '_provider_remaining_usd',
-                                           return_value=5.01):
-            self.assertFalse(serve._openrouter_budget_below_pivot_floor())
-
-    def test_unreadable_balance_falls_back_to_pause_latch(self):
-        # An unreadable balance alone never blocks or pivots; only the
-        # already-latched credits pause does.
-        with unittest.mock.patch.object(serve, '_provider_remaining_usd',
-                                        return_value=None), \
-                unittest.mock.patch.object(serve, 'credits_pause_active',
-                                           return_value=False):
-            self.assertFalse(serve._openrouter_budget_below_pivot_floor())
-        with unittest.mock.patch.object(serve, '_provider_remaining_usd',
-                                        return_value=None), \
-                unittest.mock.patch.object(serve, 'credits_pause_active',
-                                           return_value=True):
-            self.assertTrue(serve._openrouter_budget_below_pivot_floor())
+                                           return_value=0.01):
+            self.assertTrue(serve._straitly_has_budget())
 
     def test_straitly_budget_respects_local_caps_and_balance(self):
         with unittest.mock.patch.object(serve, '_provider_cap_exceeded',
