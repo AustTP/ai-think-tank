@@ -512,3 +512,24 @@ class TaskTypeTable(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ErrorsBoard(unittest.TestCase):
+    def test_errors_board_seeds_worker_writable(self):
+        state = _seed()
+        policy = sim.forum_boards(state)['errors']
+        self.assertEqual(policy['label'], 'Errors & workarounds')
+        self.assertEqual(policy['minRead'], 'worker')
+        self.assertEqual(policy['minPost'], 'worker')
+        self.assertFalse(policy.get('confidential'))
+        thread, err = sim.forum_create_thread(
+            state, 'Model transport: retry-limit refusals',
+            'Evidence body.', 'ada', now_ms=NOW, board='errors')
+        self.assertIsNone(err)
+        self.assertEqual(thread['board'], 'errors')
+        reply, err = sim.forum_reply(
+            state, thread['id'], 'Same class here; workaround X worked.',
+            'rita', now_ms=NOW + 1000)
+        self.assertIsNone(err)
+        # forum_reply returns the THREAD; the appended post row carries 'by'.
+        self.assertEqual(reply['posts'][-1]['by'], 'rita')

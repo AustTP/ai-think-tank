@@ -181,6 +181,59 @@ _SCHEDULED_VILLAGE_SCAN_ITEM = {
 }
 
 
+# The errors board (operator direction 2026-12-28): a daily forum turn that
+# keeps the 'errors' board alive with the errors agents actually received
+# today and the workarounds that worked. One daily turn mints a taskType
+# 'forum' card (the forum executor: ONE turn -- read the open threads,
+# then post). The turn harvests the last day's REAL tool/model/infrastructure
+# error classes from the alert digest + failed/refused cards, replies with
+# fresh evidence on open threads, opens at most ONE new thread for a class
+# nobody has written up, and closes threads whose workaround now has a
+# standing fix. A quiet day is a one-line clean post, not a failure.
+_SCHEDULED_ERRORS_FORUM_ITEM = {
+    'id': 'sch-errors-forum',
+    'title': '[FORUM] Errors & workarounds: harvest today\'s error classes',
+    'ownerRole': 'regional-vp',
+    'cadence': 'daily',
+    'priority': 'low',
+    'taskType': 'forum',
+    'instructions': (
+        'Error-reports forum turn (operator direction 2026-12-28). The '
+        "'errors' board is where the tank writes down the errors it "
+        'actually receives -- tool failures, model transport errors, gate '
+        'refusals, missing-file refusals, sandbox faults -- and the '
+        'workarounds that worked, so the next worker hits the fix first '
+        'instead of rediscovering it. Your turn:\n\n'
+        '1. HARVEST the last 24h: search_library "telegram-alert-digest" '
+        'and read_library_file the most recent digest (it dimensions every '
+        'failure family with counts and task ids); then project_board for '
+        'failed/refused cards in the last day. Note the DISTINCT error '
+        'classes (the message shape, not every instance).\n\n'
+        '2. REPLY first: any open thread on the errors board whose class '
+        'recurred today gets the fresh evidence (counts, task ids, what '
+        'changed) as a reply -- the digest is the anchor; do not restate '
+        'the whole thread.\n\n'
+        '3. OPEN at most ONE new thread for a recurring class nobody has '
+        'written up yet. Title the class, not the incident ("Model '
+        'transport: retry-limit refusals on long tool payloads"). Body: '
+        'the evidence, the suspected cause if you know it, and what you '
+        'tried.\n\n'
+        '4. CLOSE with a verdict any thread whose workaround now has a '
+        'standing fix (a landed change request, a rule, a skill file, or '
+        'a wiki page), naming the fix in the close note. Converging '
+        'threads graduate: a wiki page for standing knowledge, or a task '
+        'card, only when the board conclusion is load-bearing.\n\n'
+        '5. A clean day (no new classes, no open threads to feed) is a '
+        'ONE-LINE reply saying so. Do not invent errors to fill a post, '
+        'and never paste secrets, tokens, or client material.\n\n'
+        'POST ONLY ONE ACTION (the forum executor takes one turn). The '
+        'board is worker-readable: every worker in the village sees these '
+        'threads as executor context while they are fresh.'),
+    'enabled': True,
+    'lastRunAtMs': 0,
+}
+
+
 def _resolve_scheduled_owners(state, item):
     """Resolve an item's ownerRole to live agent ids. Returns a list; an
     empty list means the role has no live holder right now (log it, skip
@@ -496,6 +549,22 @@ def _scheduled_items_pass(state, now_ms=None):
                 i['title'] = _SCHEDULED_VILLAGE_SCAN_ITEM['title']
                 i['instructions'] = _SCHEDULED_VILLAGE_SCAN_ITEM['instructions']
         state['_villageScanDailyMigrated'] = True
+    # The errors board forum turn (operator direction 2026-12-28): seed the
+    # daily 'sch-errors-forum' item ensure-by-id with its own marker, so an
+    # operator who deletes it keeps it deleted (same contract as the scan
+    # seed above).
+    if not state.get('_errorsForumSeeded'):
+        if not any(isinstance(i, dict)
+                   and i.get('id') == _SCHEDULED_ERRORS_FORUM_ITEM['id']
+                   for i in items):
+            # Stagger the first fire ~4h out (lastRun 20h in the past): a
+            # fresh seed must not mint alongside the scan on the same pass,
+            # and the first harvest lands inside today's window, not
+            # tomorrow's.
+            seeded = dict(_SCHEDULED_ERRORS_FORUM_ITEM)
+            seeded['lastRunAtMs'] = now_ms - 20 * 3600 * 1000
+            items.append(seeded)
+        state['_errorsForumSeeded'] = True
     minted = 0
     for item in items:
         if not isinstance(item, dict) or item.get('enabled') is False:

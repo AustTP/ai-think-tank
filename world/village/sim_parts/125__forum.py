@@ -122,6 +122,9 @@ def forum_audience_roles(state, board=None, explicit=None):
 FORUM_DEFAULT_BOARDS = {
     'commons': {'label': 'Commons', 'minRead': 'worker', 'minPost': 'worker',
                 'minReply': 'worker', 'confidential': False},
+    'errors': {'label': 'Errors & workarounds', 'minRead': 'worker',
+               'minPost': 'worker', 'minReply': 'worker',
+               'confidential': False},
     'directors': {'label': 'Directors', 'minRead': 'director',
                   'minPost': 'director', 'minReply': 'director',
                   'confidential': True},

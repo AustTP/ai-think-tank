@@ -121,9 +121,14 @@ class EnginePassTests(unittest.TestCase):
         with mock.patch.object(sim, 'queue_work', return_value=1) as qw, \
                 mock.patch.object(sim, 'serve', create=True):
             sim._scheduled_items_pass(st, now_ms=10_000_000_000)
-        self.assertEqual([i['id'] for i in st['scheduledItems']],
-                         ['sch-rvp-telegram-digest'])
+        ids = [i['id'] for i in st['scheduledItems']]
+        self.assertEqual(ids, ['sch-rvp-telegram-digest', 'sch-errors-forum'],
+                         'the digest seed and the errors-forum seed both land')
         self.assertTrue(qw.called, 'a due seeded item mints its card')
+        seeded = next(i for i in st['scheduledItems']
+                      if i['id'] == 'sch-errors-forum')
+        # Staggered: a fresh seed fires ~4h out, not on the seeding pass.
+        self.assertEqual(seeded['lastRunAtMs'], 10_000_000_000 - 20 * 3600 * 1000)
         # Second pass inside the cadence does NOT re-mint.
         with mock.patch.object(sim, 'queue_work', return_value=1) as qw2:
             sim._scheduled_items_pass(st, now_ms=10_000_000_000 + 60_000)
@@ -1007,3 +1012,58 @@ class ScanSignalCadence(unittest.TestCase):
 def _now_ms():
     import time
     return int(time.time() * 1000)
+
+
+class ErrorsForumItemTests(unittest.TestCase):
+    """The errors board cadence (operator direction 2026-12-28): one daily
+    taskType 'forum' card, owned by the regional VP, that harvests the last
+    day's error classes and posts to the 'errors' board."""
+
+    def test_seeds_once_ensure_by_id_with_marker(self):
+        st = _state()
+        st['_villageScanSeeded'] = True
+        with mock.patch.object(sim, 'queue_work', return_value=1) as qw, \
+                mock.patch.object(sim, 'serve', create=True):
+            sim._scheduled_items_pass(st, now_ms=10_000_000_000)
+        ids = [i['id'] for i in st['scheduledItems']]
+        self.assertIn('sch-errors-forum', ids)
+        self.assertTrue(st['_errorsForumSeeded'])
+        self.assertTrue(qw.called)
+        # The first due mint is the digest scan (daily at 10_000_000_000) --
+        # the errors item stamps lastRunAtMs on its own due check, so a
+        # second pass inside the day must not mint another forum card.
+        minted_titles = [c[0][1][0].get('title') for c in qw.call_args_list]
+        self.assertNotIn(sim._SCHEDULED_ERRORS_FORUM_ITEM['title'],
+                         minted_titles)
+
+    def test_deleted_item_stays_deleted(self):
+        st = _state()
+        st['_villageScanSeeded'] = True
+        st['_errorsForumSeeded'] = True
+        st['scheduledItems'] = [dict(sim._SCHEDULED_SEED_ITEM)]
+        with mock.patch.object(sim, 'queue_work', return_value=1):
+            sim._scheduled_items_pass(st, now_ms=10_000_000_000)
+        ids = [i['id'] for i in st['scheduledItems']]
+        self.assertNotIn('sch-errors-forum', ids,
+                         'the operator deleted the seed; it stays deleted')
+
+    def test_forum_card_mint_shape(self):
+        st = _state()
+        st['_villageScanSeeded'] = True
+        st['scheduledItems'] = [dict(sim._SCHEDULED_ERRORS_FORUM_ITEM)]
+        with mock.patch.object(sim, 'queue_work', return_value=1) as qw, \
+                mock.patch.object(sim, 'serve', create=True):
+            sim._scheduled_items_pass(st, now_ms=10_000_000_000)
+        self.assertTrue(qw.called)
+        item = qw.call_args[0][1][0]
+        self.assertEqual(item['title'],
+                         sim._SCHEDULED_ERRORS_FORUM_ITEM['title'])
+        self.assertEqual(item['assignedTo'], 'nora')
+        self.assertTrue(item['directedTo'])
+        self.assertEqual(item['taskType'], 'forum')
+        self.assertIn('forum', item['feature'])
+
+    def test_owner_role_regional_vp(self):
+        self.assertEqual(
+            sim._resolve_scheduled_owners(
+                _state(), {'ownerRole': 'regional-vp'}), ['nora'])

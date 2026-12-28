@@ -748,3 +748,17 @@ class QueueWorkDeliverablePointer(unittest.TestCase):
                              'instructions': 'Build it.'}])
         item = st['workQueue'][-1]
         self.assertNotIn('DELIVERABLE:', item['instructions'])
+
+    def test_forum_card_has_no_save_path_line(self):
+        """A 'forum' card closes on a note (85_forum), not a saved file; the
+        errors-forum standing cadence (taskType 'forum', deliverable default
+        'report' at the scheduled-item mint) must not inherit the report
+        pointer (2026-12-28)."""
+        import sim
+        st = self._state()
+        sim.queue_work(st, [{'title': '[FORUM] Errors & workarounds',
+                             'taskType': 'forum',
+                             'deliverable': 'report',
+                             'instructions': 'One forum turn.'}])
+        item = st['workQueue'][-1]
+        self.assertNotIn('DELIVERABLE:', item['instructions'])

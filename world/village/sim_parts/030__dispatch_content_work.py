@@ -629,7 +629,13 @@ def queue_work(state, items):
         # the one chokepoint every card passes through -- composed
         # deterministically at task birth. Mirrors the spike-executor note
         # (80_body_09) and the refinement pointer (120).
-        if (item.get('deliverable') or '') == 'report':
+        # A 'forum' card is a ONE-POST deliberation turn that closes on a
+        # note (85_forum), not a saved-file deliverable; the standing
+        # errors-forum cadence (165 scheduled item, taskType 'forum') must
+        # not inherit the report pointer or the completion gate would grade
+        # a note-taking turn on a file it never writes.
+        if (item.get('deliverable') or '') == 'report' \
+                and item.get('taskType') != 'forum':
             instructions_text += (
                 ' DELIVERABLE: the completion gate grades the saved report '
                 'file, not your chat reply: write it with the write_spike_report '
