@@ -1016,8 +1016,23 @@ def _credits_pause_blocks(provider, is_custom, free_route):
     if not is_custom:
         return credits_pause_active()
     name = (provider or {}).get('provider') or 'openrouter'
-    return (credits_pause_active(name)
-            or _provider_out_of_credits(name))
+    if not credits_pause_active(name):
+        return _provider_out_of_credits(name)
+    # Self-healing latch (operator directive 2026-12-28, budget-window
+    # policy): the 402 latch's own contract says a provider resumes when a
+    # dial succeeds OR the balance probe reads above zero, but the only
+    # clearer was the post-dial hook -- and a latched provider's dials are
+    # blocked BEFORE dialing, so a topped-up account stayed dead until a
+    # manual clear (live 2026-12-28: straitly sat latched at $0, the
+    # operator funded it, and every call still latent-failed). A readable
+    # POSITIVE balance now clears the stale latch right here: the account
+    # demonstrably has money, so blocking on the old 402 serves nothing.
+    # An unreadable balance keeps the latch (fail closed, as before).
+    remaining = _provider_remaining_usd(name)
+    if remaining is not None and remaining > 0.0:
+        _clear_provider_credits_pause(name)
+        return False
+    return True
 
 
 def _provider_balance_exhausted(provider):

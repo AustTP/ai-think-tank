@@ -118,6 +118,34 @@ class ProviderScopedCreditsPause(unittest.TestCase):
         self.assertFalse(serve._credits_pause_blocks(
             {'provider': 'straitly', 'free': True}, False, True))
 
+    def test_latched_provider_self_heals_on_positive_balance(self):
+        # Operator directive 2026-12-28 (budget-window policy): the 402
+        # latch's contract promised resume on "dial succeeds or the balance
+        # probe reads above zero", but only the dial hook existed -- a
+        # topped-up account stayed dead (live 2026-12-28 straitly). A
+        # readable positive balance clears the stale latch at the gate.
+        with unittest.mock.patch.object(
+                serve, 'credits_pause_active',
+                side_effect=lambda p=None: p == 'straitly'), \
+             unittest.mock.patch.object(serve, '_provider_remaining_usd',
+                                        return_value=10.0), \
+             unittest.mock.patch.object(
+                 serve, '_clear_provider_credits_pause') as cleared:
+            self.assertFalse(serve._credits_pause_blocks(
+                {'provider': 'straitly', 'is_custom': True}, True, False))
+        cleared.assert_called_once_with('straitly')
+        # An unreadable balance keeps the latch (fail closed).
+        with unittest.mock.patch.object(
+                serve, 'credits_pause_active',
+                side_effect=lambda p=None: p == 'straitly'), \
+             unittest.mock.patch.object(serve, '_provider_remaining_usd',
+                                        return_value=None), \
+             unittest.mock.patch.object(
+                 serve, '_clear_provider_credits_pause') as cleared:
+            self.assertTrue(serve._credits_pause_blocks(
+                {'provider': 'straitly', 'is_custom': True}, True, False))
+        cleared.assert_not_called()
+
     def test_dial_sites_raise_provider_named_pause(self):
         # Static guard: both degrade sites name the paused provider, and no
         # raise hardcodes OpenRouter for a call whose provider is resolved.
