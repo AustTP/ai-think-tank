@@ -530,6 +530,21 @@ def write_telegram_alert_digest(now=None, since_ts=None):
         lines.append('')
         lines.extend(pod_shop_lines)
         lines.append('')
+    # Readout grade (2026-12-28, the RealSim-method steal): continuous
+    # health counters appended to every digest, with a roll-up CSV so the
+    # bands are re-fitted from real data after 7d. Best-effort: a readout
+    # failure must never break the digest, and the readout does NOT make a
+    # quiet window noisy (same rule as the integrity plumbing).
+    try:
+        readout_lines, readout_rows = readout_grade_section(
+            now, cutoff, len(rows), internal_rows)
+    except Exception:
+        readout_lines, readout_rows = [], []
+    if readout_lines:
+        lines.append('## Readout grade (continuous counters)')
+        lines.append('')
+        lines.extend(readout_lines)
+        lines.append('')
     # Attention ledger (2026-12-17): the digest file is one scan's view that
     # the VP triages by hand; a digest_attention action row makes the
     # concentration flags queryable over time (trend lines, the morning
@@ -551,6 +566,11 @@ def write_telegram_alert_digest(now=None, since_ts=None):
                 'internalSignals': len(internal_rows),
                 'internalClasses': len(internal_by_class)},
                authorized=True)
+    if readout_rows:
+        try:
+            append_readout_rollup(readout_rows, now)
+        except Exception:
+            pass  # the roll-up is a deliverable, never a dependency
     return rel
 
 
