@@ -141,7 +141,7 @@ function openTerminal(item) {
   // room") -- every other workstations-layout room (Media, Research
   // Center) keeps the generic stub terminal below. Press Office is
   // labeled "Work Room" (ROOMS.pressoffice) -- real sandboxed execution.
-  if (state.location.building === 'weatherstation') { openBrowser(item); return; }
+  if (state.location.building === 'atlas') { openBrowser(item); return; }
   if (state.location.building === 'pressoffice') { openWorkroom(item); return; }
   if (state.location.building === 'observatory') { openResearch(item); return; }
   if (state.location.building === 'library') { openLibrary(item); return; }

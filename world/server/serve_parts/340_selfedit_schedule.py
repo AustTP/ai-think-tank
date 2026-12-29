@@ -624,9 +624,10 @@ def revoke_task_access(task_id):
         pass
 
 
-def _agent_is_in_weatherstation(agent_id, live_room=None):
+def _agent_is_in_curl_room(agent_id, live_room=None):
     # Real server-side room gate: curl only
-    # from the Weather Station, same exclusivity Eli's own profile already
+    # from the named curl room ('atlas' since 2026-12-29; formerly the
+    # weatherstation), same exclusivity Eli's own profile already
     # states for outside/internet access generally (Studio's screenshot-
     # based visual research is the one other exception, and that goes
     # through /api/browse's existing Jev gate, not this raw-HTTP one).

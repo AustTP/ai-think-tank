@@ -269,7 +269,8 @@ def room_desk_capacity(collision):
 # ROOMS collision key per building -- mirrors tasks.js reach into rooms.js.
 _ROOM_COLLISION = {
     'pressoffice': 'workstations', 'media': 'workstations',
-    'weatherstation': 'workstations', 'observatory': 'workstations',
+    'atlas': 'workstations', 'weatherstation': 'workstations',
+    'observatory': 'workstations',
     'library': 'library', 'bank': 'bank', 'postoffice': 'postoffice',
 }
 # The single overflow pair -- tasks.js ROOM_OVERFLOW_TARGET: Work Room overflows

@@ -127,7 +127,7 @@ class CurlTest(unittest.TestCase):
                                return_value=True), \
              mock.patch.object(serve, 'verify_agent_key',
                                return_value=True), \
-             mock.patch.object(serve, '_agent_is_in_weatherstation',
+             mock.patch.object(serve, '_agent_is_in_curl_room',
                                return_value=True), \
              mock.patch.object(serve, '_has_active_temp_access',
                                return_value=False), \

@@ -66,7 +66,7 @@ const ROOM_COLLISIONS = {
 const ROOMS = {
   pressoffice: { image: '/assets/rooms/room_workstations.png', collision: 'workstations', label: 'Work Room' },
   media: { image: '/assets/rooms/room_workstations.png', collision: 'workstations', label: 'Studio' },
-  weatherstation: { image: '/assets/rooms/room_workstations.png', collision: 'workstations', label: 'Weather Station' },
+  atlas: { image: '/assets/rooms/room_workstations.png', collision: 'workstations', label: 'Atlas' },
   observatory: { image: '/assets/rooms/room_workstations.png', collision: 'workstations', label: 'Research Center' },
   library: { image: '/assets/rooms/room_library.png', collision: 'library', label: 'Library' },
   bank: { image: '/assets/rooms/room_bank.png', collision: 'bank', label: 'Bank' },

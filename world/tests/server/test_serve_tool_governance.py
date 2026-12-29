@@ -869,16 +869,16 @@ class CurlRoomGate(unittest.TestCase):
     # (openTerminal()'s room check, index.html).
 
     def test_player_is_always_allowed(self):
-        self.assertTrue(serve._agent_is_in_weatherstation('player'))
+        self.assertTrue(serve._agent_is_in_curl_room('player'))
 
     def test_agent_anywhere_is_allowed(self):
-        self.assertTrue(serve._agent_is_in_weatherstation('eli'))
-        self.assertTrue(serve._agent_is_in_weatherstation('sam'))
+        self.assertTrue(serve._agent_is_in_curl_room('eli'))
+        self.assertTrue(serve._agent_is_in_curl_room('sam'))
 
     def test_unknown_agent_is_also_allowed(self):
         # The room gate is no longer an identity lookup at all; a Jev
         # judgment and the allowlist above it carry the security load.
-        self.assertTrue(serve._agent_is_in_weatherstation('nobody'))
+        self.assertTrue(serve._agent_is_in_curl_room('nobody'))
 
 
 class SandboxDownloadRoomGate(unittest.TestCase):

@@ -799,9 +799,9 @@ class RoomGates(unittest.TestCase):
     # any location (the old room-position assertions pinned theater); the
     # security layers above the gates (Jev, allowlist, caps) are unchanged.
 
-    def test_weatherstation_gate_lifted_for_agents(self):
-        self.assertTrue(serve._agent_is_in_weatherstation('eli', None))
-        self.assertTrue(serve._agent_is_in_weatherstation('eli', 'lobby'))
+    def test_curl_room_gate_lifted_for_agents(self):
+        self.assertTrue(serve._agent_is_in_curl_room('eli', None))
+        self.assertTrue(serve._agent_is_in_curl_room('eli', 'lobby'))
 
     def test_sandbox_room_gate_lifted_for_agents(self):
         self.assertTrue(serve._agent_is_in_sandbox_room('dev', 'hangout'))

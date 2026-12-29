@@ -74,7 +74,7 @@ def _extract_room_refs(text, rooms=None):
         return []
     rooms = rooms or frozenset(
         {'observatory', 'pressoffice', 'postoffice', 'bank',
-         'weatherstation', 'library', 'media'})
+         'atlas', 'weatherstation', 'library', 'media'})
     found, out = set(), []
     for room in sorted(rooms):
         if re.search(r'(?<![A-Za-z0-9])' + re.escape(room) + r'(?![A-Za-z0-9])',

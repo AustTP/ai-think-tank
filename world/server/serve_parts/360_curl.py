@@ -30,7 +30,7 @@ async def curl(request: Request):
     work_context = (body_json.get('workContext') or '').strip()
     # Live room override for the gate below -- the agent's real-time
     # in-room, so a freshly-arrived agent (whose `inRoom` hasn't been
-    # autosaved yet) isn't wrongly blocked (see _agent_is_in_weatherstation).
+    # autosaved yet) isn't wrongly blocked (see _agent_is_in_curl_room).
     live_room = body_json.get('inRoom')
 
     if not check_rate_limit(agent_id):
@@ -38,7 +38,7 @@ async def curl(request: Request):
         return JSONResponse({'error': f'Rate limit exceeded -- max {RATE_LIMIT_MAX_CALLS} calls per {RATE_LIMIT_WINDOW_S}s.'}, status_code=429)
     authorized = verify_agent_key(agent_id, request.headers.get('X-Agent-Key'))
 
-    if not (_agent_is_in_weatherstation(agent_id, live_room) or _has_active_temp_access(agent_id, 'curl')):
+    if not (_agent_is_in_curl_room(agent_id, live_room) or _has_active_temp_access(agent_id, 'curl')):
         log_action(agent_id, 'curl', {'url': url, 'method': method, 'purpose': purpose, 'decision': 'blocked', 'reason': 'not in the Weather Station and no active temporary grant'}, authorized=authorized)
         return JSONResponse({'allowed': False, 'reason': 'curl only works from inside the Weather Station, or with a real temporary grant from your supervisor (see /api/access/request).'})
     if not url:

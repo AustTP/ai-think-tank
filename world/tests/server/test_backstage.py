@@ -151,9 +151,9 @@ class AgentsBeyondBoundaries(unittest.TestCase):
     security layers above them (Jev, allowlist, caps, temp-access) are
     unchanged and tested at their own level."""
 
-    def test_weatherstation_gate_lifted_for_agents(self):
-        self.assertTrue(serve._agent_is_in_weatherstation('marcus', None))
-        self.assertTrue(serve._agent_is_in_weatherstation(
+    def test_curl_room_gate_lifted_for_agents(self):
+        self.assertTrue(serve._agent_is_in_curl_room('marcus', None))
+        self.assertTrue(serve._agent_is_in_curl_room(
             'marcus', 'library'))
 
     def test_sandbox_room_gate_lifted_for_agents(self):
@@ -161,7 +161,7 @@ class AgentsBeyondBoundaries(unittest.TestCase):
         self.assertTrue(serve._agent_is_in_sandbox_room('ruth', 'bank'))
 
     def test_player_still_passes_without_room(self):
-        self.assertTrue(serve._agent_is_in_weatherstation('player', None))
+        self.assertTrue(serve._agent_is_in_curl_room('player', None))
         self.assertTrue(serve._agent_is_in_sandbox_room('player', None))
 
 

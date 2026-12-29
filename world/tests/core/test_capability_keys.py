@@ -346,7 +346,7 @@ class CurlCredentialEcho(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'BROWSING_ENABLED', True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'fake'), \
              unittest.mock.patch.object(serve, 'check_rate_limit', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True), \
              unittest.mock.patch.object(serve, '_call_openrouter_decision_sync'), \
              unittest.mock.patch.object(serve, '_jev_choice', return_value=('allow', 0.95, 0.0)), \
@@ -375,7 +375,7 @@ class CurlCredentialEcho(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'BROWSING_ENABLED', True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'fake'), \
              unittest.mock.patch.object(serve, 'check_rate_limit', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True), \
              unittest.mock.patch.object(serve, '_call_openrouter_decision_sync'), \
              unittest.mock.patch.object(serve, '_jev_choice', return_value=('allow', 0.95, 0.0)), \

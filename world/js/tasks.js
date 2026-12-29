@@ -80,7 +80,7 @@ const TASK_POOL = [
   // runWorkroomTask() below.
   { title: 'Maintain the shared Work Room tooling', room: 'pressoffice', instructions: 'Pick whoever is best suited to maintain the shared coding tools in the Work Room.', pair: true },
   { title: 'Sort the incoming mail queue', room: 'postoffice', instructions: 'Pick whoever is best suited to sort the incoming mail at the Post Office.' },
-  { title: 'Research an open question', room: 'weatherstation', instructions: 'Pick whoever is best suited to research an open question at the Weather Station.' },
+  { title: 'Research an open question', room: 'atlas', instructions: 'Pick whoever is best suited to research an open question in the Atlas room.' },
   { title: 'Catalog new library arrivals', room: 'library', instructions: 'Pick whoever is best suited to catalog new arrivals at the Library.' },
   // `dependsOn` (see handoffs.js): agents should talk to
   // each other for real reasons -- a real dependency between two rooms'

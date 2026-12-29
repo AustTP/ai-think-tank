@@ -7,7 +7,7 @@
 // Town Hall and House are excluded on purpose, same reason assignTask()
 // itself won't take them: they're button/dialog rooms, not somewhere an
 // agent can walk into on a task.
-const DELEGATABLE_ROOMS = ['observatory', 'pressoffice', 'postoffice', 'bank', 'weatherstation', 'library', 'media'];
+const DELEGATABLE_ROOMS = ['observatory', 'pressoffice', 'postoffice', 'bank', 'atlas', 'library', 'media'];
 
 // The planner-facing description of each room comes from the SERVER now --
 // GET /api/rooms returns state.roomDefinitions, the same source the
@@ -21,7 +21,7 @@ const DELEGATABLE_ROOMS = ['observatory', 'pressoffice', 'postoffice', 'bank', '
 const _ROOM_PURPOSE_FALLBACK = {
   pressoffice: 'Work Room -- real sandboxed software development; actually writes and runs code for the SPECIFIC task given (taskType "code"), or reviews/QA-tests an already-built deliverable for real, specific problems (taskType "review" or "qa"). Use this for anything meaning "write/build/fix code" OR "review/test what was built."',
   observatory: 'Research Center -- makes a real model call reasoning about the SPECIFIC subtask given and files a genuine, findable finding. Use for "research/investigate/write up findings on X."',
-  weatherstation: 'Weather Station -- an open-ended research room with internet access; may investigate or analyze any topic on request. The name is cosmetic and does not limit the topic. Use for "research/investigate/analyze X" on any subject.',
+  atlas: 'Atlas -- an open-ended research room with internet access; may investigate or analyze any topic on request. The name is cosmetic and does not limit the topic. Use for "research/investigate/analyze X" on any subject.',
   media: 'Studio -- digests one of the subscribed feeds (media/feeds.md) into a summary. Use only for "summarize/digest an external source."',
   library: 'Library -- reference/reading room. No automated work happens here at all; never assign a subtask here that needs a real deliverable.',
   postoffice: 'Post Office -- no automated work happens here at all; never assign a subtask here that needs a real deliverable.',
@@ -385,7 +385,7 @@ function arriveAtTask(id) {
   // unset room) has nothing to wait on, so it just resolves immediately
   // and falls through to the minimum visual floor below.
   let dispatchPromise;
-  if (task.room === 'weatherstation') dispatchPromise = runResearchTask(id, task);
+  if (task.room === 'atlas') dispatchPromise = runResearchTask(id, task);
   else if (task.room === 'pressoffice') dispatchPromise = runWorkroomTask(id, task);
   else if (task.room === 'observatory') dispatchPromise = runResearchTask(id, task);
   else if (task.room === 'media') dispatchPromise = runMediaDigestTask(id);

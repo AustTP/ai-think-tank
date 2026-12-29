@@ -155,7 +155,7 @@ class CurlEndpoint(unittest.TestCase):
             unittest.mock.patch.object(serve, 'verify_session', return_value=True),
             unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'),
             unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True),
-            unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True),
+            unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True),
             unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False),
             unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True),
             unittest.mock.patch.object(serve, '_jev_quorum_decision', _jev()),
@@ -187,7 +187,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=False), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=False), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, 'log_action') as log:
             r = _client().post('/api/curl', json={'url': 'http://x', 'agentId': 'ada'})
@@ -199,7 +199,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False):
             r = _client().post('/api/curl', json={'agentId': 'ada'})
         self.assertEqual(r.status_code, 400)
@@ -209,7 +209,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False):
             r = _client().post('/api/curl', json={'url': 'http://x', 'agentId': 'ada', 'method': 'TRACE'})
         self.assertEqual(r.status_code, 400)
@@ -219,7 +219,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, 'log_action') as log:
             r = _client().post('/api/curl', json={'url': 'ftp://x', 'agentId': 'ada'})
@@ -231,7 +231,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, 'log_action') as log:
             r = _client().post('/api/curl', json={'url': 'http://localhost/x', 'agentId': 'ada'})
@@ -243,7 +243,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True), \
              unittest.mock.patch.object(serve, '_jev_quorum_decision', _jev()), \
@@ -256,7 +256,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True), \
              unittest.mock.patch.object(serve, '_jev_quorum_decision', _jev()), \
@@ -272,7 +272,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True), \
              unittest.mock.patch.object(serve, '_jev_quorum_decision', _jev()), \
@@ -290,7 +290,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True), \
              unittest.mock.patch.object(serve, '_jev_quorum_decision', _jev()), \
@@ -309,7 +309,7 @@ class CurlEndpoint(unittest.TestCase):
         with unittest.mock.patch.object(serve, 'verify_session', return_value=True), \
              unittest.mock.patch.object(serve, 'OPENROUTER_API_KEY', 'k'), \
              unittest.mock.patch.object(serve, 'verify_agent_key', return_value=True), \
-             unittest.mock.patch.object(serve, '_agent_is_in_weatherstation', return_value=True), \
+             unittest.mock.patch.object(serve, '_agent_is_in_curl_room', return_value=True), \
              unittest.mock.patch.object(serve, '_has_active_temp_access', return_value=False), \
              unittest.mock.patch.object(serve, '_is_safe_public_host', return_value=True), \
              unittest.mock.patch.object(serve, '_jev_quorum_decision', _jev()), \

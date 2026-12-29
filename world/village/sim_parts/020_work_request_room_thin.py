@@ -66,7 +66,8 @@ BLOCK_CLAIM_GATE_MS = 5_000
 # cards already targeting it stay completable: _ROOM_COLLISION and the door
 # trigger remain; only NEW routing stops.
 VALUED_QUEUE_ROOMS = frozenset(
-    {'observatory', 'pressoffice', 'postoffice', 'bank', 'library', 'media'})
+    {'observatory', 'pressoffice', 'postoffice', 'bank', 'atlas', 'library',
+     'media'})
 
 # Attention lanes (the spine's rule 1: lanes, not sequences). A queue item may
 # ride a lane so threads coexist instead of one queue pulling attention away
@@ -96,6 +97,7 @@ def _is_parked(item):
 # so no charter alignment or relay points new work at it.
 _ROOM_KEYWORDS = {
     'observatory': ['research', 'science', 'study', 'explore', 'observatory'],
+    'atlas': ['atlas', 'expedition', 'reconnaissance', 'survey', 'fieldwork'],
     'pressoffice': ['write', 'writing', 'publish', 'publishing', 'news', 'press', 'article', 'report'],
     'postoffice': ['mail', 'email', 'comms', 'communication', 'outreach', 'post'],
     'bank': ['finance', 'money', 'budget', 'bank', 'treasury', 'fund'],
