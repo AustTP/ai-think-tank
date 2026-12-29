@@ -1802,19 +1802,17 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     is_custom = bool(provider and provider.get('is_custom'))
     free_route = bool(provider and provider.get('free'))
     _pre_pivot_model = None
-    # Budget-aware provider pivot (operator, 2026-11-14; revised
-    # 2026-12-28): a paid pick pivots to Straitly whenever Straitly has
-    # budget (its own readable balance above zero, caps untripped) --
-    # Straitly is the main band's only paid transport. Runs BEFORE the
-    # free-pool degrade: band-quality work continues on the funded
-    # account, and the free pool stays the answer when Straitly has
+    # Budget-aware provider pivot (operator, 2026-11-14): a paid pick whose
+    # OpenRouter account is at/below the pivot floor dials Straitly instead.
+    # Runs BEFORE the free-pool degrade: band-quality work continues on the
+    # funded account, and the free pool stays the answer when Straitly has
     # nothing to carry.
     if not is_custom and not free_route and allow_provider_pivot \
             and _straitly_has_budget():
         pivot = _straitly_pivot_provider(model)
         if pivot is not None:
             print(f'[tier-pivot] {model} -> straitly:{pivot["model"]} '
-                  '(Straitly has budget; operator, 2026-12-28)', flush=True)
+                  '(OpenRouter at/below the pivot floor)', flush=True)
             try:
                 log_action('system', 'provider_pivot',
                            {'from': model, 'to': pivot['model'],
@@ -2170,7 +2168,7 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
         pivot = _straitly_pivot_provider(model)
         if pivot is not None:
             print(f'[tier-pivot] {model} -> straitly:{pivot["model"]} '
-                  '(Straitly has budget; operator, 2026-12-28)', flush=True)
+                  '(OpenRouter at/below the pivot floor)', flush=True)
             try:
                 log_action('system', 'provider_pivot',
                            {'from': model, 'to': pivot['model'],

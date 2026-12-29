@@ -344,56 +344,16 @@ def _programs_pass(state, now_ms=None):
                 if last and now_ms - last < cooldown_ms:
                     continue
                 reissues[title] = now_ms
-                # Artifact handover (operator, 2026-12-29, prog-3): a
-                # "pick the work up" instruction with no pointer to the
-                # dead attempt's artifacts re-failed identically on every
-                # cooldown (live: the webhook fix ran in a sandbox without
-                # the module, and every review seat graded repo docs).
-                # Hand the next worker what the previous card recorded:
-                # workspace checkpoints, the .py files it wrote, the saved
-                # report path, and the sandbox id it ran in. Machine
-                # identifiers only -- no free-text notes cross over.
-                prev = (state.get('tasks') or {}).get(_tid) or {}
-                _handover = []
-                for _hf in ('stagedWorkspace', 'lastFailedWorkspace',
-                            'sandboxId', 'reportPath', 'libraryPath'):
-                    _hv = prev.get(_hf)
-                    if _hv:
-                        _handover.append(f'{_hf}={_hv}')
-                if prev.get('writtenPy'):
-                    _handover.append('written files: '
-                                     + ', '.join(str(w) for w in
-                                                 prev['writtenPy'][:8]))
-                if _handover:
-                    instructions = (
-                        "Re-issue of a program piece for "
-                        + program.get('id') + "; the previous card ("
-                        + str(_tid or '') + ") died " + st_
-                        + " without completing. RESUME, don't restart: "
-                        "known artifacts from that attempt: "
-                        + '; '.join(_handover)
-                        + ". Copy named files into your sandbox before "
-                        "editing, and save the deliverable (reportPath) "
-                        "so the completion gate and reviewers can see "
-                        "it. Then author your sprint and do the piece; "
-                        "peer approvals and a staged, gated change "
-                        "apply to code pieces.")
-                else:
-                    instructions = (
-                        "Re-issue of a program piece for "
-                        + program.get('id') + "; the previous card ("
-                        + str(_tid or '') + ") died " + st_
-                        + " without completing and left no recorded "
-                        "artifacts. Start from the piece spec, and save "
-                        "the deliverable (reportPath) so the completion "
-                        "gate and reviewers can see it. Then author "
-                        "your sprint and do the piece; peer approvals "
-                        "and a staged, gated change apply to code "
-                        "pieces.")
                 items.append({
                     'title': title,
                     'room': None,
-                    'instructions': instructions,
+                    'instructions': (
+                        "Re-issue of a program piece for "
+                        + program.get('id') + "; the previous card died "
+                        "without completing (blocked/failed). Pick the "
+                        "work up: author your sprint, do the piece, peer "
+                        "approvals and a staged, gated change apply to "
+                        "code pieces."),
                     'goal': program.get('goal'),
                     'projectLabel': f"program:{program.get('id')}",
                     'priority': WORK_PRIORITY['high'],

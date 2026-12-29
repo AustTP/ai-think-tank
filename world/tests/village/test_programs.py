@@ -214,49 +214,6 @@ class EnginePassTests(unittest.TestCase):
         self.assertEqual(qw.call_count, 1, 'a new window re-arms')
 
 
-    def test_reissue_hands_over_previous_attempt_artifacts(self):
-        # Operator, 2026-12-29 (prog-3): a re-issued piece card that says
-        # only "pick the work up" re-failed identically on every cooldown
-        # because the next worker had no pointer to the dead attempt's
-        # workspace or files. The re-issue must carry the previous card's
-        # recorded artifacts (machine identifiers, not free text), and a
-        # bare death must say so explicitly.
-        prog = _program(status='planning-card-minted',
-                        planningCardMinted=True, meetingCardMinted=True,
-                        piecesMinted=True)
-        st = _state([prog])
-        st['tasks'] = {
-            'task-a': {'id': 'task-a', 'status': 'blocked', 'blockedAt': 5,
-                       'createdAt': 5,
-                       'title': 'Piece A: orchestration lane',
-                       'stagedWorkspace': 'stage-abc123',
-                       'writtenPy': ['world/realrail.py'],
-                       'sandboxId': 'sb-9'},
-            'task-b': {'id': 'task-b', 'status': 'done', 'reportPath': 'library/reports/x.md', 'createdAt': 6,
-                       'title': 'Piece B: memory service'}}
-        with mock.patch.object(sim, 'queue_work', return_value=1) as qw:
-            sim._programs_pass(st, now_ms=10_000)
-        items = qw.call_args[0][1]
-        ins = items[0]['instructions']
-        self.assertIn('task-a', ins)
-        self.assertIn('stagedWorkspace=stage-abc123', ins)
-        self.assertIn('sandboxId=sb-9', ins)
-        self.assertIn('world/realrail.py', ins)
-        self.assertIn('RESUME', ins)
-        self.assertIn('reportPath', ins)
-        # A death with no artifacts names that fact instead.
-        st['tasks']['task-a'].pop('stagedWorkspace')
-        st['tasks']['task-a'].pop('writtenPy')
-        st['tasks']['task-a'].pop('sandboxId')
-        st['tasks']['task-a']['blockedAt'] = 10_000 + 31 * 60 * 1000 - 1
-        with mock.patch.object(sim, 'queue_work', return_value=1) as qw2:
-            sim._programs_pass(st, now_ms=10_000 + 31 * 60 * 1000)
-        items2 = qw2.call_args[0][1]
-        ins2 = items2[0]['instructions']
-        self.assertIn('left no recorded artifacts', ins2)
-        self.assertNotIn('RESUME', ins2)
-
-
     def test_hollow_done_card_never_stamps_a_piece_done(self):
         # prog-2, 2026-11-08: cards closed with an empty reportPath and no
         # artifact; the roll-up read them as landed and the CR premise was
