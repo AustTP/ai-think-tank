@@ -1519,11 +1519,20 @@ def _openrouter_chat_post(body, provider=None):
     try:
         return _post_once_tracked(body)
     except urllib.error.HTTPError as e:
-        raw_body = ''
-        try:
-            raw_body = e.read().decode('utf-8', 'ignore')
-        except Exception:
-            pass
+        # _urlopen_with_resilience may have already stashed the decoded body
+        # (it reads the stream before re-raising a non-retryable code). Trust
+        # that stash first: reading the consumed stream again returns b''
+        # and OVERWRITING the stash with that empty string is exactly how a
+        # real provider error body was destroyed before it could reach any
+        # consumer (live 2026-12-29: the auditor passes died on a 400 whose
+        # body existed at the transport and was empty by the time anything
+        # tried to explain it).
+        raw_body = (getattr(e, 'read_body_text', '') or '')
+        if not raw_body:
+            try:
+                raw_body = e.read().decode('utf-8', 'ignore')
+            except Exception:
+                raw_body = ''
         detail = raw_body.lower()
         # The body stream is consumed here; downstream HTTPError handlers
         # (e.g. /api/chat's error response) read it again and would surface
