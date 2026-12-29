@@ -407,7 +407,20 @@ def _translate_sqlite_master(s):
                           else "table_type = 'VIEW'"), s, flags=re.I)
     s = re.sub(r'\bname\b', 'table_name', s, flags=re.I)
     if re.search(r'\bWHERE\b', s, flags=re.I):
-        s = s.rstrip().rstrip(';') + " AND table_schema = 'public';"
+        # The schema filter must join the WHERE conditions, not the end of
+        # the statement: a query carrying ORDER BY / LIMIT after its WHERE
+        # got the filter appended into the ORDER BY expression ("ORDER BY
+        # table_name AND table_schema = 'public'"), which PG rejects with
+        # "argument of AND must be type boolean, not type
+        # information_schema.sql_identifier" (live 2026-12-29 via
+        # read_db_records op=tables). Insert before any trailing clause.
+        m = re.search(r'\bORDER\s+BY\b|\bGROUP\s+BY\b|\bLIMIT\b|\bHAVING\b',
+                      s, flags=re.I)
+        if m:
+            head, tail = s[:m.start()], s[m.start():]
+            s = head.rstrip().rstrip(';') + " AND table_schema = 'public' " + tail
+        else:
+            s = s.rstrip().rstrip(';') + " AND table_schema = 'public';"
     else:
         s = re.sub(r'\bFROM\s+information_schema\.tables\b',
                    "FROM information_schema.tables WHERE table_schema = "

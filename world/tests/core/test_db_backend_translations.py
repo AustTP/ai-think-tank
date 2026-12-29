@@ -176,6 +176,19 @@ def test_translate_sqlite_master_shapes():
     assert "table_schema = 'public'" in out
 
 
+def test_translate_sqlite_master_order_by_keeps_schema_filter_in_where():
+    # Live 2026-12-29 (read_db_records op=tables on PG): the schema filter
+    # was appended AFTER "ORDER BY name", producing
+    # "ORDER BY table_name AND table_schema = 'public'" and PG's
+    # "argument of AND must be type boolean" error on every tables listing.
+    out = db._translate_sqlite_master(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    assert "table_schema = 'public'" in out
+    assert 'ORDER BY table_name AND' not in out
+    assert out.index("AND table_schema") < out.index('ORDER BY')
+    assert out.strip().endswith('table_name')
+
+
 def test_translate_sqlite_master_view_type():
     out = db._translate_sqlite_master(
         "SELECT 1 FROM sqlite_master WHERE type='view' AND name = 'v'")
