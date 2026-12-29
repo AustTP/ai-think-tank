@@ -17,5 +17,12 @@ for _fn in sorted(f for f in os.listdir(_parts) if f.endswith('.py')):
         exec(compile(_fh.read(), _target, 'exec'))
 
 reason = sys.argv[1] if len(sys.argv) > 1 else 'operator manual re-pick'
-fresh, changed = asyncio.run(_tier_refresh_logged(reason))
-print('refresh result:', {b: m['id'] for b, m in fresh.items()}, 'changed:', changed)
+# F821 is a false positive: the name is defined by
+# 020_backup_think_tank_db.py above, exec'd into this shared
+# namespace like serve.py does. Deleting the line would break
+# the runner.
+fresh, changed = asyncio.run(
+    _tier_refresh_logged(reason))  # noqa: F821
+print('refresh result:',
+      {b: m['id'] for b, m in fresh.items()},
+      'changed:', changed)

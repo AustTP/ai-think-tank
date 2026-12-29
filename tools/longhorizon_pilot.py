@@ -12,7 +12,6 @@ Usage (host):
   docker exec -w /home/ubuntu/think-tank ai-think-tank-server \
       python3 tools/longhorizon_pilot.py [--remove]
 """
-import json
 import os
 import sys
 
