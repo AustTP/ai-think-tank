@@ -875,6 +875,17 @@ def _make_spike_report_writer(agent_id, key, report_path, task_id=None):
         content = (args.get('content') or '').strip()
         if not content:
             return 'content is required -- pass the complete report markdown to save.'
+        # Artifact validity gate (2026-12-29, task-48017): a model that emits
+        # its tool call AS TEXT instead of calling the tool must not have
+        # that raw pseudo-XML filed as the task's report -- the gate graded
+        # it done on artifactExists alone. A real report starts with prose;
+        # an unconsumed tool-call fragment is a rendering failure, refuse it
+        # and tell the model to write the actual report.
+        import re as _re
+        if _re.match(r'^<function=|^[a-z_]+\(\s*\n\s*<parameter', content):
+            return ('__TOOL_ERROR__: that content is a raw tool-call fragment, '
+                    'not a report -- write the actual findings as markdown and '
+                    'call write_spike_report again with the report text.')
         try:
             import sim as _sim_module
             with _sim_module.content_heartbeat_keepalive(task_id):
