@@ -121,6 +121,26 @@ class PlayerTaskAssignment(PlayerTaskBase):
         self.assertTrue(sim._work_item_dependency_met(state, state['workQueue'][0]))
         self.assertEqual(sim.pick_next_due_index(state['workQueue'], now_ms, set(), state), 0)
 
+    def test_dependency_landed_survives_a_restart_via_the_archive(self):
+        # Live 2026-12-29: the persisted blob holds only live tasks -- done
+        # cards are split into the archive table at save time. After a reload
+        # state['tasks'] no longer contains the done dependency, so the gate
+        # read absent forever and the dependent card stranded (the [FORUM]
+        # deer-flow card gated on the completed research card never fired).
+        # The gate must fall back to the durable archive.
+        gone_id = 'task-deadbeef42'
+        state = self._state()
+        state['tasks'].pop(gone_id, None)
+        self.assertFalse(sim._dependency_landed(state, gone_id),
+                         'an id absent everywhere must not read landed')
+        fake_archive = {gone_id: {'id': gone_id, 'status': 'done',
+                                  'title': 'completed research'}}
+        with unittest.mock.patch.object(
+                serve, '_task_archive_load_locked',
+                return_value=fake_archive):
+            self.assertTrue(sim._dependency_landed(state, gone_id))
+            self.assertFalse(sim._dependency_landed(state, 'task-elsewhere'))
+
     def test_complete_player_task_validates_ownership_and_status(self):
         state = self._state()
         now_ms = int(time.time() * 1000)

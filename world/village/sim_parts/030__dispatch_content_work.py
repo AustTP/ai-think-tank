@@ -1427,6 +1427,23 @@ def _dependency_landed(state, task_id):
             if (isinstance(t2, dict) and t2.get('status') == 'done'
                     and t2.get('issueKey') == key):
                 return True
+    # Restart survival (operator, 2026-12-29): the persisted blob holds only
+    # LIVE tasks -- completed cards are split out into the archive table at
+    # save time. On reload the in-memory tasks no longer contain the done
+    # dependency, so an edge that pointed at it read absent forever and
+    # stranded the dependent past any attempts cap (live: the [FORUM]
+    # deer-flow card gated on the completed research card never fired across
+    # two restarts). Fall back to the durable archive before giving up: the
+    # same authority the stale-save guard merges from. Read under the archive
+    # lock without copying; an id absent everywhere still reads not-landed.
+    try:
+        from serve import _TASK_ARCHIVE_LOCK, _task_archive_load_locked
+        with _TASK_ARCHIVE_LOCK:
+            archived = _task_archive_load_locked().get(task_id)
+        if isinstance(archived, dict) and archived.get('status') == 'done':
+            return True
+    except Exception:
+        pass
     return False
 
 
