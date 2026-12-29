@@ -659,6 +659,30 @@ def init_db():
         # Action-kind reads (allowlist history, a few audits) filter by action
         # and time. Without this they full-scan a 67k+ row table.
         conn.execute('CREATE INDEX IF NOT EXISTS idx_action_log_action_ts ON action_log(action, ts)')
+        # Tool receipts (C1 substrate, 2026-12-29): one structured row per
+        # tool call a model run makes -- what tool, ok or refused, and the
+        # sha256 + byte count of the output the model actually saw. The
+        # digest makes the receipt tamper-evident: a later auditor (or the
+        # completion gate) can verify the artifact a task claims against the
+        # bytes the tool returned, instead of trusting the model's prose.
+        # Correlated to rounds by trace_id (core/tool_trace). Written
+        # best-effort at the execute_tool chokepoint; a receipt failure must
+        # never break the tool call itself.
+        conn.execute('''CREATE TABLE IF NOT EXISTS tool_receipts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL NOT NULL,
+            trace_id TEXT,
+            task_id TEXT,
+            agent_id TEXT,
+            tool TEXT NOT NULL,
+            ok INTEGER NOT NULL,
+            status TEXT,
+            output_sha256 TEXT,
+            output_bytes INTEGER,
+            error TEXT
+        )''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_tool_receipts_task_ts ON tool_receipts(task_id, ts)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_tool_receipts_trace ON tool_receipts(trace_id)')
         # Decision tape: a raw, model-facing record of every Jev decision call the
         # chokepoint (_call_openrouter_decision_sync) makes -- prompt, candidates,
         # parsed choice/confidence/cost, and the full response. Complements the

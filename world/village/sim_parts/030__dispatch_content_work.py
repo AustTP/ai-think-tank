@@ -138,7 +138,7 @@ def _content_snapshot_base(state):
     return base
 
 
-def _dispatch_content_work(executor, state, agent_id, task, now):
+def _dispatch_content_work_inner(executor, state, agent_id, task, now):
     """Fire the registered content executor on a background thread for this
     arriving agent's task, if one applies. Returns True if real content work was
     dispatched (so the task gets the long content timeout instead of the workUntil
@@ -1902,3 +1902,26 @@ def _completing_agent_for_product(state, product_id, prod=None):
         if at >= best_at:
             best_at, best = at, d.get('agentId')
     return best
+
+def _dispatch_content_work(executor, state, agent_id, task, now):
+    # Round-trace binding (C2, 2026-12-29): one trace per content dispatch
+    # (the task round). The executor's tool loops JOIN this trace (the
+    # tool-loop wrapper binds only when no ambient round exists), so every
+    # receipt and action_log row of the round shares one identity. Each
+    # dispatch runs on its own background thread, so the ambient trace
+    # cannot leak across rounds.
+    _trace_token = None
+    try:
+        from core.tool_trace import (mint_trace_id as _mint_trace_id,
+                                     bind_round as _bind_round,
+                                     unbind_round as _unbind_round)
+        _trace_token = _bind_round(_mint_trace_id(), (task or {}).get('id'))
+    except Exception:
+        _trace_token = None
+    try:
+        return _dispatch_content_work_inner(executor, state, agent_id, task, now)
+    finally:
+        try:
+            _unbind_round(_trace_token)
+        except Exception:
+            pass

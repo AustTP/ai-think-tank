@@ -95,7 +95,7 @@ _UNKNOWN_TOOL_MENU_AFTER = 2
 _UNKNOWN_TOOL_MENU_STAMP = 'Valid tools: '
 
 
-def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3, max_tokens=None,
+def _call_agent_tool_loop_inner(model, messages, tools, execute_tool, max_iterations=3, max_tokens=None,
                           service='__player_ask__', force_first_tool=False, return_transcript=False,
                           task_id=None, village_id=None, escalate_model=None,
                           conversation_policy=None, on_before_tools=None,
@@ -176,11 +176,17 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
                            {'tool': name, 'taskId': task_id}, authorized=True)
             except Exception:
                 pass
+            write_tool_receipt(name, ok=False, status='policy_denied',
+                               error='commit-tier tool not approved for this conversation')
             return (f'{name} is a commit-tier tool and this conversation has not approved it. '
                     'This is a hard policy refusal, not a transient error. Do not retry it. '
                     'State plainly that the action needs player approval and finish the work '
                     'you can do without it.')
-        output = raw_execute_tool(name, args)
+        try:
+            output = raw_execute_tool(name, args)
+        except Exception as exc:
+            write_tool_receipt(name, ok=False, status='raised', error=str(exc))
+            raise
         if name and offered_names and name not in offered_names:
             unknown_name_calls += 1
             if unknown_name_calls >= _UNKNOWN_TOOL_MENU_AFTER \
@@ -188,6 +194,9 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
                     and not output.startswith(_UNKNOWN_TOOL_MENU_STAMP):
                 output = (_UNKNOWN_TOOL_MENU_STAMP + ', '.join(offered_names)
                           + '\n\n' + output)
+        # Receipt AFTER the unknown-tool menu mutation: the digest covers the
+        # exact text the model sees, not an intermediate form.
+        write_tool_receipt(name, ok=True, status='ok', output=output)
         return output
 
     # Index where the MOST RECENT tool-result batch begins: everything at or
@@ -492,3 +501,45 @@ try:  # allowlisted CLI transport
 except Exception:  # pragma: no cover - optional module during bootstrap
     cli_tools = None
     _CLI_TOOLS = []
+
+
+def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3, max_tokens=None,
+                          service='__player_ask__', force_first_tool=False, return_transcript=False,
+                          task_id=None, village_id=None, escalate_model=None,
+                          conversation_policy=None, on_before_tools=None,
+                          on_after_tools=None):
+    # Trace-scoped wrapper (C2, 2026-12-29): one round trace per tool-loop
+    # run, bound for exactly the run's duration. Every action_log row and
+    # tool receipt written inside the run joins it via the ambient context
+    # (core/tool_trace). A nested loop inside the same round joins the
+    # ambient trace instead of forking (the spike reflection wrapper calls
+    # the loop repeatedly for one round); the unbind in finally means a
+    # later unrelated run in the same thread mints fresh instead of joining
+    # a stale round. Defined AFTER _call_agent_tool_loop_inner on purpose:
+    # the parts namespace keeps the last definition, so every caller --
+    # including bare-name calls inside other part files -- resolves to this
+    # scoped wrapper.
+    _trace_token = None
+    try:
+        from core.tool_trace import (mint_trace_id as _mint_trace_id,
+                                     bind_round as _bind_round,
+                                     unbind_round as _unbind_round)
+        _trace_token = _bind_round(_mint_trace_id(), task_id)
+    except Exception:
+        _trace_token = None
+    try:
+        return _call_agent_tool_loop_inner(
+            model, messages, tools, execute_tool,
+            max_iterations=max_iterations, max_tokens=max_tokens,
+            service=service, force_first_tool=force_first_tool,
+            return_transcript=return_transcript, task_id=task_id,
+            village_id=village_id, escalate_model=escalate_model,
+            conversation_policy=conversation_policy,
+            on_before_tools=on_before_tools, on_after_tools=on_after_tools)
+    finally:
+        try:
+            _unbind_round(_trace_token)
+        except Exception:
+            # Losing the ambient trace at run end is harmless: the receipts
+            # and log rows were already stamped with it.
+            pass

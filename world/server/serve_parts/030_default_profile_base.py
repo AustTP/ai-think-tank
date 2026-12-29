@@ -642,6 +642,15 @@ def log_action(agent_id, action, details=None, authorized=None, trace_id=None):
     # per-agent-key concept at all (state saves, the collision/door
     # editors); True/False once agent keys are actually checked (see
     # verify_agent_key() below).
+    # Trace correlation (C2, 2026-12-29): a row written inside a tool-loop
+    # run joins that run's trace automatically. An explicit trace_id still
+    # wins (curl/Jev decisions mint their own chain ids).
+    if trace_id is None:
+        try:
+            from core.tool_trace import current_trace_id as _ambient_trace_id
+            trace_id = _ambient_trace_id()
+        except Exception:
+            trace_id = None
     # Secrets never enter the transcript (OpenBot discipline, 2026-12-01):
     # every string leaf of the log payload is scrubbed to
     # [REDACTED:TYPE:lenN] BEFORE the row lands. The trail records that a
@@ -690,6 +699,45 @@ def log_action(agent_id, action, details=None, authorized=None, trace_id=None):
         except Exception:
             # An escalation can never break the action log either.
             pass
+
+
+_TOOL_RECEIPT_INSERT = (
+    'INSERT INTO tool_receipts (ts, trace_id, task_id, agent_id, tool, ok, '
+    'status, output_sha256, output_bytes, error) '
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+)
+
+
+def write_tool_receipt(tool, ok, task_id=None, agent_id=None, status=None,
+                       output=None, error=None):
+    # One structured row per tool call (C1 substrate, 2026-12-29): what
+    # tool, ok or refused, and the sha256 + byte count of the output the
+    # model actually saw. The digest is the tamper-evident bit: a later
+    # auditor can verify what a task claims against the bytes a tool
+    # returned instead of trusting the model's prose. Trace and task
+    # default from the ambient context (core/tool_trace) so a receipt
+    # joins its round without every executor threading ids through.
+    # Best-effort: a receipt failure must never break the tool call.
+    try:
+        from core.tool_trace import current as _ambient_trace
+        ctx = _ambient_trace() or {}
+        trace_id = ctx.get('trace_id')
+        if task_id is None:
+            task_id = ctx.get('task_id')
+        output_sha256 = None
+        output_bytes = None
+        if output is not None:
+            text = output if isinstance(output, str) else str(output)
+            encoded = text.encode('utf-8', 'replace')
+            output_bytes = len(encoded)
+            output_sha256 = hashlib.sha256(encoded).hexdigest()
+        row = (time.time(), trace_id, task_id, agent_id, str(tool or ''),
+               1 if ok else 0, status, output_sha256, output_bytes,
+               (str(error)[:500] if error else None))
+        with _db() as conn:
+            conn.execute(_TOOL_RECEIPT_INSERT, row)
+    except Exception:
+        pass
 
 
 # Heuristic: map each decision prompt's instruction text to a coarse kind label.
