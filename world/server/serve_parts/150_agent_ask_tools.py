@@ -76,7 +76,7 @@ AGENT_ASK_TOOLS = [
                     'columns': {'type': 'array', 'items': {'type': 'string'},
                                 'description': 'select: column names or ["*"].'},
                     'where': {'type': 'array',
-                              'description': 'select: filters as objects {column, op (=, !=, <, <=, >, >=, LIKE), value}. ANDed together.'},
+                              'description': 'select: filters as objects {column, op (=, !=, <, <=, >, >=, LIKE), value}. ANDed together. Timestamp columns (ts, created_at) are epoch NUMBERS -- pass an integer epoch, never an ISO string.'},
                     'orderBy': {'type': 'string', 'description': 'select: column to order by.'},
                     'desc': {'type': 'boolean', 'description': 'select: true for descending order.'},
                     'limit': {'type': 'integer', 'description': 'select: max rows (default 50, cap 200).'},

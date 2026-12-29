@@ -295,6 +295,52 @@ def _library_search_matches(query, allowed=None, state=None, clearances=None):
                 snippet = ('...' if start > 0 else '') + content[start:end].replace('\n', ' ') + ('...' if end < len(content) else '')
             matches.append({'path': rel, 'snippet': snippet, 'modified': os.path.getmtime(full),
                            'size': len(content)})
+    # Multi-word fallback (2026-12-29, first auditor pass F3): the scan above
+    # matches the WHOLE query as one literal substring, so a natural
+    # multi-word query like "failure taxonomy six failure classes invariant"
+    # returns zero matches even when every word appears in the target file
+    # (the auditor could not find the failure taxonomy that dispatched it).
+    # When the phrase scan found nothing and the query has several words,
+    # retry per word: a file matching ANY term is a candidate, ranked the
+    # same way. Phrase matches still win when they exist -- this only fires
+    # on the zero-match path, so no existing behavior changes.
+    if not matches and ' ' in query_lower:
+        terms = [t for t in query_lower.split() if len(t) >= 3]
+        if terms:
+            for root, _dirs, filenames in os.walk(LIBRARY_DIR):
+                for fn in filenames:
+                    if fn.startswith('.'):
+                        continue
+                    full = os.path.join(root, fn)
+                    rel = os.path.relpath(full, LIBRARY_DIR)
+                    if not _scope_allows(allowed, _library_path_village(rel, state)):
+                        continue
+                    if clearances is not None:
+                        client_info = _library_path_client(rel)
+                        if client_info:
+                            clients, restricted_allow = clearances
+                            if client_info[0] not in clients:
+                                continue
+                            if client_info[1] and client_info[0] not in restricted_allow:
+                                continue
+                    if os.path.splitext(fn)[1].lower() in INGEST_IMAGE_EXTENSIONS:
+                        continue
+                    try:
+                        with open(full, 'r', errors='replace') as f:
+                            content = f.read(400_000)
+                    except OSError:
+                        continue
+                    low = content.lower()
+                    hit_term = next((t for t in terms if t in low or t in rel.lower()), None)
+                    if hit_term is None:
+                        continue
+                    idx = low.find(hit_term)
+                    start = max(0, idx - 80)
+                    end = min(len(content), idx + len(hit_term) + 80)
+                    snippet = ('...' if start > 0 else '') + content[start:end].replace('\n', ' ') + ('...' if end < len(content) else '')
+                    matches.append({'path': rel, 'snippet': snippet,
+                                    'modified': os.path.getmtime(full),
+                                    'size': len(content)})
     usage = _library_usage_read()
     now = time.time()
     matches.sort(key=lambda m: (-_library_trail_score(m['path'], usage, now), -m['modified']))

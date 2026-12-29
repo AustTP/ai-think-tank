@@ -278,6 +278,21 @@ def _db_records_where(conn, table, raw):
     return ' AND '.join(clauses), params
 
 
+def _read_records_error_hint(msg):
+    """Turn a raw bind/SQL error into one that names the fix (2026-12-29
+    auditor pass: an ISO string against an epoch column and a malformed
+    where term were the two real first-run errors)."""
+    if 'double precision' in msg or 'type numeric' in msg:
+        return (msg + " -- hint: timestamp columns (ts, created_at, "
+                "updated_at) are epoch numbers; pass an integer epoch like "
+                "1798570000, not an ISO string")
+    if 'boolean' in msg:
+        return (msg + " -- hint: each where entry must be "
+                "{column, op, value} comparing one real column; describe the "
+                "table first to see valid columns")
+    return msg
+
+
 def read_db_records(agent_id, args):
     """Read-only database access for EVERY agent (the auditor's microscope,
     2026-12-29). Unlike supervisor_db_records (chief-of-staff CRUD), this
@@ -335,8 +350,16 @@ def read_db_records(agent_id, args):
                     if (args or {}).get('desc'):
                         sql += ' DESC'
                 sql += ' LIMIT ?'
+                try:
+                    fetched = conn.execute(sql, (*params, limit)).fetchall()
+                except Exception as exc:
+                    # First-run ergonomics (2026-12-29 auditor pass): the two
+                    # real errors an agent hit were an ISO string bound to an
+                    # epoch column and a non-boolean AND term. Say the fix in
+                    # the error instead of making the agent rediscover it.
+                    return {'ok': False, 'error': _read_records_error_hint(str(exc))}
                 rows = [{k: _db_records_cell(v) for k, v in dict(row).items()}
-                        for row in conn.execute(sql, (*params, limit)).fetchall()]
+                        for row in fetched]
                 return {'ok': True, 'table': table, 'rows': rows,
                         'returned': len(rows), 'limit': limit}
             return {'error': 'read_db_records supports only tables/describe/select '

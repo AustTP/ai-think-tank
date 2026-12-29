@@ -86,6 +86,32 @@ class ReadDbRecords(unittest.TestCase):
         out = serve.read_db_records('lydia', {'op': 'drop_table', 'table': 'x'})
         self.assertIn('error', out)
 
+    def test_error_hint_names_the_fix(self):
+        # First auditor pass hit two real errors (PG): an ISO string against
+        # an epoch column, and a malformed where term. The surfaced error
+        # must name the fix, not just the PG internals. (SQLite binds both
+        # without error, so this tests the hint helper directly.)
+        from serve import _read_records_error_hint
+        out = _read_records_error_hint(
+            'invalid input syntax for type double precision: "2026-12-28T18:00:00Z"')
+        self.assertIn('epoch', out)
+        out = _read_records_error_hint(
+            'argument of AND must be type boolean, not type information_schema.sql_identifier')
+        self.assertIn('where entry', out)
+        self.assertEqual(_read_records_error_hint('unrelated'), 'unrelated')
+
+    def test_numeric_epoch_where_selects_rows(self):
+        with serve._db() as conn:
+            conn.execute(serve._TOOL_RECEIPT_INSERT,
+                         (1798570000.0, 'tr-a', 'task-1', 'lydia', 'search_library',
+                          1, 'ok', 'sha-a', 10, None))
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'tool_receipts',
+            'where': [{'column': 'ts', 'op': '>', 'value': 1798560000}],
+        })
+        self.assertTrue(out['ok'])
+        self.assertEqual(len(out['rows']), 1)
+
     def test_tool_is_offered_in_the_ask_toolbelt(self):
         names = {t['function']['name'] for t in serve.AGENT_ASK_TOOLS}
         self.assertIn('read_db_records', names)
