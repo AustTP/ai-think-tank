@@ -1,0 +1,100 @@
+"""The auditor's microscope: read_db_records exposes SELECT-only evidence
+reads (tool_receipts, action_log, ...) to every agent, with the secret-table
+deny-list intact and no write path at all.
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+import serve
+
+
+_TMP_DIR = None
+_PATCHER = None
+
+
+def setUpModule():
+    global _TMP_DIR, _PATCHER
+    _TMP_DIR = tempfile.mkdtemp(prefix='think tank-dbread-test-')
+    _PATCHER = unittest.mock.patch.multiple(
+        serve,
+        DB_PATH=os.path.join(_TMP_DIR, 'test.db'),
+        THINK_TANK_DIR=_TMP_DIR,
+        AGENTS_DIR=os.path.join(_TMP_DIR, 'agents'),
+        LIBRARY_DIR=os.path.join(_TMP_DIR, 'library'),
+        PASSPORT_PATH=os.path.join(_TMP_DIR, 'library', '.passport.json'),
+    )
+    _PATCHER.start()
+    serve.init_db()
+
+
+def tearDownModule():
+    _PATCHER.stop()
+    shutil.rmtree(_TMP_DIR, ignore_errors=True)
+
+
+class ReadDbRecords(unittest.TestCase):
+    def test_tables_lists_receipts_and_hides_secret_tables(self):
+        out = serve.read_db_records('lydia', {'op': 'tables'})
+        names = {t['table'] for t in out['tables']}
+        self.assertIn('tool_receipts', names)
+        self.assertIn('action_log', names)
+        self.assertNotIn('sessions', names)
+        self.assertNotIn('jev_grants', names)
+        self.assertNotIn('kv_state', names)
+
+    def test_select_reads_receipt_rows_with_where_and_cap(self):
+        # Seed a couple of receipts directly.
+        with serve._db() as conn:
+            conn.execute(serve._TOOL_RECEIPT_INSERT,
+                         (1.0, 'tr-a', 'task-1', 'lydia', 'search_library',
+                          1, 'ok', 'sha-a', 10, None))
+            conn.execute(serve._TOOL_RECEIPT_INSERT,
+                         (2.0, 'tr-b', 'task-2', 'lydia', 'self_edit',
+                          0, 'policy_denied', None, None, 'not approved'))
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'tool_receipts',
+            'where': [{'column': 'ok', 'op': '=', 'value': 0}],
+        })
+        self.assertTrue(out['ok'])
+        self.assertEqual(len(out['rows']), 1)
+        self.assertEqual(out['rows'][0]['tool'], 'self_edit')
+        self.assertEqual(out['rows'][0]['status'], 'policy_denied')
+
+    def test_write_ops_are_refused_by_design(self):
+        for op in ('insert', 'update', 'delete'):
+            out = serve.read_db_records('lydia', {
+                'op': op, 'table': 'tool_receipts',
+                'values': {'tool': 'x'}, 'where': [{'column': 'id', 'op': '=', 'value': 1}],
+            })
+            self.assertIn('error', out)
+            self.assertIn('no write path', out['error'])
+
+    def test_secret_table_select_is_refused(self):
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'sessions'})
+        self.assertIn('error', out)
+
+    def test_unknown_table_and_op_fail_clean(self):
+        out = serve.read_db_records('lydia', {'op': 'select', 'table': 'nope'})
+        self.assertIn('error', out)
+        out = serve.read_db_records('lydia', {'op': 'drop_table', 'table': 'x'})
+        self.assertIn('error', out)
+
+    def test_tool_is_offered_in_the_ask_toolbelt(self):
+        names = {t['function']['name'] for t in serve.AGENT_ASK_TOOLS}
+        self.assertIn('read_db_records', names)
+
+    def test_tool_is_research_tier_so_policy_allows_it_everywhere(self):
+        from core.tool_policy import task_tool_policy
+        policy = task_tool_policy({'taskType': 'report'})  # strictest lane
+        self.assertTrue(policy('read_db_records'))
+
+
+if __name__ == '__main__':
+    unittest.main()

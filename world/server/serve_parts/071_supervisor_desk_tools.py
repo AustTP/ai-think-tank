@@ -278,6 +278,80 @@ def _db_records_where(conn, table, raw):
     return ' AND '.join(clauses), params
 
 
+def read_db_records(agent_id, args):
+    """Read-only database access for EVERY agent (the auditor's microscope,
+    2026-12-29). Unlike supervisor_db_records (chief-of-staff CRUD), this
+    surface has no write path at all: ops are tables/describe/select, the
+    secret-table deny-list still applies, selects are parameterized with a
+    hard row cap, and every call is audit-logged. The failure taxonomy's
+    auditor pass (library/analysis/failure-taxonomy.md) needs exactly this:
+    tool_receipts, action_log, task_archive, work_queue -- evidence, not
+    state. The sim's single-writer rule is untouched: nothing here mutates."""
+    op = str((args or {}).get('op') or 'tables').strip().lower()
+    try:
+        with _db() as conn:
+            conn.row_factory = sqlite3.Row
+            if op == 'tables':
+                names = [row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    'ORDER BY name').fetchall()]
+                out = []
+                for name in names:
+                    if name in DB_RECORDS_DENY_TABLES:
+                        continue
+                    count = conn.execute(
+                        f'SELECT COUNT(*) FROM {_db_records_quote(name)}').fetchone()[0]
+                    out.append({'table': name, 'rows': count})
+                return {'ok': True, 'tables': out}
+            table = _db_records_table(conn, (args or {}).get('table'))
+            columns = _db_records_columns(conn, table)
+            column_names = {c['name'] for c in columns}
+            if op == 'describe':
+                return {'ok': True, 'table': table, 'columns': columns}
+            if op == 'select':
+                chosen = (args or {}).get('columns') or ['*']
+                if not isinstance(chosen, list) or not chosen:
+                    return {'error': 'columns must be a non-empty list'}
+                for name in chosen:
+                    if name != '*' and name not in column_names:
+                        return {'error': f'unknown column {name!r}'}
+                where_sql, params = _db_records_where(
+                    conn, table, (args or {}).get('where'))
+                order_by = (args or {}).get('orderBy')
+                if order_by and order_by not in column_names:
+                    return {'error': f'unknown orderBy column {order_by!r}'}
+                try:
+                    limit = int((args or {}).get('limit') or 50)
+                except (TypeError, ValueError):
+                    limit = 50
+                limit = max(1, min(limit, DB_RECORDS_MAX_ROWS))
+                sql = ('SELECT ' + ', '.join('*' if name == '*' else _db_records_quote(name)
+                                             for name in chosen)
+                       + f' FROM {_db_records_quote(table)}')
+                if where_sql:
+                    sql += ' WHERE ' + where_sql
+                if order_by:
+                    sql += ' ORDER BY ' + _db_records_quote(order_by)
+                    if (args or {}).get('desc'):
+                        sql += ' DESC'
+                sql += ' LIMIT ?'
+                rows = [{k: _db_records_cell(v) for k, v in dict(row).items()}
+                        for row in conn.execute(sql, (*params, limit)).fetchall()]
+                return {'ok': True, 'table': table, 'rows': rows,
+                        'returned': len(rows), 'limit': limit}
+            return {'error': 'read_db_records supports only tables/describe/select '
+                             'ops -- it is a read-only surface with no write path'}
+    except ValueError as exc:
+        return {'error': str(exc)}
+    finally:
+        try:
+            log_action(agent_id, 'read_db_records',
+                       {'op': op, 'table': (args or {}).get('table')},
+                       authorized=True)
+        except Exception:
+            pass
+
+
 def supervisor_db_records(agent_id, args):
     """Chief of staff only: read or modify records in the think tank database.
 

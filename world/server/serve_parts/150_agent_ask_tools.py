@@ -55,6 +55,39 @@ AGENT_ASK_TOOLS = [
     {
         'type': 'function',
         'function': {
+            'name': 'read_db_records',
+            'description': 'Read-only query over the think tank\'s own evidence '
+                           'tables: tool_receipts (one tamper-evident row per tool '
+                           'call: tool, ok, output sha256 + byte count), action_log '
+                           '(with trace_id joining each tool-loop round), task_archive, '
+                           'work_queue, and other non-secret tables. Ops: tables (list '
+                           'non-secret tables with row counts), describe (columns of one '
+                           'table), select (columns/where/orderBy/limit, hard 200-row '
+                           'cap). There is NO write path -- insert/update/delete are '
+                           'refused by design. Secret tables are refused. Use this to '
+                           'audit what actually happened instead of trusting prose: e.g. '
+                           'did the task\'s runs really write the artifact it claims.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'op': {'type': 'string', 'enum': ['tables', 'describe', 'select'],
+                           'description': 'tables = list tables + row counts; describe = columns of `table`; select = read rows.'},
+                    'table': {'type': 'string', 'description': 'Table name (describe/select ops).'},
+                    'columns': {'type': 'array', 'items': {'type': 'string'},
+                                'description': 'select: column names or ["*"].'},
+                    'where': {'type': 'array',
+                              'description': 'select: filters as objects {column, op (=, !=, <, <=, >, >=, LIKE), value}. ANDed together.'},
+                    'orderBy': {'type': 'string', 'description': 'select: column to order by.'},
+                    'desc': {'type': 'boolean', 'description': 'select: true for descending order.'},
+                    'limit': {'type': 'integer', 'description': 'select: max rows (default 50, cap 200).'},
+                },
+                'required': [],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
             'name': 'browse_page',
             'description': 'Fetch a real, specific web page for live/current information the '
                            'weather tool cannot cover (a stock quote, current news, a specific '

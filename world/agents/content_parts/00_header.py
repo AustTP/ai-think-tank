@@ -875,6 +875,8 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
             return backlog_tool(tool_name, args)
         if tool_name == 'db_records':
             return db_tool(tool_name, args)
+        if tool_name == 'read_db_records':
+            return _serve.read_db_records(agent_id, args)
         if tool_name == 'state_records':
             return state_tool(tool_name, args)
         if tool_name == 'activity_log':
