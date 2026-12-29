@@ -599,6 +599,21 @@ def _urlopen_with_resilience(req, timeout, max_attempts=3, base_delay=0.5):
         except urllib.error.HTTPError as e:
             last_exc = e
             if e.code not in _RETRYABLE_HTTP_CODES or attempt == max_attempts - 1:
+                # Stash the body before the stream is lost: _http_error_text
+                # consults read_body_text when the stream is already consumed,
+                # but the re-raise here used to discard it entirely, so a
+                # provider 400 surfaced as bare "HTTP Error 400: Bad Request"
+                # and every consumer (auto-close reasons, task notes) hid the
+                # actual cause -- which model, which error (live 2026-12-29,
+                # the auditor pass kept dying unnamed).
+                try:
+                    body_text = e.read().decode('utf-8', 'replace')
+                except Exception:
+                    body_text = ''
+                try:
+                    e.read_body_text = (body_text or '').strip()[:2000]
+                except Exception:
+                    pass
                 raise
         except (urllib.error.URLError, TimeoutError) as _net_err:
             last_exc = None
