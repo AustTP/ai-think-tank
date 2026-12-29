@@ -502,7 +502,12 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
         if tool_name == 'write_library_file':
             return library_write_tool(tool_name, args)
         if tool_name == 'read_db_records':
-            return _serve.read_db_records(agent_id, args)
+            # JSON-stringify: a raw dict in the transcript poisons the next
+            # model call ("messages[N].content must be a string ... got an
+            # object" -- live 2026-12-29, it killed auditor passes 6-10; the
+            # supervisor db executor has always wrapped this way).
+            import json as _json
+            return _json.dumps(_serve.read_db_records(agent_id, args), sort_keys=True)
         if tool_name in ('pulse_watch', 'read_pulse'):
             return execute_pulse_tool(agent_id, tool_name, args)
         if tool_name == 'publish_skill':

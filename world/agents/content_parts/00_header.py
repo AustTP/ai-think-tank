@@ -876,7 +876,12 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
         if tool_name == 'db_records':
             return db_tool(tool_name, args)
         if tool_name == 'read_db_records':
-            return _serve.read_db_records(agent_id, args)
+            # JSON-stringify: a raw dict in the transcript poisons the next
+            # model call ("messages[N].content must be a string ... got an
+            # object" -- live 2026-12-29, it killed auditor passes 6-10; the
+            # supervisor db executor has always wrapped this way).
+            import json as _json
+            return _json.dumps(_serve.read_db_records(agent_id, args), sort_keys=True)
         if tool_name == 'state_records':
             return state_tool(tool_name, args)
         if tool_name == 'activity_log':
