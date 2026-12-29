@@ -618,6 +618,17 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
         # result -- record an honest not-ok like the empty-investigation path
         # below does, and bail. (without this, a tripped circuit
         # breaker propagated out of the tool loop and blew up the whole task.)
+        # A raw HTTPError str()s to bare "HTTP Error 400: Bad Request"; the
+        # provider's actual error body rides the read_body_text stash set by
+        # the transport. Surface it -- an unnamed 400 sent three auditor
+        # passes to their deaths with no diagnosable cause (live 2026-12-29).
+        if hasattr(err, 'read_body_text') and getattr(err, 'read_body_text'):
+            err = f'{err}: {err.read_body_text[:400]}'
+        elif isinstance(err, Exception) and type(err).__name__ == 'HTTPError':
+            try:
+                err = f'{err}: {_serve._http_error_text(err)}'
+            except Exception:
+                pass
         _sim_module._store_content_result(task.get('id'), {
             'note': f'Spiked "{backlog}", but the investigation could not run (model call failed): {err}', 'ok': False,
             'infra': True,
