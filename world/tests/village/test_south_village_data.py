@@ -58,7 +58,7 @@ class SouthVillageData(unittest.TestCase):
         cell = south_grid['cell']
         for building in ('pressoffice', 'media', 'library', 'townhall',
                          'bank', 'postoffice', 'observatory',
-                         'weatherstation', 'house', 'phonebooth'):
+                         'atlas', 'house', 'phonebooth'):
             door = south_doors[building]
             self.assertGreaterEqual(door['x'], 0)
             self.assertGreaterEqual(door['y'], 0)
