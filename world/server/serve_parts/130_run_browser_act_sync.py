@@ -929,30 +929,47 @@ _PROVIDER_DIALING = {
     },
 }
 
-# Budget-aware provider pivot (operator, 2026-11-14; REWRITTEN by the
-# 2026-12-28 budget-window policy): Straitly is the ONLY main-band
-# transport -- OpenRouter serves the sublow and JEV lanes exclusively
-# (sublow rides its free routes and never spends; JEV keeps the operator's
-# deliberate chain via allow_provider_pivot=False, and its below-floor
-# degrade to the free pool / Straitly is unchanged). The gate is therefore
-# simply "Straitly can pay": when Straitly is dry, non-pivoted dials fall
-# back to OpenRouter and the normal pause/degrade machinery governs, so a
-# main-band call never dies while OpenRouter still has budget. The
-# OPENROUTER_PIVOT_FLOOR_USD knob ($5.0) now lives in the pick layer and
-# defines the sublow/JEV window top; the $0.10 watchdog floor is the
-# window bottom. Exemptions from the pivot:
+# Budget-aware provider pivot (operator, 2026-11-14; revised 2026-12-28,
+# generalized 2026-12-29): a paid pick moves to the FIRST leg in
+# _PIVOT_LEGS preference order that has budget and carries the model --
+# the code names no vendor. The budget-window policy survives as DATA:
+# straitly sits first in the preference order (today the only leg with a
+# synced catalog, hence the effective main-band transport), and
+# openrouter is the origin leg, never a pivot target -- it serves the
+# sublow and JEV lanes exclusively (sublow rides its free routes and
+# never spends; JEV keeps the operator's deliberate chain via
+# allow_provider_pivot=False, and its below-floor degrade to the free
+# pool is unchanged). The OPENROUTER_PIVOT_FLOOR_USD knob ($5.0) now
+# lives in the pick layer and defines the sublow/JEV window top; the
+# $0.10 watchdog floor is the window bottom. Exemptions from the pivot:
 #   * the JEV decisions lane -- allow_provider_pivot=False (unchanged).
 #   * the sublow band -- never spends (see _sublow_tier_slug).
 #   * free routes and custom endpoints -- structurally exempt.
-# The pivot is runtime dialing only: model_tiers rows stay untouched, so the
-# spend-cap accrual, pool cap, and budget probes decide per call.
+# The pivot is runtime dialing only: model_tiers rows stay untouched, so
+# the spend-cap accrual, pool cap, and budget probes decide per call.
 OPENROUTER_PIVOT_FLOOR_USD = float(
     _load_env().get('OPENROUTER_PIVOT_FLOOR_USD', '5.0') or 5.0)
-_PROVIDER_BUDGET_CACHE = {'openrouter': {'at': 0.0, 'remaining': None},
-                          'straitly': {'at': 0.0, 'remaining': None}}
+# Legs the paid pivot may land on, in preference order: every member of
+# DIALING_PROVIDERS except the origin transport. A leg is skipped unless
+# it has budget AND carries the model in its synced catalog, so a leg
+# without a catalog (or funding) is inert until the operator provisions
+# it -- adding one needs no further code.
+_PIVOT_LEGS = tuple(
+    p for p in DIALING_PROVIDERS if p != DEFAULT_DIALING_PROVIDER)
+# Prepaid balance endpoints per leg (2026-11-28 note: only OpenRouter and
+# Straitly expose a readable credits endpoint today; a leg without an
+# entry here reads as an unreadable balance and every budget gate fails
+# open for it -- the spend caps stay the disaster brake).
+_PROVIDER_CREDITS = {
+    'openrouter': {'url': 'https://openrouter.ai/api/v1/credits',
+                   'api_key_env': 'OPENROUTER_API_KEY'},
+    'straitly': {'url': 'https://api.straitly.ai/api/v1/credits',
+                 'api_key_env': 'STRAITLY_API_KEY'},
+}
+_PROVIDER_BUDGET_CACHE = {}
 _PROVIDER_BUDGET_TTL_S = 300.0
-_STRAITLY_CATALOG_CACHE = {'at': 0.0, 'rows': None}
-_STRAITLY_CATALOG_TTL_S = 600.0
+_LEG_CATALOG_TTL_S = 600.0
+_LEG_CATALOG_CACHE = {}
 
 
 def _provider_remaining_usd(name):
@@ -965,13 +982,10 @@ def _provider_remaining_usd(name):
     cached = _PROVIDER_BUDGET_CACHE.get(name)
     if cached and (now - cached['at']) < _PROVIDER_BUDGET_TTL_S:
         return cached['remaining']
-    hosts = {'openrouter': 'https://openrouter.ai/api/v1/credits',
-             'straitly': 'https://api.straitly.ai/api/v1/credits'}
-    env_keys = {'openrouter': 'OPENROUTER_API_KEY',
-                'straitly': 'STRAITLY_API_KEY'}
+    entry = _PROVIDER_CREDITS.get(name) or {}
     remaining = None
-    host = hosts.get(name)
-    key = (_load_env().get(env_keys.get(name, '')) or '').strip()
+    host = entry.get('url')
+    key = (_load_env().get(entry.get('api_key_env', '')) or '').strip()
     if host and key:
         try:
             req = urllib.request.Request(
@@ -1044,27 +1058,28 @@ def _provider_balance_exhausted(provider):
     return remaining <= OPENROUTER_PIVOT_FLOOR_USD
 
 
-def _straitly_has_budget():
-    """Straitly may take the pivoted call: neither local disaster cap has
+def _leg_has_budget(name):
+    """Leg `name` may take a pivoted call: neither local disaster cap has
     tripped, and its live balance -- when readable -- is above zero."""
-    if _provider_cap_exceeded('straitly') or _model_pool_cap_exceeded():
+    if _provider_cap_exceeded(name) or _model_pool_cap_exceeded():
         return False
-    remaining = _provider_remaining_usd('straitly')
+    remaining = _provider_remaining_usd(name)
     return remaining is None or remaining > 0.0
 
 
-def _straitly_catalog_rows():
-    """(model_id, price_per_m) rows Straitly's synced catalog carries, cached
-    ten minutes -- the pivot picks from THIS list only, never from OpenRouter's."""
+def _leg_catalog_rows(name):
+    """(model_id, price_per_m) rows leg `name`'s synced catalog carries,
+    cached ten minutes -- a pivot picks from THIS list only, never from
+    the origin transport's catalog."""
     now = time.time()
-    cached = _STRAITLY_CATALOG_CACHE
-    if cached['rows'] is not None and (now - cached['at']) < _STRAITLY_CATALOG_TTL_S:
+    cached = _LEG_CATALOG_CACHE.get(name) or {'at': 0.0, 'rows': None}
+    if cached['rows'] is not None and (now - cached['at']) < _LEG_CATALOG_TTL_S:
         return cached['rows']
     try:
         with _db() as conn:
             rows = conn.execute(
                 'SELECT model_id, price_per_m FROM model_provider_catalog '
-                "WHERE provider = 'straitly'").fetchall()
+                'WHERE provider = ?', (name,)).fetchall()
         catalog = {}
         for row in rows:
             mid = str(row[0])
@@ -1075,16 +1090,17 @@ def _straitly_catalog_rows():
         cached['rows'] = sorted(catalog.items())
     except Exception:
         cached['rows'] = cached['rows'] or []
+    _LEG_CATALOG_CACHE[name] = cached
     return cached['rows']
 
 
-def _straitly_pick_for(model, ceiling_price):
-    """The Straitly catalog model for a pivoted call: the exact slug first,
+def _leg_pick_for(name, model, ceiling_price):
+    """Leg `name`'s catalog model for a pivoted call: the exact slug first,
     then the same model family (publisher relay + quantization suffixes are
     noise -- the same normalizer the free pool aligns with), then the
     best-scored carried model at or under the original pick's price ceiling
     (2x drift allowed; a quality collapse is not). None when nothing fits."""
-    rows = _straitly_catalog_rows()
+    rows = _leg_catalog_rows(name)
     ids = dict(rows)
     if model in ids:
         return model
@@ -1122,22 +1138,22 @@ def _straitly_pick_for(model, ceiling_price):
 def _credits_pivot_when_free_gone(model, paused_provider):
     """Operator directive (2026-12-24): when the free-pool degrade finds
     no healthy route AND the call's own provider is credits-dry, pivot the
-    call to Straitly when it has budget -- a funded paid answer beats a
-    parked card (the parable-of-talents rule: capital deployed, not
-    buried). Returns (model, provider_spec, is_custom) or None. Straitly
-    pausing itself changes nothing (its own state gates the same way)."""
-    if paused_provider == 'straitly':
-        return None
-    pivot = _straitly_pivot_provider(model)
+    call to the first funded leg that carries it -- a funded paid answer
+    beats a parked card (the parable-of-talents rule: capital deployed,
+    not buried). Returns (model, provider_spec, is_custom) or None. The
+    leg that just proved dry is excluded from the search."""
+    pivot = _leg_pivot_provider(model, exclude=(paused_provider,))
     if not pivot:
         return None
     return pivot['model'], pivot, True
 
 
-def _straitly_pivot_provider(model):
-    """The Straitly dial spec for a paid pick whose provider is out of
-    budget, or None when no pivot applies: no carried model, Straitly out of
-    budget, or the sublow band (which never spends)."""
+def _leg_pivot_provider(model, exclude=()):
+    """The dial spec of the FIRST pivot leg, in preference order, that has
+    budget and carries `model` -- or None when no leg applies: the sublow
+    band (which never spends), every leg out of budget, or no carried
+    model anywhere. `exclude` drops legs that just proved dry upstream
+    (the credits-pivot path passes the paused provider)."""
     band, ceiling = None, 0.0
     try:
         with _db() as conn:
@@ -1150,12 +1166,15 @@ def _straitly_pivot_provider(model):
         pass
     if band == 'sublow':
         return None  # operator directive 2026-11-14: sublow never spends
-    if not _straitly_has_budget():
-        return None
-    pick = _straitly_pick_for(model, ceiling * 2.0 if ceiling else 0.0)
-    if not pick:
-        return None
-    return _provider_dialing_spec(pick, 'straitly')
+    for name in _PIVOT_LEGS:
+        if name in exclude:
+            continue
+        if not _leg_has_budget(name):
+            continue
+        pick = _leg_pick_for(name, model, ceiling * 2.0 if ceiling else 0.0)
+        if pick:
+            return _provider_dialing_spec(pick, name)
+    return None
 
 
 def _serving_provider(provider):
@@ -1803,22 +1822,21 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     free_route = bool(provider and provider.get('free'))
     _pre_pivot_model = None
     # Budget-aware provider pivot (operator, 2026-11-14; revised
-    # 2026-12-28): a paid pick pivots to Straitly whenever Straitly has
-    # budget (its own readable balance above zero, caps untripped) --
-    # Straitly is the main band's only paid transport. Runs BEFORE the
-    # free-pool degrade: band-quality work continues on the funded
-    # account, and the free pool stays the answer when Straitly has
-    # nothing to carry.
-    if not is_custom and not free_route and allow_provider_pivot \
-            and _straitly_has_budget():
-        pivot = _straitly_pivot_provider(model)
+    # 2026-12-28, generalized 2026-12-29): a paid pick moves to the first
+    # leg in preference order with budget that carries the model. Runs
+    # BEFORE the free-pool degrade: band-quality work continues on a
+    # funded leg, and the free pool stays the answer when no leg can
+    # carry the model.
+    if not is_custom and not free_route and allow_provider_pivot:
+        pivot = _leg_pivot_provider(model)
         if pivot is not None:
-            print(f'[tier-pivot] {model} -> straitly:{pivot["model"]} '
-                  '(Straitly has budget; operator, 2026-12-28)', flush=True)
+            print(f'[tier-pivot] {model} -> {pivot["provider"]}:'
+                  f'{pivot["model"]} (leg budget ok; operator, 2026-12-28)',
+                  flush=True)
             try:
                 log_action('system', 'provider_pivot',
                            {'from': model, 'to': pivot['model'],
-                            'provider': 'straitly'}, authorized=True)
+                            'provider': pivot['provider']}, authorized=True)
             except Exception:
                 pass  # the pivot itself must not fail the call
             # The free-pool safety net matches the ORIGINAL band's pick
@@ -1869,7 +1887,8 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
             if pivot is not None:
                 model, provider, is_custom = pivot
                 print(f'[credits-pivot] free pool down and '
-                      f'{_paused_provider} dry -> straitly:{model}',
+                      f'{_paused_provider} dry -> '
+                      f'{(provider or {}).get("provider")}:{model}',
                       flush=True)
             else:
                 raise OpenRouterCreditsPaused(
@@ -2165,16 +2184,16 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
     # Budget-aware provider pivot, same placement and rationale as the plain
     # call above (operator, 2026-11-14): paid work moves to the funded
     # account before the free-pool degrade gets a turn.
-    if not is_custom and not free_route and allow_provider_pivot \
-            and _straitly_has_budget():
-        pivot = _straitly_pivot_provider(model)
+    if not is_custom and not free_route and allow_provider_pivot:
+        pivot = _leg_pivot_provider(model)
         if pivot is not None:
-            print(f'[tier-pivot] {model} -> straitly:{pivot["model"]} '
-                  '(Straitly has budget; operator, 2026-12-28)', flush=True)
+            print(f'[tier-pivot] {model} -> {pivot["provider"]}:'
+                  f'{pivot["model"]} (leg budget ok; operator, 2026-12-28)',
+                  flush=True)
             try:
                 log_action('system', 'provider_pivot',
                            {'from': model, 'to': pivot['model'],
-                            'provider': 'straitly'}, authorized=True)
+                            'provider': pivot['provider']}, authorized=True)
             except Exception:
                 pass  # the pivot itself must not fail the call
             model = pivot['model']
@@ -2206,7 +2225,8 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
             if pivot is not None:
                 model, provider, is_custom = pivot
                 print(f'[credits-pivot] free pool down and '
-                      f'{_paused_provider} dry -> straitly:{model}',
+                      f'{_paused_provider} dry -> '
+                      f'{(provider or {}).get("provider")}:{model}',
                       flush=True)
             else:
                 raise OpenRouterCreditsPaused(
