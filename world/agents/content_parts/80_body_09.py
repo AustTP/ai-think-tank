@@ -501,6 +501,8 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
             return activity_log_tool(tool_name, args)
         if tool_name == 'write_library_file':
             return library_write_tool(tool_name, args)
+        if tool_name == 'read_db_records':
+            return _serve.read_db_records(agent_id, args)
         if tool_name in ('pulse_watch', 'read_pulse'):
             return execute_pulse_tool(agent_id, tool_name, args)
         if tool_name == 'publish_skill':

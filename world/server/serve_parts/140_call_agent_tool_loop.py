@@ -527,6 +527,21 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
         _trace_token = _bind_round(_mint_trace_id(), task_id)
     except Exception:
         _trace_token = None
+    # Offer-side receipt (Class 2 of the failure taxonomy): a run graded on
+    # what it did must also record what it COULD do. One row per run, before
+    # the first model call; the trace joins it to every receipt this run
+    # writes. Without this, toolbelt starvation (an auditor dispatched with
+    # one tool) is indistinguishable from a model that chose not to work.
+    try:
+        _offered = sorted({
+            str((t.get('function') or {}).get('name') or '')
+            for t in (tools or []) if isinstance(t, dict)} - {''})
+        log_action('system', 'tools_offered',
+                   {'taskId': task_id, 'service': service,
+                    'count': len(_offered), 'tools': _offered[:60]},
+                   authorized=True)
+    except Exception:
+        pass
     try:
         return _call_agent_tool_loop_inner(
             model, messages, tools, execute_tool,

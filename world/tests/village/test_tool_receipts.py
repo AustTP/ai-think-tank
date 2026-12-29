@@ -9,6 +9,7 @@ mocked/sandboxed. Verifies that one run of _call_agent_tool_loop
     run, and
 (4) joins nested loops in the same round to ONE trace id.
 """
+import json
 import os
 import shutil
 import sqlite3
@@ -204,6 +205,40 @@ class ToolReceipts(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertNotEqual(rows[0][1], rows[1][1])
         self.assertTrue(box['rows'][0][1].startswith('tr-'))
+
+    def test_run_logs_its_offered_toolbelt_once(self):
+        # Class 2 (toolbelt starvation) needs the OFFERED set on record, not
+        # just executed calls: one tools_offered row per run, joined by the
+        # run's trace.
+        def executor(name, args):
+            return 'ok'
+
+        tools = [{'type': 'function', 'function': {'name': 'search_library'}},
+                 {'type': 'function', 'function': {'name': 'read_db_records'}}]
+        turns = {'n': 0}
+
+        def fake_post(model, messages, tools=None, max_tokens=None, tool_choice=None):
+            turns['n'] += 1
+            if turns['n'] == 1:
+                return {'choices': [{'message': {'role': 'assistant', 'content': 'done.'}}]}
+            raise AssertionError('only one model turn expected')
+
+        with unittest.mock.patch.object(serve, '_post_openrouter_raw', side_effect=fake_post):
+            serve._call_agent_tool_loop(
+                'test-model', [{'role': 'user', 'content': 'go'}], tools, executor,
+                max_iterations=3, task_id='task-500')
+        conn = sqlite3.connect(serve.DB_PATH)
+        try:
+            row = conn.execute(
+                "SELECT trace_id, details FROM action_log WHERE action='tools_offered' "
+                'ORDER BY id DESC LIMIT 1').fetchone()
+        finally:
+            conn.close()
+        self.assertTrue(row and row[0].startswith('tr-'))
+        details = json.loads(row[1])
+        self.assertEqual(details['count'], 2)
+        self.assertEqual(details['tools'], ['read_db_records', 'search_library'])
+        self.assertEqual(details['taskId'], 'task-500')
 
     def test_action_log_rows_inside_the_run_carry_the_ambient_trace(self):
         def executor(name, args):
