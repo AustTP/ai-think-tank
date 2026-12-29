@@ -244,6 +244,10 @@ class EnginePassTests(unittest.TestCase):
         self.assertIn('world/realrail.py', ins)
         self.assertIn('RESUME', ins)
         self.assertIn('reportPath', ins)
+        # The re-issue carries reissueOf: the twin-dedup must never count the
+        # dead card as an open twin and swallow the re-mint (prog-3, live
+        # 2026-12-29: blocked card starved the piece until the grace window).
+        self.assertEqual(items[0].get('reissueOf'), 'task-a')
         # A death with no artifacts names that fact instead.
         st['tasks']['task-a'].pop('stagedWorkspace')
         st['tasks']['task-a'].pop('writtenPy')

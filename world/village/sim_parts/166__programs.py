@@ -404,6 +404,15 @@ def _programs_pass(state, now_ms=None):
                     # named owner resolved; a teamless piece must round-robin
                     # instead of waiting forever on a null pin.
                     'directedTo': bool(directors.get(piece.get('teamId'))),
+                    # reissueOf marks the SAME work continuing (operator,
+                    # 2026-12-29, prog-3): without it the card-dedup twin
+                    # check counts the dead card itself as an open twin and
+                    # swallows every re-mint -- a blocked piece card held its
+                    # title and starved the program until the 2h blocked-dedup
+                    # grace expired. Same contract as the stale sweep and the
+                    # park promotion: the twin check must never strand a
+                    # re-issue of a card this roll-up itself declared dead.
+                    'reissueOf': _tid,
                 })
             if items:
                 minted += queue_work(state, items)
