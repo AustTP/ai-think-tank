@@ -208,6 +208,21 @@ def _dispatch_content_work_inner(executor, state, agent_id, task, now):
         except Exception:
             pass
         try:
+            # Pass 16b follow-up: stamp the run's agent + task into the
+            # ambient trace at THREAD ENTRY, before the router's hybrid
+            # pre-pass -- that pre-pass is a real model call whose circuit
+            # rows stayed agent_id=null because nothing had bound a trace
+            # yet (raw Thread: no contextvar inheritance; the tool loop's
+            # own bind happens later). With the stamp, every model call in
+            # this thread (pre-pass, executor, escalation observer) is
+            # attributable; the tool loop's bind_round joins this trace
+            # instead of forking, which is the intended nested-run shape.
+            from core.tool_trace import (mint_trace_id as _mint_trace,
+                                         set_current as _set_trace)
+            _set_trace(_mint_trace(), task_id=task_id, agent_id=agent_id)
+        except Exception:
+            pass
+        try:
             # A run that STARTED is alive: stamp the heartbeat at thread
             # entry, before the router's hybrid pre-pass -- that pre-pass is
             # a real model call that can sit in free-pool retry for minutes
