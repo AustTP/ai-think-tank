@@ -258,7 +258,7 @@ def _db_records_where(conn, table, raw):
     columns = {c['name'] for c in _db_records_columns(conn, table)}
     items = []
     if isinstance(raw, dict):
-        items = [(str(k), '=', v) for k, v in raw.items()]
+        items = [(str(k), '=', v, None) for k, v in raw.items()]
     elif isinstance(raw, list):
         for entry in raw:
             if not isinstance(entry, dict):
@@ -271,11 +271,12 @@ def _db_records_where(conn, table, raw):
                 # json_extract (SQLite).
                 items.append(('__json__:' + str(entry.get('jsonField')),
                               str(entry.get('op') or '=').upper(),
-                              entry.get('value')))
+                              entry.get('value'), None))
             else:
                 items.append((str(entry.get('column') or ''),
                               str(entry.get('op') or '=').upper(),
-                              entry.get('value')))
+                              entry.get('value'),
+                              entry.get('cast')))
     elif raw:
         raise ValueError('where must be an object or a list')
     clauses = []
@@ -286,7 +287,7 @@ def _db_records_where(conn, table, raw):
         is_pg = _dbm.is_postgres()
     except Exception:
         is_pg = False
-    for column, op, value in items:
+    for column, op, value, cast in items:
         if column.startswith('__json__:'):
             if 'blob' not in columns:
                 raise ValueError(f'{table!r} has no blob column; jsonField '
@@ -333,7 +334,22 @@ def _db_records_where(conn, table, raw):
             raise ValueError(f'unknown column {column!r}')
         if op not in DB_RECORDS_WHERE_OPS:
             raise ValueError(f'unsupported operator {op!r}')
-        clauses.append(f'{_db_records_quote(column)} {op} ?')
+        # Card A (auditor pass 15): grade_outcomes.grade and other TEXT
+        # columns that hold numbers cannot take numeric comparisons on PG
+        # ('operator does not exist: text < integer'). An explicit
+        # {"cast": "numeric"} casts the column side so below-floor sweeps
+        # work; values stay bound as-is.
+        if cast:
+            if str(cast).lower() not in ('numeric',):
+                raise ValueError(f'unsupported cast {cast!r} (numeric only)')
+            if is_pg:
+                clauses.append(
+                    f'CAST({_db_records_quote(column)} AS numeric) {op} ?')
+            else:
+                clauses.append(
+                    f'CAST({_db_records_quote(column)} AS REAL) {op} ?')
+        else:
+            clauses.append(f'{_db_records_quote(column)} {op} ?')
         params.append(value)
     return ' AND '.join(clauses), params
 

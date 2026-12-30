@@ -205,6 +205,49 @@ class ReadDbRecords(unittest.TestCase):
         self.assertTrue(out['ok'], out.get('error'))
         self.assertNotIn('task-9004', [r['id'] for r in out['rows']])
 
+    def test_where_cast_numeric_on_text_grade_column(self):
+        # Card A (auditor pass 15): grade_outcomes.grade is TEXT; a numeric
+        # comparison needs an explicit {"cast":"numeric"} entry. Mimic the
+        # schema with a TEXT grade column.
+        with serve._db() as conn:
+            conn.execute('CREATE TABLE cast_probe (id TEXT, grade TEXT)')
+            for tid, grade in (('c-low', '0'), ('c-mid', '3'),
+                               ('c-high', '9'), ('c-frac', '1.5'),
+                               ('c-ten', '10')):
+                conn.execute('INSERT INTO cast_probe (id, grade) VALUES (?, ?)',
+                             (tid, grade))
+        try:
+            out = serve.read_db_records('lydia', {
+                'op': 'select', 'table': 'cast_probe',
+                'where': [{'column': 'grade', 'op': '<', 'value': 2,
+                           'cast': 'numeric'}],
+                'orderBy': 'grade',
+            })
+            self.assertTrue(out['ok'], out.get('error'))
+            self.assertEqual([r['id'] for r in out['rows']],
+                             ['c-low', 'c-frac'])
+            # Without the cast the compare is wrong on every dialect: PG
+            # raises 'text < integer'; SQLite (TEXT column affinity) coerces
+            # the literal to text and string-orders, so '10' < '2' matches.
+            out = serve.read_db_records('lydia', {
+                'op': 'select', 'table': 'cast_probe',
+                'where': [{'column': 'grade', 'op': '<', 'value': 2}],
+            })
+            self.assertIn('c-ten', [r['id'] for r in out['rows']])
+        finally:
+            with serve._db() as conn:
+                conn.execute('DROP TABLE cast_probe')
+        # cast_probe was never deny-listed; nothing to restore.
+
+    def test_where_cast_rejects_unknown_cast(self):
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'tool_receipts',
+            'where': [{'column': 'ts', 'op': '>', 'value': 1,
+                       'cast': 'blob'}],
+        })
+        self.assertFalse(out.get('ok'))
+        self.assertIn('unsupported cast', out.get('error', ''))
+
     def test_page_cap_hit_carries_continuation_hint(self):
         # F2 (auditor pass 14): a full page looked like the whole table and
         # no cursor existed. The response now says how to sweep the rest.

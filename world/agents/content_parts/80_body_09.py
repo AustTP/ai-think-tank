@@ -842,11 +842,31 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
         _already_written = False
     if not _already_written:
         with _sim_module.content_heartbeat_keepalive(task.get('id')):
-            _serve._http_json('POST', base, '/api/library/file',
-                       {'agentId': agent_id,
-                        'path': library_path,
-                        'content': f'# Spike: {backlog}\n\nBy: {name}\n\n{finding}\n',
-                        'source': 'firsthand'}, key)
+            # Card D (auditor pass 15): this machinery-side filing was the
+            # ONLY deliverable write for most done tasks and it left no
+            # receipt, so a done task's own receipts could not attest its
+            # deliverable. The filing is a tool call in every way that
+            # matters -- receipt it like one.
+            _machinery_ok, _machinery_err = True, None
+            try:
+                _serve._http_json('POST', base, '/api/library/file',
+                           {'agentId': agent_id,
+                            'path': library_path,
+                            'content': f'# Spike: {backlog}\n\nBy: {name}\n\n{finding}\n',
+                            'source': 'firsthand'}, key)
+            except Exception as _machinery_exc:
+                _machinery_ok, _machinery_err = False, str(_machinery_exc)
+                raise
+            finally:
+                try:
+                    _serve.write_tool_receipt(
+                        'machinery_report_file', ok=_machinery_ok,
+                        task_id=task.get('id'), agent_id=agent_id,
+                        status='ok' if _machinery_ok else 'raised',
+                        output=f'filed {library_path}' if _machinery_ok else None,
+                        error=_machinery_err)
+                except Exception:
+                    pass
     # Data-minimization audit finding (Hermes Town comparison):
     # this was the ONE content executor (of 13) that duplicated the FULL
     # finding text into the task note -- which _apply_content_result (sim.py)
