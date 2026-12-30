@@ -786,6 +786,51 @@ class ContentResult(SimIsolation):
         self.assertEqual(sim._fix_chain_depth('Fix: ship it'), 0)
         self.assertEqual(sim._fix_chain_depth(None), 0)
 
+    def test_fix_chain_depth_walks_reviewof_lineage(self):
+        # Card C (auditor pass 16b): a 4-generation chain whose titles quote
+        # the problem text ('Fix: The probe failed identically ...') read
+        # depth 0 forever. The lineage walk counts non-review ancestors.
+        state = {'tasks': {
+            'task-1': {'id': 'task-1', 'taskType': 'spike'},          # root
+            'task-2': {'id': 'task-2', 'taskType': 'spike',
+                       'reviewOf': 'task-1'},                          # gen 1
+            'task-3': {'id': 'task-3', 'taskType': 'spike',
+                       'reviewOf': 'task-2'},                          # gen 2
+        }}
+        qf = {'title': 'Fix: The probe failed identically',
+              'reviewOf': 'task-3'}
+        self.assertEqual(sim._fix_chain_depth_structural(state, qf['title'],
+                                                         review_of='task-3'),
+                         3)
+
+    def test_fix_chain_depth_lineage_skips_review_hops(self):
+        state = {'tasks': {
+            'task-1': {'id': 'task-1', 'taskType': 'spike'},
+            'task-2': {'id': 'task-2', 'taskType': 'spike',
+                       'reviewOf': 'task-1'},
+            'task-3': {'id': 'task-3', 'taskType': 'review',
+                       'reviewOf': 'task-2'},
+        }}
+        self.assertEqual(sim._fix_chain_depth_structural(
+            state, 'Fix: same problem again', review_of='task-3'), 2)
+
+    def test_fix_chain_depth_counts_repeated_fix_prefixes(self):
+        # Executor-minted chains nest 'Fix: ' prefixes; no reviewOf link.
+        self.assertEqual(sim._fix_chain_depth_structural(
+            {}, 'Fix: Fix: Fix: Fix: The probe failed identically'), 4)
+        self.assertEqual(sim._fix_chain_depth_structural(
+            {}, 'Fix: The probe failed identically'), 1)
+
+    def test_fix_chain_depth_takes_the_largest_reading(self):
+        state = {'tasks': {
+            'task-1': {'id': 'task-1', 'taskType': 'spike'},
+        }}
+        # Lineage says 1; the classic marker title says 2 -> 2.
+        self.assertEqual(sim._fix_chain_depth_structural(
+            state, 'Fix issues found in review testing of "'
+                   'Fix issues found in review of X"', review_of='task-1'),
+            2)
+
     def test_queue_fix_chain_cap_stops_the_fourth_generation(self):
         # Three nested generations still queue; a 4th-generation title is
         # suppressed as machinery talking to itself (nora's board read,

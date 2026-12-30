@@ -940,9 +940,15 @@ _CHANGE_LANE_ANOM_FAMILIES = {
     ),  # >= 2
     'gateRejections': ('quality_gate_reject',),        # >= 8
     'chainAutoCloses': ('task_auto_closed',),          # >= 20
+    # Pass 16b (auditor lydia, task-48248): the refusal-spawn storm runs
+    # entirely outside the detector -- 8 task_completion_refused in the
+    # storm hour while every counted family sat at baseline, so the
+    # director chain never heard about it. Baseline is ~1-4/hour (72h
+    # sample); real storms hit 9 (12-30 01:00) and 23 (12-28 14:00).
+    'gateRefusals': ('task_completion_refused',),      # >= 6
 }
 _CHANGE_LANE_ANOM_THRESHOLDS = {'laneFailures': 2, 'gateRejections': 8,
-                                'chainAutoCloses': 20}
+                                'chainAutoCloses': 20, 'gateRefusals': 6}
 
 
 def _change_lane_anomaly_check(force=False):

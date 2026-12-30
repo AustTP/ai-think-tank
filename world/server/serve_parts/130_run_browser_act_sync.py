@@ -700,6 +700,21 @@ def peek_model_circuit_broken(model_slug):
         return time.time() < state['open_until']  # OPEN only while cooling
 
 
+def _dial_agent_ctx():
+    # Pass 16b: model_circuit_broken/recovered and api_key_auth_failure rows
+    # carried agent_id=null because the breaker is global and knew nothing
+    # about the caller. Every production model-call path (spike, supervisor,
+    # ask) binds the run's agent into the ambient trace (core.tool_trace)
+    # before dialing, so read it here; readiness probes run unbound and
+    # stay null by design.
+    try:
+        from core.tool_trace import current as _ambient
+        agent = (_ambient() or {}).get('agent_id')
+        return {'agent_id': agent} if agent else {}
+    except Exception:
+        return {}
+
+
 def record_model_result(model_slug, success):
     """Feed a call outcome back. In HALF_OPEN a probe SUCCESS closes the circuit
     (memory refreshed), a probe FAILURE re-opens it with a fresh cooldown."""
@@ -711,7 +726,8 @@ def record_model_result(model_slug, success):
                 state['consecutive_failures'] = 0
                 state['open_until'] = 0
                 state['probing'] = False
-                log_action(None, 'model_circuit_recovered', {'model': model_slug})
+                log_action(None, 'model_circuit_recovered',
+                           {'model': model_slug, **_dial_agent_ctx()})
             else:
                 # CLOSED path: a success clears the failure streak.
                 state['consecutive_failures'] = 0
@@ -729,7 +745,9 @@ def record_model_result(model_slug, success):
                         and model_slug.startswith('@freepool:')
                         else CIRCUIT_BREAKER_COOLDOWN_S)
             state['open_until'] = time.time() + cooldown
-            log_action(None, 'model_circuit_broken', {'model': model_slug, 'cooldown_s': cooldown})
+            log_action(None, 'model_circuit_broken',
+                       {'model': model_slug, 'cooldown_s': cooldown,
+                        **_dial_agent_ctx()})
 
 
 # API-key auth-health tracker: per-service consecutive auth failures, with
@@ -798,7 +816,8 @@ def _note_api_key_failure(service, status_code):
             entry['blocked_until'] = time.time() + API_KEY_AUTH_COOLDOWN_S
     try:
         log_action(None, 'api_key_auth_failure',
-                   {'service': service, 'status': int(status_code), 'probe_failed': was_probing})
+                   {'service': service, 'status': int(status_code),
+                    'probe_failed': was_probing, **_dial_agent_ctx()})
     except Exception:
         pass
 

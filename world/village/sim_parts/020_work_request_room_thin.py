@@ -904,6 +904,40 @@ def _fix_chain_depth(title):
     return len(_FIX_CHAIN_MARKER_RE.findall(str(title or '')))
 
 
+def _fix_chain_depth_structural(state, title, review_of=None):
+    # Card C (auditor pass 16b, task-48248): the marker regex only matches
+    # the gate send-back title format ('Fix issues found in review testing
+    # of ...'), but executor-minted fix cards title by quoting the problem
+    # ('Fix: The probe failed identically ...'), so a 4-generation family
+    # read depth 0 at every hop and the depth-3 cap never fired. Depth now
+    # ALSO walks the reviewOf lineage through live state (each non-review
+    # ancestor work card is one generation) and counts repeated leading
+    # 'Fix: ' prefixes (the executor's own generation marker); the largest
+    # of the three readings wins.
+    depth_lineage = 0
+    seen = set()
+    tasks = state.get('tasks') or {}
+    parent = review_of
+    while parent and parent not in seen:
+        seen.add(parent)
+        row = tasks.get(parent) or {}
+        if row.get('taskType') in ('review', 'qa'):
+            # A review hop quotes the card under review; it is not a fix
+            # generation. Keep walking past it.
+            parent = row.get('reviewOf')
+            continue
+        depth_lineage += 1
+        parent = row.get('reviewOf')
+    depth_prefix = 0
+    stripped = str(title or '').strip()
+    while stripped.startswith('Fix: '):
+        depth_prefix += 1
+        stripped = stripped[len('Fix: '):].strip()
+    return max(depth_lineage,
+               _fix_chain_depth(title),
+               depth_prefix)
+
+
 def _apply_queue_fix(state, task, qf, now_ms=None):
     """Enqueue one executor-requested fix card under the review-fix guards:
     one open fix per gate parent, the pattern freeze, the repair-loop stop,
@@ -934,7 +968,8 @@ def _apply_queue_fix(state, task, qf, now_ms=None):
         # reviewed card, so one marker per ancestor fix. A 4th-generation
         # fix card is machinery talking to itself -- suppress it; the
         # review text already recorded the finding for a human to judge.
-        chain_depth = _fix_chain_depth(qf.get('title'))
+        chain_depth = _fix_chain_depth_structural(
+            state, qf.get('title'), review_of=parent_id)
         if chain_depth > _FIX_CHAIN_MAX_DEPTH:
             _log_governance(state, qf.get('assignedTo') or None,
                             'review_fix_suppressed',
