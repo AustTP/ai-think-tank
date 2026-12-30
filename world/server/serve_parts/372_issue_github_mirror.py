@@ -128,6 +128,38 @@ def _gh_issue_labels(issue):
     return labels[:8]
 
 
+def _mirror_skip_reason(issue):
+    """Why an issue must NOT become a GitHub issue, or None when it should
+    (operator review, 2026-12-30: the public repos were filling with
+    report-artifact issues). Only real WORK items belong there:
+
+    - a spike's deliverable is a report, a meeting's is minutes, a task's
+      is a note, a question's is an answer report -- all live in the
+      tracker and the Library, not as GitHub issues;
+    - the scan/audit lanes' report-artifact titles self-identify with a
+      leading '#' -- skipped whatever their deliverable;
+    - the type's own deliverable default fills a missing field (an issue
+      filed before the deliverable column existed).
+
+    The filter gates CREATION only: an issue that already has a mirror
+    keeps its status sync, and an explicitly 'code' deliverable mirrors
+    whatever the type is."""
+    type_name = (issue.get('type') or '').strip().lower()
+    deliverable = (issue.get('deliverable') or '').strip().lower()
+    if not deliverable:
+        try:
+            import sim as _sim
+            deliverable = (_sim._DELIVERABLE_BY_ISSUE_TYPE.get(type_name)
+                           or 'code')
+        except Exception:
+            deliverable = 'code'
+    if deliverable != 'code':
+        return f'deliverable {deliverable!r} is not code'
+    if str(issue.get('title') or '').lstrip().startswith('#'):
+        return 'report-artifact title (leading #)'
+    return None
+
+
 def _mirror_one_issue(issue_key, issue):
     """Create the GitHub issue for one tank issue. Exactly-once through the
     external_writes ledger, so sweeps and restarts can never double-create.
@@ -203,6 +235,18 @@ def _issue_github_mirror_once(now=None):
         if gh is None:
             if want == 'closed':
                 continue  # a terminal issue predating the mirror stays history
+            skip_reason = _mirror_skip_reason(issue)
+            if skip_reason:
+                # Exactly-once record so the sweep never re-logs a decided
+                # skip, and the operator can see why a key never appeared.
+                def _record_skip():
+                    log_action(None, 'issue_mirror_skipped',
+                               {'key': key, 'reason': skip_reason},
+                               authorized=False)
+                    return {'skipped': skip_reason}, None
+                external_write_once('issue_github_mirror_skip', key,
+                                    _record_skip, ttl_s=30 * 86400)
+                continue
             result, err = _mirror_one_issue(key, issue)
             if err:
                 if 'already in progress' in str(err):

@@ -256,3 +256,108 @@ class MirrorSweepTests(unittest.TestCase):
             self.assertEqual(serve._issue_repo_allowlist(),
                              ['AustTP/other-repo', 'AustTP/third-repo',
                               'AustTP/ai-think-tank'])
+
+
+class MirrorCaptureFilterTests(unittest.TestCase):
+    """What is captured as a GitHub issue (operator review, 2026-12-30):
+    only real WORK items. A spike's deliverable is a report, a meeting's
+    is minutes, a task's is a note -- none of those are GitHub issues, and
+    the scan/audit lanes' report artifacts self-identify with a leading
+    '#' title. The filter gates creation only; existing mirrors keep
+    their status sync."""
+    def setUp(self):
+        with serve._db() as conn:
+            serve._ensure_gh_mirror_table(conn)
+            conn.execute('DELETE FROM gh_issue_mirror')
+            conn.execute('DELETE FROM external_writes')
+        self._repo = unittest.mock.patch.object(
+            serve, '_issue_mirror_repo', return_value='AustTP/ai-think-tank')
+        self._repo.start()
+        self._calls = []
+
+    def tearDown(self):
+        self._repo.stop()
+        with serve._db() as conn:
+            conn.execute('DELETE FROM gh_issue_mirror')
+            conn.execute('DELETE FROM external_writes')
+
+    def _gh(self, method, url, body=None):
+        self._calls.append((method, url, body))
+        if method == 'POST' and url.endswith('/issues'):
+            return ({'number': 77, 'html_url': 'https://x/77',
+                     'state': 'open'}, None)
+        return ({}, None)
+
+    def _sweep(self, issues):
+        with unittest.mock.patch.object(
+                serve, '_github_call', side_effect=self._gh), \
+             unittest.mock.patch.object(
+                 serve, 'get_state_from_db',
+                 return_value=_state(issues)), \
+             unittest.mock.patch.object(
+                 serve, 'log_action', lambda *a, **k: None):
+            return serve._issue_github_mirror_once(now=1000.0)
+
+    def test_a_spike_report_is_not_captured(self):
+        spike = _issue(key='DEV-901', type='spike',
+                       deliverable='report',
+                       title='# Village scan report — 2026-12-30')
+        self.assertEqual(self._sweep({'DEV-901': spike}), 0)
+        self.assertEqual(self._calls, [])
+        self.assertEqual(_mirror_rows(), [])
+
+    def test_a_meeting_or_task_or_question_is_not_captured(self):
+        meeting = _issue(key='DEV-902', type='meeting',
+                         deliverable='meeting',
+                         title='What day 2 should pick up')
+        task = _issue(key='DEV-903', type='task', deliverable='note')
+        question = _issue(key='DEV-904', type='question',
+                          deliverable='report')
+        self.assertEqual(self._sweep(
+            {'DEV-902': meeting, 'DEV-903': task, 'DEV-904': question}), 0)
+        self.assertEqual(self._calls, [])
+
+    def test_the_type_default_fills_a_missing_deliverable(self):
+        # _issue() carries no deliverable field: the type's own default
+        # decides (bug -> code mirrors, spike -> report does not).
+        spike = _issue(key='DEV-905', type='spike',
+                       title='Provider machinery flapping')
+        bug = _issue(key='DEV-906', type='bug')
+        self.assertEqual(self._sweep({'DEV-905': spike, 'DEV-906': bug}), 1)
+        posts = [c for c in self._calls if c[0] == 'POST']
+        self.assertEqual(len(posts), 1)
+        self.assertIn('[DEV-906]', posts[0][2]['title'])
+
+    def test_a_leading_hash_title_is_skipped_even_when_coded(self):
+        artifact = _issue(key='DEV-907', type='bug', deliverable='code',
+                          title='# Village scan, 2026-12-30 ~10:40 UTC')
+        self.assertEqual(self._sweep({'DEV-907': artifact}), 0)
+        self.assertEqual(self._calls, [])
+
+    def test_an_explicit_code_deliverable_mirrors(self):
+        coded_spike = _issue(key='DEV-908', type='spike',
+                             deliverable='code',
+                             title='Extract the scan digest into library/')
+        self.assertEqual(self._sweep({'DEV-908': coded_spike}), 1)
+        self.assertEqual(len([c for c in self._calls
+                              if c[0] == 'POST']), 1)
+
+    def test_an_existing_mirror_keeps_syncing_after_the_filter_changes(self):
+        spike = _issue(key='DEV-909', type='spike', deliverable='report',
+                       title='# Village scan report')
+        self.assertEqual(self._sweep({'DEV-909': spike}), 0)
+        # The mirror row was created before the filter existed; the sweep
+        # must still sync its status transitions.
+        with serve._db() as conn:
+            conn.execute(
+                'INSERT INTO gh_issue_mirror (issue_key, gh_number, gh_url, '
+                "gh_state, gh_title, repo, created_at, updated_at) VALUES "
+                "('DEV-909', 909, 'https://x/909', 'open', '[DEV-909] scan', "
+                "'AustTP/ai-think-tank', 1.0, 1.0)")
+        self.assertEqual(
+            self._sweep({'DEV-909': _issue(key='DEV-909', type='spike',
+                                           deliverable='report', status='done',
+                                           title='# Village scan')}), 1)
+        patches = [c for c in self._calls if c[0] == 'PATCH']
+        self.assertEqual(len(patches), 1)
+        self.assertIn('/issues/909', patches[0][1])
