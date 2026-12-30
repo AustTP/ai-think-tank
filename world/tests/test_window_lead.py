@@ -1,9 +1,8 @@
-"""Change-request window lead time (owner revisions 2026-11-11 and
-2026-11-20): the window must start at least 6 hours ahead -- a full day of
-notice proved slower than the work needs. Owner rule 2026-11-20: normal
-windows must also sit OUTSIDE Eastern-time business hours (09:00-17:00
-America/New_York, Mon-Fri) -- the tank applies its changes while the
-office is closed."""
+"""Change-request window lead time (owner revisions 2026-11-11, 2026-11-20,
+and 2026-12-30): the window must start at least ONE hour ahead. Owner rule
+2026-11-20: normal windows must also sit OUTSIDE Eastern-time business hours
+(09:00-17:00 America/New_York, Mon-Fri) -- the tank applies its changes while
+the office is closed."""
 import datetime
 import os
 import sys
@@ -32,17 +31,22 @@ class WindowLeadTests(unittest.TestCase):
         t = datetime.datetime.now() + datetime.timedelta(hours=hours_out)
         return (t.strftime('%Y-%m-%d'), t.strftime('%H:%M'))
 
-    def test_one_hour_out_is_refused(self):
-        date, start = self._slot(1)
+    def test_half_hour_out_is_refused(self):
+        date, start = self._slot(0.5)
         ok, res = selfedit.request_window('ada', date, start, 15, 'test reason')
         self.assertFalse(ok)
-        self.assertIn('at least 6 hours', res['error'])
+        self.assertIn('at least 1 hour', res['error'])
 
-    def test_five_hours_out_is_refused(self):
-        date, start = self._slot(5)
+    def test_one_hour_out_passes_the_lead_check(self):
+        # The %H:%M parse loses the seconds, so probe just past the boundary
+        # rather than exactly on it.
+        date, start = self._slot(1.05)
         ok, res = selfedit.request_window('ada', date, start, 15, 'test reason')
-        self.assertFalse(ok)
-        self.assertIn('at least 6 hours', res['error'])
+        # One hour out is the boundary: the lead error must be gone (the
+        # request may still fail on other contract rules like validator
+        # naming).
+        if not ok:
+            self.assertNotIn('at least 1 hour', res.get('error', ''))
 
     def test_seven_hours_out_passes_the_lead_check(self):
         date, start = self._slot(7)
@@ -51,10 +55,10 @@ class WindowLeadTests(unittest.TestCase):
         # rules (validator naming, etc.) -- the boundary this pins is that the
         # lead error is gone.
         if not ok:
-            self.assertNotIn('at least 6 hours', res.get('error', ''))
+            self.assertNotIn('at least 1 hour', res.get('error', ''))
 
-    def test_min_lead_constant_is_six_hours(self):
-        self.assertEqual(selfedit.WINDOW_MIN_LEAD_S, 6 * 60 * 60)
+    def test_min_lead_constant_is_one_hour(self):
+        self.assertEqual(selfedit.WINDOW_MIN_LEAD_S, 60 * 60)
 
 
 class OwnerLeadOverrideTests(unittest.TestCase):
@@ -107,19 +111,19 @@ class OwnerLeadOverrideTests(unittest.TestCase):
 
     def test_unreadable_value_falls_back_to_the_default(self):
         with self._env('soon'):
-            date, start = self._slot(1)
+            date, start = self._slot(0.5)
             ok, res = selfedit.request_window('ada', date, start, 15,
                                               'test reason')
         self.assertFalse(ok)
-        self.assertIn('at least 6 hours', res['error'])
+        self.assertIn('at least 1 hour', res['error'])
 
     def test_missing_value_is_the_constitution_default(self):
         with self._env(None):
-            date, start = self._slot(1)
+            date, start = self._slot(0.5)
             ok, res = selfedit.request_window('ada', date, start, 15,
                                               'test reason')
         self.assertFalse(ok)
-        self.assertIn('at least 6 hours', res['error'])
+        self.assertIn('at least 1 hour', res['error'])
 
 
 class OutsideBusinessHoursTests(unittest.TestCase):

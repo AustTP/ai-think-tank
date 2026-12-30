@@ -57,10 +57,9 @@ WINDOW_MIN_DURATION_MIN = 5
 WINDOW_MAX_DURATION_MIN = 240
 WINDOW_DEFAULT_DURATION_MIN = 15
 # Change-request lead time (owner rule, 2026-10-27; owner revisions
-# 2026-11-11 and 2026-11-20): a change window must be requested at least
-# 6 hours ahead -- the owner gets the veto link and a real chance to review,
-# but a full day of notice proved slower than the work needs -- and no more
-# than 7 days out
+# 2026-11-11, 2026-11-20, and 2026-12-30): a change window must be requested
+# at least ONE HOUR ahead -- the owner gets the veto link and a real chance
+# to review, and no more than 7 days out
 # -- requests filed further ahead go stale before the window arrives;
 # re-request closer to the work.
 #
@@ -78,7 +77,7 @@ WINDOW_DEFAULT_DURATION_MIN = 15
 # validator, the veto link before it fires, and rollback after it fires
 # before the push). Labeling routine work as tank-down is a Rule 12
 # violation of the same kind as labeling it emergency.
-WINDOW_MIN_LEAD_S = 6 * 60 * 60
+WINDOW_MIN_LEAD_S = 60 * 60
 
 
 def _owner_min_lead_s():

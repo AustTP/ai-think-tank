@@ -2030,6 +2030,37 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
             recovered = _retry_reasoning_starved(body, result, provider=provider)
             if recovered is not None:
                 result = recovered
+        # Operator, 2026-12-30: a free dial that answers HTTP 200 with NO
+        # content and no tool calls is a FAILED attempt, never a success to
+        # hand back -- the executor would file "the model call returned
+        # nothing usable" and the card would die with nothing done (live
+        # 2026-12-30: the deer-flow ratifier closed that way). Treat the
+        # empty body exactly like a transport failure: the handlers below
+        # serve the call from the free alternates or the band's PAID pick,
+        # and mark the (agent, band) paid ladder so the next attempt dials
+        # paid deterministically. A paid leg handing back a genuinely empty
+        # answer stays the caller's problem.
+        _free_route_empty = False
+        try:
+            _choice = (result.get('choices') or [{}])[0]
+            _msg = _choice.get('message') or {}
+            _free_route_empty = (free_route
+                                 and not (_msg.get('content') or '').strip()
+                                 and not (_msg.get('tool_calls') or []))
+        except Exception:
+            _free_route_empty = False
+        if _free_route_empty:
+            record_model_result(model, success=False)
+            if getattr(provider, 'get', None) is not None \
+                    and provider.get('openrouter_free'):
+                _freepool_note_rejected(provider)
+            print(f'[free-pool] {model} answered HTTP 200 with empty '
+                  'content; treating the call as failed', flush=True)
+            log_action(None, 'free_pool_empty_success',
+                       {'model': model, **_dial_agent_ctx()},
+                       authorized=False)
+            raise RuntimeError(f'{model} returned HTTP 200 with empty '
+                               'content')
     except urllib.error.HTTPError as e:
         record_model_result(model, success=False)
         if e.code == 413:
@@ -2363,6 +2394,32 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
             recovered = _retry_reasoning_starved(body, result, provider=provider)
             if recovered is not None:
                 result = recovered
+        # Same empty-body rule as the plain call layer (operator,
+        # 2026-12-30): a free 200 with no content and no tool calls is a
+        # FAILED attempt -- the handlers below fall back to the free
+        # alternates or the band's paid pick instead of handing the tool
+        # loop nothing usable, and mark the (agent, band) paid ladder.
+        _free_route_empty = False
+        try:
+            _choice = (result.get('choices') or [{}])[0]
+            _msg = _choice.get('message') or {}
+            _free_route_empty = (free_route
+                                 and not (_msg.get('content') or '').strip()
+                                 and not (_msg.get('tool_calls') or []))
+        except Exception:
+            _free_route_empty = False
+        if _free_route_empty:
+            record_model_result(model, success=False)
+            if getattr(provider, 'get', None) is not None \
+                    and provider.get('openrouter_free'):
+                _freepool_note_rejected(provider)
+            print(f'[free-pool] {model} answered HTTP 200 with empty '
+                  'content; treating the call as failed', flush=True)
+            log_action(None, 'free_pool_empty_success',
+                       {'model': model, **_dial_agent_ctx()},
+                       authorized=False)
+            raise RuntimeError(f'{model} returned HTTP 200 with empty '
+                               'content')
     except urllib.error.HTTPError as e:
         record_model_result(model, success=False)
         if e.code == 413:
