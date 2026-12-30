@@ -366,6 +366,7 @@ def repo_work_merge_sweep_once(now=None):
                 log_action(None, 'repo_work_merged',
                            {'repo': repo, 'pr': pr_number},
                            authorized=True)
+                _repo_work_post_merge(repo, work_id)
             writes += 1
             continue
         # Approval waits also time out (validator/admin never came back).
@@ -389,6 +390,127 @@ def _repo_work_fail(work_id, reason):
     _repo_work_close_pr(work_id, reason)
     log_action(None, 'repo_work_failed', {'reason': reason[:300]},
                authorized=False)
+
+
+# ---------------------------------------------------------------------------
+# Post-merge activity (operator, 2026-12-30): a merge into a repo the tank's
+# runtime depends on may need the runtime refreshed -- villages run the tank
+# repo through a bind mount and only pick up new code when their container
+# restarts. GITHUB_REPO_POST_MERGE (JSON {"owner/repo": ["action", ...]})
+# names the actions per repo; NOTHING runs for a repo the operator has not
+# configured. Known actions live in _REPO_WORK_POST_MERGE; an unknown name
+# is skipped and logged, never guessed.
+
+_REPO_WORK_POST_MERGE_EXIT_DELAY_S = 2.0
+
+
+def _repo_work_docker(argv, timeout):
+    """The docker subprocess seam (tests stub this)."""
+    import subprocess
+    return subprocess.run(argv, capture_output=True, timeout=timeout)
+
+
+def _repo_work_post_merge_actions():
+    raw = (_load_env().get('GITHUB_REPO_POST_MERGE') or '').strip()
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return {str(repo).strip(): [str(a).strip() for a in actions
+                                if str(a).strip()]
+            for repo, actions in (data or {}).items()
+            if str(repo).strip() and isinstance(actions, list)}
+
+
+def _repo_work_post_merge(repo, work_id):
+    actions = _repo_work_post_merge_actions().get(repo) or []
+    if not actions:
+        return
+    # restart-tank kills this process; it always runs LAST so every other
+    # action and the log row land first.
+    ordered = [a for a in actions if a != 'restart-tank']
+    if 'restart-tank' in actions:
+        ordered.append('restart-tank')
+    results = {}
+    for action in ordered:
+        handler = _REPO_WORK_POST_MERGE.get(action)
+        if handler is None:
+            results[action] = 'unknown action (skipped)'
+            continue
+        try:
+            results[action] = handler()
+        except Exception as exc:  # noqa: BLE001 -- one action never blocks the rest
+            results[action] = f'failed: {exc}'
+    log_action(None, 'repo_work_post_merge',
+               {'repo': repo, 'work': work_id, 'results': results},
+               authorized=True)
+    return results
+
+
+def _repo_work_restart_villages():
+    """docker restart every RUNNING ai-village-* container on every fleet
+    host.     A stopped container stays stopped; a fleet host whose docker
+    endpoint is unreachable is recorded and never guessed at."""
+    restarted, failed, hosts = [], [], []
+    for host_name, entry in (_fleet_hosts() or {}).items():
+        endpoint = (entry or {}).get('docker')
+        if not endpoint or endpoint == 'local':
+            argv = ['docker', 'ps', '--format', '{{.Names}}',
+                    '--filter', 'name=ai-village-']
+        else:
+            argv = ['docker', '-H', endpoint, 'ps', '--format',
+                    '{{.Names}}', '--filter', 'name=ai-village-']
+        out = _repo_work_docker(argv, timeout=30)
+        if out.returncode != 0:
+            hosts.append(f'{host_name}: docker ps failed: '
+                         f'{(out.stderr or b"").decode("utf-8", "replace")[-150:]}')
+            continue
+        names = [line.strip() for line in
+                 out.stdout.decode('utf-8', 'replace').splitlines()
+                 if line.strip() and line.strip().startswith('ai-village-')]
+        if not names:
+            continue
+        for name in names:
+            prefix = [] if (not endpoint or endpoint == 'local') \
+                else ['-H', endpoint]
+            proc = _repo_work_docker(['docker', *prefix, 'restart', name],
+                                     timeout=180)
+            if proc.returncode == 0:
+                restarted.append(name)
+            else:
+                failed.append(f'{name}: '
+                              f'{(proc.stderr or b"").decode("utf-8", "replace")[-120:]}')
+    parts = []
+    if restarted:
+        parts.append('restarted ' + ', '.join(restarted))
+    if failed:
+        parts.append('FAILED: ' + '; '.join(failed))
+    if hosts:
+        parts.append('unreachable: ' + '; '.join(hosts))
+    return ('; '.join(parts) or 'no running villages found (nothing to '
+            'restart)')
+
+
+def _repo_work_restart_tank():
+    """The merged code lives in this process too: exit so systemd's
+    Restart=always brings the parent back on the new code (the watchdog
+    hard-exit pattern). Skipped under the test sandbox; the exit is
+    scheduled on a short timer so the sweep's log row lands first."""
+    if _state_io_test_mode():
+        return 'skipped (test sandbox)'
+    import threading
+
+    def _exit_soon():
+        time.sleep(_REPO_WORK_POST_MERGE_EXIT_DELAY_S)
+        _sim_watchdog_exit(70)
+    threading.Thread(target=_exit_soon, daemon=True).start()
+    return f'process exit scheduled in {_REPO_WORK_POST_MERGE_EXIT_DELAY_S:.0f}s'
+
+
+_REPO_WORK_POST_MERGE = {
+    'restart-villages': _repo_work_restart_villages,
+    'restart-tank': _repo_work_restart_tank,
+}
 
 
 async def _repo_work_merge_loop():

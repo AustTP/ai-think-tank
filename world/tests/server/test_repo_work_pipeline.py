@@ -276,6 +276,126 @@ class RepoWorkPipelineTests(unittest.TestCase):
             row = serve._repo_work_row(conn, opened['id'])
         self.assertEqual(row[4], 'denied')
 
+    def _green_merge_setup(self, work_id):
+        serve.repo_work_record_push(
+            work_id, 'https://github.com/owner/repo-x/pull/7', 7, 'abc')
+        serve.repo_work_validate(work_id, 'validator-v', True, '')
+        serve.repo_work_admin_approve(work_id, 'chief-v', True, '')
+        checks = unittest.mock.patch.object(
+            serve, '_repo_work_pr_checks', return_value=(True, None))
+        github = unittest.mock.patch.object(
+            serve, '_github_call', return_value=({'merged': True}, None))
+        return checks, github
+
+    def test_post_merge_actions_run_after_a_merge(self):
+        _ok, opened = serve.repo_work_open('owner/repo-x', by='player')
+        checks, github = self._green_merge_setup(opened['id'])
+        post = unittest.mock.patch.object(
+            serve, '_repo_work_post_merge',
+            side_effect=lambda repo, work_id: self._closes.append(
+                ('post-merge', repo)))
+        with checks, github, post:
+            serve.repo_work_merge_sweep_once()
+        self.assertIn(('post-merge', 'owner/repo-x'), self._closes)
+
+    def test_no_post_merge_config_means_nothing_runs(self):
+        actions = unittest.mock.patch.object(
+            serve, '_repo_work_post_merge_actions', return_value={})
+        actions.start()
+        self.addCleanup(actions.stop)
+        self.assertIsNone(
+            serve._repo_work_post_merge('owner/repo-x', 'rwk-x'))
+
+    def test_unknown_post_merge_action_is_skipped_not_guessed(self):
+        actions = unittest.mock.patch.object(
+            serve, '_repo_work_post_merge_actions',
+            return_value={'owner/repo-x': ['deploy-to-mars']})
+        actions.start()
+        self.addCleanup(actions.stop)
+        results = serve._repo_work_post_merge('owner/repo-x', 'rwk-x')
+        self.assertEqual(results['deploy-to-mars'],
+                         'unknown action (skipped)')
+
+    def test_restart_tank_always_runs_last(self):
+        order = []
+        fake = {
+            'restart-villages': lambda: order.append('villages') or 'ok',
+            'restart-tank': lambda: order.append('tank') or 'ok',
+        }
+        registry = unittest.mock.patch.object(
+            serve, '_REPO_WORK_POST_MERGE', fake)
+        registry.start()
+        self.addCleanup(registry.stop)
+        actions = unittest.mock.patch.object(
+            serve, '_repo_work_post_merge_actions',
+            return_value={'owner/repo-x': ['restart-tank',
+                                           'restart-villages']})
+        actions.start()
+        self.addCleanup(actions.stop)
+        serve._repo_work_post_merge('owner/repo-x', 'rwk-x')
+        self.assertEqual(order, ['villages', 'tank'])
+
+    def test_restart_tank_schedules_the_exit_outside_the_test_sandbox(self):
+        exits = []
+        testmode = unittest.mock.patch.object(
+            serve, '_state_io_test_mode', return_value=False)
+        testmode.start()
+        self.addCleanup(testmode.stop)
+        exit_seam = unittest.mock.patch.object(
+            serve, '_sim_watchdog_exit',
+            side_effect=lambda code=70: exits.append(code))
+        exit_seam.start()
+        self.addCleanup(exit_seam.stop)
+        serve._REPO_WORK_POST_MERGE_EXIT_DELAY_S = 0.0
+        self.addCleanup(
+            lambda: setattr(serve, '_REPO_WORK_POST_MERGE_EXIT_DELAY_S',
+                            2.0))
+        result = serve._repo_work_restart_tank()
+        self.assertIn('exit scheduled', result)
+        deadline = serve.time.time() + 5
+        while not exits and serve.time.time() < deadline:
+            serve.time.sleep(0.05)
+        self.assertEqual(exits, [70])
+
+    def test_restart_villages_restarts_running_containers_per_fleet_host(self):
+        calls = []
+
+        def fake_docker(argv, timeout):
+            calls.append(argv)
+            if 'ps' in argv:
+                return unittest.mock.Mock(
+                    returncode=0,
+                    stdout=b'ai-village-b\nother-thing\n', stderr=b'')
+            return unittest.mock.Mock(returncode=0, stdout=b'', stderr=b'')
+
+        docker = unittest.mock.patch.object(
+            serve, '_repo_work_docker', side_effect=fake_docker)
+        docker.start()
+        self.addCleanup(docker.stop)
+        result = serve._repo_work_restart_villages()
+        self.assertIn('restarted ai-village-b', result)
+        self.assertNotIn('other-thing', result)
+        self.assertTrue(any('restart' in ' '.join(a) for a in calls))
+
+    def test_restart_villages_records_a_failed_host_and_moves_on(self):
+        def fake_docker(argv, timeout):
+            if 'ps' in argv:
+                return unittest.mock.Mock(
+                    returncode=1, stdout=b'', stderr=b'cannot connect')
+            return unittest.mock.Mock(returncode=0, stdout=b'', stderr=b'')
+
+        docker = unittest.mock.patch.object(
+            serve, '_repo_work_docker', side_effect=fake_docker)
+        docker.start()
+        self.addCleanup(docker.stop)
+        result = serve._repo_work_restart_villages()
+        self.assertIn('unreachable', result)
+        self.assertIn('cannot connect', result)
+
+    def test_restart_tank_is_skipped_under_the_test_sandbox(self):
+        result = serve._repo_work_restart_tank()
+        self.assertEqual(result, 'skipped (test sandbox)')
+
 
 if __name__ == '__main__':
     unittest.main()
