@@ -6,6 +6,8 @@
 # are exec-ed into one namespace in filename order, so this changes nothing
 # at runtime).
 
+import re
+
 DELEGATE_BUDGET_CAP_USD = 0.50
 DELEGATE_MAX_OPEN = 3
 
@@ -261,14 +263,45 @@ def _db_records_where(conn, table, raw):
         for entry in raw:
             if not isinstance(entry, dict):
                 raise ValueError('where entries must be objects')
-            items.append((str(entry.get('column') or ''),
-                          str(entry.get('op') or '=').upper(),
-                          entry.get('value')))
+            if entry.get('jsonField'):
+                # Tooling gap G1 (2026-12-29 auditor pass 13): task grades,
+                # status and room live INSIDE the blob JSON, so plain column
+                # filters could not check Classes 1/3. A {jsonField, op,
+                # value} entry filters on blob->>'field' (PG jsonb cast) /
+                # json_extract (SQLite).
+                items.append(('__json__:' + str(entry.get('jsonField')),
+                              str(entry.get('op') or '=').upper(),
+                              entry.get('value')))
+            else:
+                items.append((str(entry.get('column') or ''),
+                              str(entry.get('op') or '=').upper(),
+                              entry.get('value')))
     elif raw:
         raise ValueError('where must be an object or a list')
     clauses = []
     params = []
+    is_pg = False
+    try:
+        import db_backend as _dbm
+        is_pg = _dbm.is_postgres()
+    except Exception:
+        is_pg = False
     for column, op, value in items:
+        if column.startswith('__json__:'):
+            if 'blob' not in columns:
+                raise ValueError(f'{table!r} has no blob column; jsonField '
+                                 'filters only apply to JSON-blob tables')
+            field = column[len('__json__:'):]
+            if not re.fullmatch(r'[A-Za-z0-9_.-]+', field):
+                raise ValueError(f'bad jsonField {field!r}')
+            if op not in DB_RECORDS_WHERE_OPS:
+                raise ValueError(f'unsupported operator {op!r}')
+            if is_pg:
+                clauses.append(f"blob::jsonb->>'{field}' {op} ?")
+            else:
+                clauses.append(f"json_extract(blob, '$.{field}') {op} ?")
+            params.append(value)
+            continue
         if column not in columns:
             raise ValueError(f'unknown column {column!r}')
         if op not in DB_RECORDS_WHERE_OPS:

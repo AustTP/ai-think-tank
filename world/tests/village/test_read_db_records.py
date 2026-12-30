@@ -2,6 +2,7 @@
 reads (tool_receipts, action_log, ...) to every agent, with the secret-table
 deny-list intact and no write path at all.
 """
+import json
 import os
 import shutil
 import sys
@@ -111,6 +112,44 @@ class ReadDbRecords(unittest.TestCase):
         })
         self.assertTrue(out['ok'])
         self.assertEqual(len(out['rows']), 1)
+
+    def test_jsonfield_where_filters_blob_content(self):
+        # G1 (auditor pass 13): task grades/status/room live inside the blob
+        # JSON; {jsonField: ...} where entries make Classes 1/3 checkable.
+        with serve._db() as conn:
+            conn.execute('INSERT INTO task_archive (id, blob, updated_at) '
+                         'VALUES (?, ?, ?)',
+                         ('task-9001', json.dumps(
+                             {'status': 'done', 'grade': 4.5, 'room': 'atlas'}),
+                          1.0))
+            conn.execute('INSERT INTO task_archive (id, blob, updated_at) '
+                         'VALUES (?, ?, ?)',
+                         ('task-9002', json.dumps(
+                             {'status': 'failed', 'grade': 0.0, 'room': 'pressoffice'}),
+                          2.0))
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'task_archive',
+            'where': [{'jsonField': 'status', 'op': '=', 'value': 'failed'}],
+        })
+        self.assertTrue(out['ok'])
+        self.assertEqual([r['id'] for r in out['rows']], ['task-9002'])
+
+    def test_jsonfield_requires_blob_column(self):
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'tool_receipts',
+            'where': [{'jsonField': 'status', 'op': '=', 'value': 'ok'}],
+        })
+        self.assertFalse(out.get('ok'))
+        self.assertIn('no blob column', out['error'])
+
+    def test_jsonfield_rejects_bad_names(self):
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'task_archive',
+            'where': [{'jsonField': "x'; DROP TABLE task_archive;--",
+                       'op': '=', 'value': 'v'}],
+        })
+        self.assertFalse(out.get('ok'))
+        self.assertIn('bad jsonField', out['error'])
 
     def test_tool_is_offered_in_the_ask_toolbelt(self):
         names = {t['function']['name'] for t in serve.AGENT_ASK_TOOLS}
