@@ -69,6 +69,74 @@ class PieceStateTests(unittest.TestCase):
         self.assertFalse(all_done)
 
 
+class PieceDepStampTests(unittest.TestCase):
+    """Piece-level dependsOn reaches the dep gate as resolved TASK ids
+    (live prog-4, 2026-12-30: raw piece titles on minted cards read absent
+    forever, so the dependent ran while its prerequisite had died)."""
+
+    def test_dep_titles_stamped_as_task_ids_once(self):
+        p = _program()
+        st = _state([p])
+        title_a = p['pieces'][0]['title']
+        title_b = p['pieces'][1]['title']
+        states = {title_a: ('working', 'task-a'),
+                  title_b: ('queued', 'task-b')}
+        st['tasks'] = {'task-b': {'id': 'task-b', 'title': title_b,
+                                  'status': 'queued'}}
+        st['workQueue'] = [{'title': title_b, 'dependsOn': None}]
+        sim._program_stamp_piece_deps(p, st, states)
+        self.assertEqual(st['workQueue'][0]['dependsOn'], ['task-a'])
+        self.assertEqual(st['tasks']['task-b']['dependsOn'], ['task-a'])
+        # Idempotent: a second pass never rewrites an existing edge.
+        sim._program_stamp_piece_deps(p, st, states)
+        self.assertEqual(st['workQueue'][0]['dependsOn'], ['task-a'])
+
+    def test_landed_or_unknown_dep_contributes_no_edge(self):
+        p = _program()
+        st = _state([p])
+        title_b = p['pieces'][1]['title']
+        states = {p['pieces'][0]['title']: ('done', 'task-a'),
+                  title_b: ('queued', 'task-b')}
+        st['workQueue'] = [{'title': title_b, 'dependsOn': None}]
+        sim._program_stamp_piece_deps(p, st, states)
+        self.assertIsNone(st['workQueue'][0]['dependsOn'])
+        # A dep naming a piece this program does not hold: fail-open, no
+        # edge, the dependent runs.
+        p2 = _program()
+        p2['pieces'][1]['dependsOn'] = ['Piece Z: not in this program']
+        st2 = _state([p2])
+        st2['workQueue'] = [{'title': p2['pieces'][1]['title'],
+                             'dependsOn': None}]
+        sim._program_stamp_piece_deps(p2, st2,
+                                      {p2['pieces'][1]['title']:
+                                       ('queued', 'task-b')})
+        self.assertIsNone(st2['workQueue'][0]['dependsOn'])
+
+    def test_unminted_dep_waits_and_a_cycle_stamps_nothing(self):
+        p = _program()
+        st = _state([p])
+        # Dep not minted yet (no task id): stamp nothing this pass.
+        states = {p['pieces'][0]['title']: ('unminted', None),
+                  p['pieces'][1]['title']: ('queued', 'task-b')}
+        st['workQueue'] = [{'title': p['pieces'][1]['title'],
+                            'dependsOn': None}]
+        sim._program_stamp_piece_deps(p, st, states)
+        self.assertIsNone(st['workQueue'][0]['dependsOn'])
+        # A dependsOn cycle in the spec stamps nothing (the DAG guard).
+        p['pieces'][0]['dependsOn'] = [p['pieces'][1]['title']]
+        st['tasks'] = {'task-a': {'id': 'task-a',
+                                  'title': p['pieces'][0]['title'],
+                                  'status': 'working'},
+                       'task-b': {'id': 'task-b',
+                                  'title': p['pieces'][1]['title'],
+                                  'status': 'working'}}
+        sim._program_stamp_piece_deps(
+            p, st,
+            {p['pieces'][0]['title']: ('working', 'task-a'),
+             p['pieces'][1]['title']: ('queued', 'task-b')})
+        self.assertIsNone(st['workQueue'][0]['dependsOn'])
+
+
 class EnginePassTests(unittest.TestCase):
     def test_planning_card_minted_once_directed_to_owner(self):
         # pass 1: PLAN card; pass 2: the follow-through EXECUTE card (new

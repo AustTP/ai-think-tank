@@ -152,6 +152,51 @@ def _program_meeting_state(program, state):
     return 'working'
 
 
+def _program_stamp_piece_deps(program, state, states):
+    """Piece-level dependsOn (a program-spec field) must reach the DEP GATE,
+    which resolves TASK ids and issue keys only: a raw piece TITLE on a
+    minted card reads absent forever, so the dependent either strands or
+    runs before its prerequisite landed (live prog-4, 2026-12-30: the
+    token-mint piece was minted and assigned while its console dependency
+    had already died). The roll-up knows each piece's minted task id one
+    pass after the mint, so it stamps the piece's still-QUEUED work entry
+    (where the assignment gate runs) and its live task record with the
+    resolved ids, once, and only when every named dependency is already
+    landed or has a known id. A dep naming a piece this program does not
+    hold contributes no edge (fail-open, like the DAG's unknown ids); a
+    cycle in the spec stamps nothing."""
+    for piece in (program.get('pieces') or []):
+        dep_titles = [str(d) for d in (piece.get('dependsOn') or []) if d]
+        if not dep_titles:
+            continue
+        title = piece.get('title')
+        own = states.get(title) or (None, None)
+        dep_ids, waiting = [], False
+        for dep in dep_titles:
+            st = states.get(dep)
+            if st is None:
+                continue      # unknown piece: no edge, fail-open
+            if st[0] == 'done':
+                continue      # already landed: no edge needed
+            if st[1]:
+                dep_ids.append(st[1])
+            else:
+                waiting = True  # not minted yet: stamp on a later pass
+                break
+        if waiting or not dep_ids:
+            continue
+        if own[1] and _dependency_would_cycle(state, own[1], dep_ids):
+            continue
+        for q in (state.get('workQueue') or []):
+            if isinstance(q, dict) and q.get('title') == title \
+                    and not q.get('dependsOn'):
+                q['dependsOn'] = list(dep_ids)
+        if own[1]:
+            t = (state.get('tasks') or {}).get(own[1])
+            if isinstance(t, dict) and not t.get('dependsOn'):
+                t['dependsOn'] = list(dep_ids)
+
+
 def _programs_pass(state, now_ms=None):
     """Roll every program up and mint the owner cards at the two lifecycle
     edges (planning, change request). Returns the number of cards minted."""
@@ -164,6 +209,7 @@ def _programs_pass(state, now_ms=None):
         if not isinstance(program, dict) or program.get('status') == 'closed':
             continue
         states, all_done = _program_piece_states(program, state)
+        _program_stamp_piece_deps(program, state, states)
         program['pieceStatus'] = {t: s[0] for t, s in states.items()}
         program['rolledUpAtMs'] = now_ms
         owner = program.get('ownerAgentId')
