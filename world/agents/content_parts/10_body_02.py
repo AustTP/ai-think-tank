@@ -209,7 +209,26 @@ def _run_report_content(snapshot, agent_id, task, base_ctx=None):
                                      {'agentId': agent_id, 'path': report_path,
                                       'content': body, 'source': 'firsthand'}, key,
                                      timeout=90)
+        # Card D (auditor pass 15/16): the machinery-side deliverable write
+        # must be receipted like a tool call, or a done task's own receipts
+        # cannot attest its deliverable. The spike closer got this in the
+        # pass-15 fix; the report lane was the remaining zero-receipt shape
+        # (task-48237).
+        try:
+            _serve.write_tool_receipt(
+                'machinery_report_file', ok=True, task_id=task.get('id'),
+                agent_id=agent_id, status='ok',
+                output=f'filed {report_path}')
+        except Exception:
+            pass
     except Exception as e:
+        try:
+            _serve.write_tool_receipt(
+                'machinery_report_file', ok=False, task_id=task.get('id'),
+                agent_id=agent_id, status='raised',
+                error=f'Library save failed: {e}')
+        except Exception:
+            pass
         _sim_module._store_content_result(task.get('id'), {
             'ok': False, 'note': f'Report text was generated but the Library save failed: {e}'})
         return
@@ -560,10 +579,21 @@ def _run_research_project_content(snapshot, agent_id, task, base_ctx=None):
         _serve._http_json('POST', base, '/api/pipeline',
                    {'agentId': agent_id, 'sandboxId': _serve._SANDBOX_RESEARCH_ID,
                     'steps': [{'name': 'log this finding', 'command': f"cat >> findings.log << 'FINDING_EOF'\n{ts}: {task.get('title')}\n{finding}\nFINDING_EOF"}]}, key)
+        _research_path = f"archive/{int(time.time() * 1000)}-research-{task.get('id') or 'adhoc'}.md"
         _serve._http_json('POST', base, '/api/library/file',
-                   {'agentId': agent_id, 'path': f"archive/{int(time.time() * 1000)}-research-{task.get('id') or 'adhoc'}.md",
+                   {'agentId': agent_id, 'path': _research_path,
                     'content': f"# {task.get('title')}\n\nProject: {project}\nBy: {_agent_name(snapshot, agent_id)}\n\n{finding}\n",
                     'source': 'firsthand'}, key)
+        # Card D (auditor pass 15/16): receipt the machinery-side research
+        # write like a tool call (task-48238/48239 were the zero-receipt
+        # research shape).
+        try:
+            _serve.write_tool_receipt(
+                'machinery_report_file', ok=True, task_id=task.get('id'),
+                agent_id=agent_id, status='ok',
+                output=f'filed {_research_path}')
+        except Exception:
+            pass
         note = f'Researched "{task.get("title")}" for real and logged the finding.'
     else:
         budget_hit = _chat_error_result(r, f'Tried to research "{task.get("title")}", but this task has used its full model-spend budget and the research call was paused.')

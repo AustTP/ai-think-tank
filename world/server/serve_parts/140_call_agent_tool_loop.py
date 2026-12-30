@@ -536,9 +536,13 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
         _offered = sorted({
             str((t.get('function') or {}).get('name') or '')
             for t in (tools or []) if isinstance(t, dict)} - {''})
+        # Pass 16 (auditor lydia): the [:60] slice logged count=98 while the
+        # array stopped at 'read_live_feed', so 38 tool names were
+        # unprovable from the offer log and the chain-of-evidence rule was
+        # unsatisfiable. Log the full sorted list (~1.2KB, one row per run).
         log_action('system', 'tools_offered',
                    {'taskId': task_id, 'service': service,
-                    'count': len(_offered), 'tools': _offered[:60]},
+                    'count': len(_offered), 'tools': _offered},
                    authorized=True)
     except Exception:
         pass

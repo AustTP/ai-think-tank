@@ -6,6 +6,7 @@ touched. DB_PATH is redirected below so even an unmocked write lands in a
 throwaway temp file.
 """
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -88,6 +89,25 @@ class AskToolLoop(unittest.TestCase):
                 "SELECT agent_id FROM tool_receipts WHERE agent_id = 'tester-agent'"
             ).fetchall()
         self.assertTrue(rows, 'no receipt carried the run agent_id')
+
+    def test_offer_log_carries_every_tool_name(self):
+        # Pass 16 (auditor lydia): the offer logger sliced the tools array at
+        # 60 while count said 98, so 38 names were unprovable from the log
+        # and the chain-of-evidence rule was unsatisfiable.
+        with unittest.mock.patch.object(serve, '_post_openrouter_raw',
+                                        side_effect=lambda *a, **k: {
+                                            'choices': [{'message': {
+                                                'role': 'assistant',
+                                                'content': 'done'}}]}):
+            serve._call_agent_tool_loop(
+                'm', [{'role': 'user', 'content': 'q'}], serve.AGENT_ASK_TOOLS,
+                lambda n, a: 'ok')
+        with serve._db() as conn:
+            row = conn.execute(
+                "SELECT details FROM action_log WHERE action = 'tools_offered' "
+                "ORDER BY id DESC LIMIT 1").fetchone()
+        details = json.loads(row[0])
+        self.assertEqual(details['count'], len(details['tools']))
 
     def test_loop_respects_max_iterations(self):
         def fake_post(model, messages, tools=None, max_tokens=None, tool_choice=None):
