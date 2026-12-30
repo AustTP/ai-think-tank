@@ -43,6 +43,21 @@ class CounterExtraction(unittest.TestCase):
         self.assertEqual(counters['triage_unsure_per_hour'], (1.0, 'green'))
         self.assertEqual(counters['grade_mismatch'], (1, 'amber'))
 
+    def test_refusal_counts_into_repair_refusal_rate(self):
+        # Pass 17 (lydia, task-48326 F3): the counter's recorded definition
+        # includes task_completion_refused, but the code omitted it -- a
+        # 09:15 refusal sat inside a window graded 0.0. Now counted.
+        rows = [
+            _row(NOW - 200, 'task_completion_refused',
+                 {'taskId': 't9', 'reason': 'missing_saved_deliverable'}),
+            _row(NOW - 150, 'task_completion_refused',
+                 {'taskId': 't8', 'reason': 'missing_saved_deliverable'}),
+        ]
+        counters = {(k): (v, verdict)
+                    for k, _l, v, verdict, _b in serve.readout_grade_counters(
+                        NOW, CUTOFF, 7, rows)}
+        self.assertEqual(counters['repair_refusal_per_hour'][0], 2.0)
+
     def test_red_bands_fire(self):
         rows = ([_row(NOW - i, 'grade_artifact_mismatch', {'taskId': f't{i}'})
                  for i in range(4)]

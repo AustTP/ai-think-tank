@@ -102,9 +102,17 @@ def readout_grade_counters(now, cutoff, alerts_count, internal_rows):
     counters = []
     values = {
         'alerts_per_hour': hour_rate(alerts_count),
+        # Pass 17 (lydia, task-48326 F3): the counter's own recorded
+        # definition (analysis/observatory-readout-grade-task-47305.md,
+        # counter #2) is 'repair_loop_stopped + card_pattern_suppressed +
+        # task_completion_refused per window', but the code omitted the
+        # refusal term -- a 09:15 refusal sat inside a window that graded
+        # 0.0. Count it. The refusal itself is the loop stopper WORKING;
+        # the /h rate stays a volume signal, not a failure alarm.
         'repair_refusal_per_hour': hour_rate(
             counts.get('repair_loop_stopped', 0)
-            + counts.get('card_pattern_suppressed', 0)),
+            + counts.get('card_pattern_suppressed', 0)
+            + counts.get('task_completion_refused', 0)),
         'triage_unsure_per_hour': hour_rate(
             counts.get('finding_triage_unsure', 0)),
         'auto_closed_distinct_per_hour': hour_rate(len(auto_closed_seen)),
