@@ -20,6 +20,47 @@ def _issue_mirror_repo():
     return (_load_env().get('GITHUB_WATCH_REPO') or '').strip()
 
 
+def _issue_repo_allowlist():
+    """Repos the tank may open issues on (operator, 2026-12-30: the issue
+    chain is repo-generic). GITHUB_ISSUE_REPOS is a comma-separated
+    operator-managed allowlist; when unset, the default watch repo stands
+    alone -- agents can never point issues at a repo the operator has not
+    named."""
+    raw = (_load_env().get('GITHUB_ISSUE_REPOS') or '').strip()
+    repos = [r.strip() for r in raw.split(',') if r.strip()]
+    default = _issue_mirror_repo()
+    if default and default not in repos:
+        repos.append(default)
+    return repos
+
+
+def _team_repo_map():
+    """Operator-configured teamId -> repo defaults (GITHUB_REPO_BY_TEAM,
+    JSON object), so work a team files about another repo's code lands on
+    that repo without every filer having to remember the slug."""
+    raw = (_load_env().get('GITHUB_REPO_BY_TEAM') or '').strip()
+    try:
+        data = json.loads(raw) if raw else {}
+        return data if isinstance(data, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _mirror_repo_for(issue):
+    """The GitHub repo this issue's mirror belongs to: the filer's explicit
+    `githubRepo` wins, then the team's configured default, then the tank's
+    own watch repo. Never falls back to ANY repo the operator has not
+    allowlisted."""
+    repo = (issue.get('githubRepo') or '').strip()
+    if repo:
+        return repo
+    team = (issue.get('teamId') or '').strip()
+    repo = (_team_repo_map().get(team) or '').strip()
+    if repo:
+        return repo
+    return _issue_mirror_repo()
+
+
 _ISSUE_MIRROR_LABEL = 'think-tank'
 _ISSUE_MIRROR_INTERVAL_S = 120.0
 
@@ -31,9 +72,15 @@ def _ensure_gh_mirror_table(conn):
         gh_url TEXT NOT NULL,
         gh_state TEXT NOT NULL,
         gh_title TEXT,
+        repo TEXT,
         created_at REAL NOT NULL,
         updated_at REAL NOT NULL
     )''')
+    # Issues mirrored before the repo column existed: they belong to the
+    # default watch repo.
+    cols = [r[1] for r in conn.execute('PRAGMA table_info(gh_issue_mirror)')]
+    if 'repo' not in cols:
+        conn.execute('ALTER TABLE gh_issue_mirror ADD COLUMN repo TEXT')
 
 
 def _mirror_title(issue):
@@ -84,8 +131,10 @@ def _gh_issue_labels(issue):
 def _mirror_one_issue(issue_key, issue):
     """Create the GitHub issue for one tank issue. Exactly-once through the
     external_writes ledger, so sweeps and restarts can never double-create.
-    Returns (github_dict, error) with the created issue or the replayed one."""
-    repo = _issue_mirror_repo()
+    The target repo is the filer's explicit `githubRepo`, the team's
+    configured default, or the tank's own watch repo (operator, 2026-12-30:
+    the issue chain is repo-generic). Returns (github_dict, error)."""
+    repo = _mirror_repo_for(issue)
     if not repo:
         return None, 'no repo configured'
     body = {'title': _mirror_title(issue), 'body': _mirror_body(issue),
@@ -95,6 +144,7 @@ def _mirror_one_issue(issue_key, issue):
         lambda: _gh_issue_create(repo, body), ttl_s=30 * 86400)
     if err:
         return None, err
+    result['repo'] = repo
     return result, None
 
 
@@ -108,8 +158,8 @@ def _gh_issue_create(repo, body):
              'state': data.get('state') or 'open'}), None
 
 
-def _gh_issue_set_state(number, state, comment=None):
-    repo = _issue_mirror_repo()
+def _gh_issue_set_state(number, state, comment=None, repo=None):
+    repo = (repo or _issue_mirror_repo()).strip()
     if comment:
         _github_call(
             'POST',
@@ -128,8 +178,7 @@ def _issue_github_mirror_once(now=None):
     (the key->GitHub mapping lives in the side table), so it can never race
     a whole-blob save. Returns the number of GitHub writes it made."""
     now = time.time() if now is None else now
-    repo = _issue_mirror_repo()
-    if not repo or not GITHUB_TOKEN:
+    if not _issue_repo_allowlist() or not GITHUB_TOKEN:
         return 0
     state = get_state_from_db('none') or {}
     issues = state.get('issues') or {}
@@ -138,9 +187,9 @@ def _issue_github_mirror_once(now=None):
     with _db() as conn:
         _ensure_gh_mirror_table(conn)
         conn.row_factory = None
-        known = {r[0]: {'number': r[1], 'state': r[2]}
+        known = {r[0]: {'number': r[1], 'state': r[2], 'repo': r[3]}
                  for r in conn.execute(
-                     'SELECT issue_key, gh_number, gh_state '
+                     'SELECT issue_key, gh_number, gh_state, repo '
                      'FROM gh_issue_mirror').fetchall()}
     writes = 0
     for key, issue in issues.items():
@@ -167,10 +216,12 @@ def _issue_github_mirror_once(now=None):
             with _db() as conn:
                 conn.execute(
                     'INSERT OR REPLACE INTO gh_issue_mirror (issue_key, '
-                    'gh_number, gh_url, gh_state, gh_title, created_at, '
-                    'updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    'gh_number, gh_url, gh_state, gh_title, repo, '
+                    'created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                     (key, result['number'], result.get('url') or '',
-                     'open', _mirror_title(issue), now, now))
+                     'open', _mirror_title(issue),
+                     result.get('repo') or _mirror_repo_for(issue),
+                     now, now))
             log_action(None, 'issue_mirrored',
                        {'key': key, 'number': result['number'],
                         'url': result.get('url')}, authorized=True)
@@ -182,7 +233,8 @@ def _issue_github_mirror_once(now=None):
                 comment = (f'Tank issue `{key}` reached `{status}`; the '
                            'mirror closes this GitHub issue. '
                            '(_think-tank issue mirror_)')
-            err = _gh_issue_set_state(gh['number'], want, comment)
+            err = _gh_issue_set_state(gh['number'], want, comment,
+                                      repo=gh.get('repo'))
             if err:
                 log_action(None, 'issue_mirror_status_failed',
                            {'key': key, 'error': str(err)[:200]},

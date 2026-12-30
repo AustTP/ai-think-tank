@@ -57,9 +57,9 @@ def _state(issues):
 def _mirror_rows():
     with serve._db() as conn:
         serve._ensure_gh_mirror_table(conn)
-        return [dict(zip(('issue_key', 'gh_number', 'gh_url', 'gh_state'),
-                         r)) for r in conn.execute(
-            'SELECT issue_key, gh_number, gh_url, gh_state '
+        return [dict(zip(('issue_key', 'gh_number', 'gh_url', 'gh_state',
+                          'repo'), r)) for r in conn.execute(
+            'SELECT issue_key, gh_number, gh_url, gh_state, repo '
             'FROM gh_issue_mirror ORDER BY issue_key').fetchall()]
 
 
@@ -185,3 +185,74 @@ class MirrorSweepTests(unittest.TestCase):
                  return_value=_state({'DEV-900': _issue()})):
             self.assertEqual(serve._issue_github_mirror_once(), 0)
         self.assertEqual(self._calls, [])
+
+    def test_explicit_github_repo_wins_over_the_default(self):
+        issue = _issue(githubRepo='AustTP/other-repo')
+        self.assertEqual(serve._mirror_repo_for(issue), 'AustTP/other-repo')
+
+    def test_team_map_default_applies_when_the_filer_names_no_repo(self):
+        with unittest.mock.patch.object(
+                serve, '_team_repo_map',
+                return_value={'dev': 'AustTP/team-repo'}):
+            self.assertEqual(serve._mirror_repo_for(_issue()),
+                             'AustTP/team-repo')
+
+    def test_default_falls_back_to_the_watch_repo(self):
+        self.assertEqual(serve._mirror_repo_for(_issue()),
+                         'AustTP/ai-think-tank')
+
+    def test_sweep_creates_the_issue_on_the_named_repo(self):
+        with unittest.mock.patch.object(
+                serve, '_github_call', side_effect=self._gh), \
+             unittest.mock.patch.object(
+                 serve, 'get_state_from_db',
+                 return_value=_state(
+                     {'DEV-900': _issue(githubRepo='AustTP/other-repo')})), \
+             unittest.mock.patch.object(
+                 serve, 'log_action', lambda *a, **k: None):
+            self.assertEqual(serve._issue_github_mirror_once(now=1000.0), 1)
+        method, url, body = self._calls[0]
+        self.assertIn('/repos/AustTP/other-repo/issues', url)
+        rows = _mirror_rows()
+        self.assertEqual(rows[0]['repo'], 'AustTP/other-repo')
+
+    def test_status_sync_targets_the_row_repo(self):
+        with unittest.mock.patch.object(
+                serve, '_github_call', side_effect=self._gh), \
+             unittest.mock.patch.object(
+                 serve, 'get_state_from_db',
+                 return_value=_state(
+                     {'DEV-900': _issue(githubRepo='AustTP/other-repo')})), \
+             unittest.mock.patch.object(
+                 serve, 'log_action', lambda *a, **k: None):
+            serve._issue_github_mirror_once(now=1000.0)
+        with unittest.mock.patch.object(
+                serve, '_github_call', side_effect=self._gh), \
+             unittest.mock.patch.object(
+                 serve, 'get_state_from_db',
+                 return_value=_state(
+                     {'DEV-900': _issue(status='done',
+                                        githubRepo='AustTP/other-repo')})), \
+             unittest.mock.patch.object(
+                 serve, 'log_action', lambda *a, **k: None):
+            self.assertEqual(serve._issue_github_mirror_once(now=2000.0), 1)
+        patches = [c for c in self._calls if c[0] == 'PATCH']
+        self.assertEqual(len(patches), 1)
+        self.assertIn('/repos/AustTP/other-repo/issues/', patches[0][1])
+
+    def test_allowlist_defaults_to_the_watch_repo(self):
+        with unittest.mock.patch.object(
+                serve, '_load_env',
+                return_value={'GITHUB_WATCH_REPO': 'AustTP/ai-think-tank'}):
+            self.assertEqual(serve._issue_repo_allowlist(),
+                             ['AustTP/ai-think-tank'])
+
+    def test_allowlist_extends_with_github_issue_repos(self):
+        with unittest.mock.patch.object(
+                serve, '_load_env',
+                return_value={'GITHUB_WATCH_REPO': 'AustTP/ai-think-tank',
+                              'GITHUB_ISSUE_REPOS':
+                                  'AustTP/other-repo, AustTP/third-repo'}):
+            self.assertEqual(serve._issue_repo_allowlist(),
+                             ['AustTP/other-repo', 'AustTP/third-repo',
+                              'AustTP/ai-think-tank'])

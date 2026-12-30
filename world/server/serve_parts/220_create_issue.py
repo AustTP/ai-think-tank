@@ -106,6 +106,24 @@ async def create_issue(request: Request):
         source_files=body.get('sourceFiles'))
     if issue is None:
         return JSONResponse({'error': 'issue could not be filed'}, status_code=400)
+    # Repo-generic issue chain (operator, 2026-12-30): a filer may name the
+    # GitHub repo the issue's work belongs to -- that repo's mirror, branch,
+    # and PR pipeline all follow. An agent names it explicitly; a player
+    # filing may too; when neither does, the team's configured default
+    # (GITHUB_REPO_BY_TEAM) applies. Everything is checked against the
+    # operator-managed allowlist (GITHUB_ISSUE_REPOS) -- a filer can never
+    # point work at a repo the operator has not named.
+    repo_hint = (body.get('githubRepo') or '').strip()
+    if not repo_hint:
+        repo_hint = (_team_repo_map().get(team_id) or '').strip()
+    if repo_hint:
+        allow = _issue_repo_allowlist()
+        if repo_hint not in allow:
+            return JSONResponse(
+                {'error': f'githubRepo {repo_hint!r} is not allowlisted -- '
+                          f'operator-managed repos: {", ".join(allow)}'},
+                status_code=400)
+        issue['githubRepo'] = repo_hint
     save_state_to_db(state)
     log_action(actor, 'issue_created', {'key': issue['key'], 'type': issue_type,
                                         'teamId': team_id, 'summary': issue['summary'][:200]},

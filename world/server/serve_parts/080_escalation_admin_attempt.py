@@ -1,6 +1,7 @@
 
 
 from core.review_decode import review_target
+import os
 
 
 def _roster_row_for(state, agent_id):
@@ -1005,6 +1006,20 @@ _SimWatchdogIntervalSEnv = _load_env().get('SIM_WATCHDOG_INTERVAL_S')
 _SimWatchdogStaleSEnv = _load_env().get('SIM_WATCHDOG_STALE_S')
 _SIM_WATCHDOG_INTERVAL_S = float(_SimWatchdogIntervalSEnv) if _SimWatchdogIntervalSEnv else 30.0
 _SIM_WATCHDOG_STALE_S = float(_SimWatchdogStaleSEnv) if _SimWatchdogStaleSEnv else 180.0
+# Hard-exit escalation (operator, 2026-12-30): a wedged pass thread cannot be
+# cancelled from the watchdog -- asyncio.to_thread has no kill, and the
+# pile-up guard keeps every new pass out while the old one blocks (live
+# 2026-12-30 19:15-19:32: a MainThread writer wedged on the DB link after a
+# network blip, 14 minutes of stale ticks, a recycle every 30s, tank dark the
+# whole time). systemd runs this service with Restart=always, so a hard exit
+# IS the recovery: fresh process, cleared threads, warm boot. The exit fires
+# only when the stale episode has survived HARD_EXIT_S of staleness AND at
+# least _SIM_WATCHDOG_HARD_EXIT_RESTARTS recycle attempts -- never for a
+# single slow save, and never while dormant (dormancy legitimately runs no
+# ticks, and a fired change window keeps the whole tank dormant by design).
+_HardExitSEnv = _load_env().get('SIM_WATCHDOG_HARD_EXIT_S')
+_SIM_WATCHDOG_HARD_EXIT_S = float(_HardExitSEnv) if _HardExitSEnv else 900.0
+_SIM_WATCHDOG_HARD_EXIT_RESTARTS = 3
 
 
 # Operator policy rebind (world/operator_policy.json -> serve-owned scalars).
@@ -1282,6 +1297,7 @@ async def _sim_watchdog_loop(sim_holder, interval_s=None, stale_s=None):
                         restarted)
                 except Exception as e:
                     print(f'[sim-watchdog] note failure error: {e}', flush=True)
+                _sim_watchdog_maybe_hard_exit('error-storm')
                 continue
             if held_wedge or (last and not _dormant()):
                 gap = time.time() - (held_since if held_wedge else last)
@@ -1303,10 +1319,44 @@ async def _sim_watchdog_loop(sim_holder, interval_s=None, stale_s=None):
                             'stale', f'no successful tick for {gap:.0f}s', restarted)
                     except Exception as e:
                         print(f'[sim-watchdog] note failure error: {e}', flush=True)
+                    _sim_watchdog_maybe_hard_exit('stale', gap_s=gap)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             print(f'[sim-watchdog] error: {e}', flush=True)
+
+
+def _sim_watchdog_maybe_hard_exit(kind, gap_s=None):
+    """Last rung of the escalation ladder (operator, 2026-12-30): when a
+    stale episode has survived the hard-exit staleness cap AND at least
+    _SIM_WATCHDOG_HARD_EXIT_RESTARTS recycle attempts, the in-process
+    watchdog cannot fix it -- a to_thread pass wedged on a DB link is
+    uncancellable, and the pile-up guard keeps every fresh pass out while
+    the old one blocks. systemd restarts this service with Restart=always,
+    so the honest escalation is a hard exit: fresh process, cleared threads,
+    warm boot in ~5s. Never called while dormant, and never before the
+    restart counter (reset on the next healthy tick) crosses the threshold."""
+    restarts = 0
+    try:
+        restarts = int(_SIM_WATCHDOG_RESTARTS)
+    except Exception:
+        pass
+    if restarts < _SIM_WATCHDOG_HARD_EXIT_RESTARTS:
+        return False
+    if gap_s is not None and gap_s < _SIM_WATCHDOG_HARD_EXIT_S:
+        return False
+    body = (f'{kind} episode survived {restarts} recycles'
+            + (f' and {gap_s:.0f}s of staleness' if gap_s is not None else '')
+            + ' -- exiting so systemd restarts the process with clean '
+              'threads. (Nothing in-process can cancel a wedged pass.)')
+    print(f'[sim-watchdog] HARD EXIT: {body}', flush=True)
+    try:
+        from integrations.notify import send_player_telegram_sync
+        send_player_telegram_sync('[AI Think Tank] sim loop hard-exit', body)
+    except Exception as e:
+        print(f'[sim-watchdog] hard-exit notify failed: {e}', flush=True)
+    os._exit(70)  # systemd Restart=always brings the tank back in seconds
+    return True  # reached only in tests where os._exit is mocked
 
 
 def _ensure_runtime_schemas():
