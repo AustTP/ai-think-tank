@@ -312,6 +312,112 @@ def _blackout_conflicts(start_ts, end_ts, windows):
     return out
 
 
+def _operator_blackout_labels(start_ts, end_ts):
+    """Labels of OPERATOR-configured blackout windows covering any minute of
+    the slot. Unlike the per-request blackoutWindows, these are set by the
+    player or the chief of staff (like schedules: an absolute one-off
+    interval or a daily recurrence) and every change request obeys them --
+    at request time and again at fire time. Unknown shape returns nothing;
+    the store is advisory fail-open only in the CRUD layer, never here."""
+    try:
+        rows = operator_blackout_list(active_only=True)
+    except Exception:
+        return []
+    return _blackout_conflicts(start_ts, end_ts, rows)
+
+
+def operator_blackout_add(by, item):
+    """Store one operator-configured blackout window.
+
+    Same shapes as the per-request blackoutWindows: an absolute interval
+    {"start": "YYYY-MM-DDTHH:MM", "end": "...", "label": "..."} or a daily
+    recurrence {"start": "HH:MM", "end": "HH:MM", "days": [0..6], "label":
+    "..."} (Monday is 0; days omitted means every day). Returns (ok,
+    payload) with the blackout id on ok.
+    """
+    parsed, err = _parse_blackout_windows([item] if item is not None else None)
+    if err:
+        return False, {'error': err}
+    entry = (parsed or [])[0]
+    blackout_id = 'obl-' + secrets.token_hex(5)
+    with _s()._db() as conn:
+        _ensure_blackouts_table(conn)
+        conn.execute(
+            'INSERT INTO operator_blackouts (id, label, kind, start, end, '
+            'days, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (blackout_id, entry.get('label') or None, entry['kind'],
+             entry['start'], entry['end'],
+             json.dumps(entry.get('days')) if entry.get('days') else None,
+             (by or 'player')[:120], time.time()))
+    _s().log_action(blackout_id, 'operator_blackout_added',
+                    {'by': by, 'kind': entry['kind'], 'start': entry['start'],
+                     'end': entry['end'], 'label': entry.get('label')},
+                    authorized=True)
+    return True, {'ok': True, 'id': blackout_id, 'blackout': entry}
+
+
+def operator_blackout_remove(blackout_id, by='player'):
+    """Delete one operator-configured blackout by id."""
+    with _s()._db() as conn:
+        _ensure_blackouts_table(conn)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute('SELECT id, label FROM operator_blackouts '
+                           'WHERE id = ?', (blackout_id,)).fetchone()
+        if not row:
+            return False, {'error': 'unknown blackout id'}
+        conn.execute('DELETE FROM operator_blackouts WHERE id = ?',
+                     (blackout_id,))
+    _s().log_action(blackout_id, 'operator_blackout_removed',
+                    {'by': by, 'label': row['label']}, authorized=True)
+    return True, {'ok': True, 'id': blackout_id, 'label': row['label']}
+
+
+def operator_blackout_list(active_only=False):
+    """Every operator-configured blackout, as parsed window dicts with the
+    id attached. active_only drops one-off absolute intervals whose end has
+    passed; daily recurrences always stay (they recur until removed)."""
+    import datetime as _dt
+    now = time.time()
+    out = []
+    with _s()._db() as conn:
+        _ensure_blackouts_table(conn)
+        conn.row_factory = sqlite3.Row
+        for row in conn.execute('SELECT id, label, kind, start, end, days, '
+                                'created_by, created_at '
+                                'FROM operator_blackouts ORDER BY created_at'):
+            entry = {'id': row['id'], 'kind': row['kind'],
+                     'start': row['start'], 'end': row['end'],
+                     'label': row['label'], 'createdBy': row['created_by']}
+            if row['days']:
+                try:
+                    entry['days'] = json.loads(row['days'])
+                except (TypeError, ValueError):
+                    entry['days'] = list(range(7))
+            if row['kind'] == 'absolute' and active_only:
+                end_dt = _parse_clock(row['end'], '%Y-%m-%dT%H:%M')
+                if not end_dt or end_dt.timestamp() <= now:
+                    continue
+            out.append(entry)
+    return out
+
+
+def _ensure_blackouts_table(conn):
+    # The operator blackout store (2026-12-30): windows the player or the
+    # chief of staff configures OUTSIDE any change request, like schedules.
+    # One-off absolute intervals and daily recurrences; every change request
+    # obeys them at request time and fire time.
+    conn.execute('''CREATE TABLE IF NOT EXISTS operator_blackouts (
+        id TEXT PRIMARY KEY,
+        label TEXT,
+        kind TEXT NOT NULL,
+        start TEXT NOT NULL,
+        end TEXT NOT NULL,
+        days TEXT,
+        created_by TEXT,
+        created_at REAL NOT NULL
+    )''')
+
+
 def _reserved_edit_rows(agent_id):
     with _s()._db() as conn:
         _ensure_table(conn)
@@ -883,6 +989,16 @@ def request_window(agent_id, date, start, duration_min, reason, validator=None,
     if blackout_hits:
         return False, {'error': 'the requested slot overlaps a declared '
                                 'blackout window: ' + '; '.join(blackout_hits)}
+    # Operator-configured blackouts (2026-12-30): windows the player or the
+    # chief of staff set outside any change request, like schedules. Every
+    # change request obeys them, whatever its own blackoutWindows declare.
+    operator_hits = _operator_blackout_labels(start_ts, end_ts)
+    if operator_hits:
+        return False, {'error': 'the requested slot overlaps an '
+                                'operator-configured blackout window: '
+                                + '; '.join(operator_hits)
+                                + ' -- pick another time or ask the owner '
+                                  'to remove it'}
     pre_apply_result = None
     pre_apply_tail = ''
     # Run the repo gate BEFORE the window for every change request, not just

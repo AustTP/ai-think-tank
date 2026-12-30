@@ -26,6 +26,16 @@ def _window_fire_blockers(window):
     for label in _blackout_conflicts(float(window['start_ts']),
                                      float(window['end_ts']), blackouts):
         blockers.append(f'blackout {label}')
+    # Operator-configured blackouts (2026-12-30): they can be added AFTER a
+    # window was approved, so the fire-time recheck is what actually holds
+    # them -- a covered window defers like any other blocker.
+    try:
+        operator_hits = _operator_blackout_labels(float(window['start_ts']),
+                                                  float(window['end_ts']))
+    except Exception:
+        operator_hits = []
+    for label in operator_hits:
+        blockers.append(f'operator blackout {label}')
     # Bare windows in the ledger predate the detailed change-request
     # contract. They still get the schedule and blackout recheck; the
     # validator, manifest, and window-only checks apply once a window carries

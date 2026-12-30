@@ -939,3 +939,87 @@ def _api_execute_workflow(service, spend_kind, base_url, method, req_headers, re
     return {'data': final_data, 'status': final_status, 'contentType': 'application/json',
             'usd': usd if spend.get('kind') == 'estimate_first' else None,
             'actualUsd': actual_cost, 'ids': values}
+
+
+@app.post('/api/selfedit/blackout')
+async def selfedit_blackout_add(request: Request):
+    """Operator-configured change-request blackout window.
+
+    Same two legitimate callers as the veto endpoint: the player session or
+    the chief of staff agent. Every change request obeys an operator
+    blackout at request time AND at fire time, whatever its own
+    blackoutWindows declare. Two shapes, like the per-request ones: an
+    absolute one-off {"start": "YYYY-MM-DDTHH:MM", "end": "...",
+    "label": "..."} or a daily recurrence {"start": "HH:MM", "end": "HH:MM",
+    "days": [0..6]} (Monday is 0; days omitted means every day). Tank local
+    time, same as every window clock in this module.
+    """
+    body = await request.json()
+    session = verify_session(request.cookies.get(SESSION_COOKIE_NAME))
+    agent_id = (body.get('agentId') or '').strip()
+    admin_agent = None
+    if agent_id and verify_agent_key(agent_id, request.headers.get('X-Agent-Key')) \
+            and _is_admin(get_state_from_db() or {}, agent_id):
+        admin_agent = agent_id
+    if not session and not admin_agent:
+        return JSONResponse({'error': 'only the player session or the chief '
+                                      'of staff agent may configure change-'
+                                      'request blackouts'}, status_code=403)
+    actor = 'player' if session else admin_agent
+    item = body.get('blackout') if isinstance(body.get('blackout'), dict) \
+        else {k: body.get(k) for k in ('start', 'end', 'days', 'label')
+              if body.get(k) is not None}
+    if not item.get('start') or not item.get('end'):
+        return JSONResponse({'error': 'start and end are required -- '
+                                      'absolute YYYY-MM-DDTHH:MM for a '
+                                      'one-off, or HH:MM for a daily '
+                                      'recurrence'}, status_code=400)
+    try:
+        ok, payload = await asyncio.to_thread(
+            _selfedit.operator_blackout_add, actor, item)
+    except Exception as exc:
+        print(f'[selfedit] blackout add crashed: {exc}', flush=True)
+        return JSONResponse({'error': f'blackout add failed: {exc}'},
+                            status_code=500)
+    log_action(actor, 'selfedit_blackout_add', {'ok': ok,
+               'note': ((payload or {}).get('error') or '')[:160]},
+               authorized=True)
+    return JSONResponse(payload, status_code=200 if ok else 400)
+
+
+@app.get('/api/selfedit/blackouts')
+async def selfedit_blackouts_list():
+    """List every operator-configured blackout window. Open to any caller:
+    a blackout is not a secret -- requesters need to know why their slot was
+    refused."""
+    rows = await asyncio.to_thread(_selfedit.operator_blackout_list)
+    return JSONResponse({'blackouts': rows})
+
+
+@app.delete('/api/selfedit/blackout/{blackout_id}')
+async def selfedit_blackout_remove(blackout_id: str, request: Request):
+    """Remove one operator-configured blackout by id. Player session or the
+    chief of staff agent, same as adding."""
+    session = verify_session(request.cookies.get(SESSION_COOKIE_NAME))
+    agent_id = (request.query_params.get('agentId') or '').strip()
+    admin_agent = None
+    if agent_id and verify_agent_key(agent_id, request.headers.get('X-Agent-Key')) \
+            and _is_admin(get_state_from_db() or {}, agent_id):
+        admin_agent = agent_id
+    if not session and not admin_agent:
+        return JSONResponse({'error': 'only the player session or the chief '
+                                      'of staff agent may remove change-'
+                                      'request blackouts'}, status_code=403)
+    actor = 'player' if session else admin_agent
+    try:
+        ok, payload = await asyncio.to_thread(
+            _selfedit.operator_blackout_remove, blackout_id, actor)
+    except Exception as exc:
+        print(f'[selfedit] blackout remove crashed: {exc}', flush=True)
+        return JSONResponse({'error': f'blackout remove failed: {exc}'},
+                            status_code=500)
+    log_action(actor, 'selfedit_blackout_remove', {'ok': ok,
+               'id': blackout_id,
+               'note': ((payload or {}).get('error') or '')[:160]},
+               authorized=True)
+    return JSONResponse(payload, status_code=200 if ok else 400)
