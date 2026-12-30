@@ -1474,7 +1474,13 @@ def _openrouter_chat_post(body, provider=None):
             headers=headers,
             method='POST',
         )
-        return json.loads(_urlopen_with_resilience(req, timeout=30))
+        # 180s, not 30s (2026-12-30): a chat completion over a 98-tool
+        # schema with a long transcript routinely needs a minute or more on
+        # a busy gateway; at 30s every retry attempt died identically and
+        # the run recorded "model call failed: The read operation timed
+        # out" -- auditor passes 11 and 12 died this way mid-investigation
+        # (15/15 clean tool calls, then a slow synthesis turn).
+        return json.loads(_urlopen_with_resilience(req, timeout=180))
 
     def _post_once_tracked(payload):
         # Training capture (opt-in): one row per POST, so the
