@@ -113,6 +113,12 @@ async def create_issue(request: Request):
     _append_passport_decision('issue_created', actor,
                               {'key': issue['key'], 'type': issue_type, 'teamId': team_id,
                                'summary': issue['summary'][:200]})
+    # GitHub issue mirror (operator, 2026-12-30): kick the sweep right after
+    # filing so the GitHub issue exists within seconds, not on the next
+    # sweep cadence. Best-effort and exactly-once (the ledger dedups); the
+    # 120s sweep is the backstop for anything this pass misses.
+    import threading as _threading
+    _threading.Thread(target=_issue_github_mirror_once, daemon=True).start()
     return JSONResponse({'ok': True, 'issue': issue})
 
 

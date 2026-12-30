@@ -142,6 +142,8 @@ async def _lifespan(app):
         else asyncio.create_task(_osv_dependency_audit_loop())
     github_watch_task = None if VILLAGE_MODE \
         else asyncio.create_task(_github_watch_loop())
+    issue_mirror_task = None if VILLAGE_MODE \
+        else asyncio.create_task(_issue_mirror_loop())
     owner_calendar_task = None if VILLAGE_MODE \
         else asyncio.create_task(_owner_calendar_loop())
     tier_boot_backfill_task = asyncio.create_task(_model_tier_boot_backfill())
@@ -330,6 +332,8 @@ async def _lifespan(app):
         osv_audit_task.cancel()
     if github_watch_task is not None:
         github_watch_task.cancel()
+    if issue_mirror_task is not None:
+        issue_mirror_task.cancel()
     if owner_calendar_task is not None:
         owner_calendar_task.cancel()
     if slack_task is not None:
