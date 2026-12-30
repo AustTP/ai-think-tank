@@ -46,6 +46,9 @@ FORUM_TITLE_MAX = 200
 FORUM_BODY_MAX = 20_000
 FORUM_BOARD_MAX = 24
 FORUM_THREAD_POST_CAP = 200
+# Reply trees (operator, 2026-12-30) nest like Reddit; the cap keeps one
+# exchange from becoming a staircase a reader has to scroll through.
+FORUM_THREAD_DEPTH_CAP = 12
 # Global thread bound. Dropped threads (reconcile) keep the count honest;
 # the cap fail-closed reason names the remedy (close or graduate) instead of
 # silently evicting the oldest thread -- deletion is never automatic here.
@@ -547,14 +550,39 @@ def forum_can_read(state, thread, actor_point, actor=None):
                                stamped=stamped)
 
 
-def forum_reply(state, thread_id, body, author, now_ms=None):
-    """Append one post to an existing thread. Village-bound: a village-scope
-    actor may only reply inside her own village; the player/admin/server
-    voice may reply anywhere. Clearance: the board's snapshot minRead never
-    bars a reply by itself -- the REPLY gate is the board's current minReply
-    resolved against the author's position. A closed or graduated thread
-    refuses posts (its argument ended); a full thread refuses with its cap
-    reason. Every accepted post re-arms the review clock."""
+def forum_post_depth(thread, post):
+    """Depth of one post in the thread's reply tree: a thread-level reply
+    (no parent) is depth 0, a reply to it is depth 1, and so on. An
+    orphaned parent pointer (its ancestor post is not in the thread, which
+    only legacy corruption could produce) reads as depth 0 -- a render
+    decision, never a refusal."""
+    by_n = {p.get('n'): p for p in (thread.get('posts') or [])}
+    depth, cur = 0, post
+    seen = set()
+    while True:
+        parent_n = (cur or {}).get('parent')
+        if not parent_n or parent_n in seen or parent_n not in by_n:
+            return depth
+        seen.add(parent_n)
+        depth += 1
+        cur = by_n[parent_n]
+
+
+def forum_reply(state, thread_id, body, author, now_ms=None, parent=None):
+    """Append one post to an existing thread. Reddit-style reply trees
+    (operator, 2026-12-30): `parent` optionally names the post number this
+    reply answers -- None (or a number that resolves to the thread's
+    opening post) means a thread-level reply; any other valid post number
+    nests the reply under that post, and subtrees nest the same way.
+    Village-bound: a village-scope actor may only reply inside her own
+    village; the player/admin/server voice may reply anywhere. Clearance:
+    the board's snapshot minRead never bars a reply by itself -- the REPLY
+    gate is the board's current minReply resolved against the author's
+    position. A closed or graduated thread refuses posts (its argument
+    ended); a full thread refuses with its cap reason; a reply that would
+    nest deeper than FORUM_THREAD_DEPTH_CAP refuses rather than let one
+    exchange become a staircase. Every accepted post re-arms the review
+    clock."""
     body = (body or '').strip()
     if not body:
         return None, 'body required'
@@ -586,12 +614,33 @@ def forum_reply(state, thread_id, body, author, now_ms=None):
     if len(thread.get('posts') or []) >= FORUM_THREAD_POST_CAP:
         return None, ('thread is full (%d posts) -- close it or graduate it'
                       % FORUM_THREAD_POST_CAP)
+    parent_n = None
+    parent_post = None
+    if parent is not None and str(parent).strip() != '':
+        try:
+            parent_n = int(str(parent).strip())
+        except (TypeError, ValueError):
+            return None, f'parent must be a post number, got {parent!r}'
+        parent_post = next((p for p in (thread.get('posts') or [])
+                            if p.get('n') == parent_n), None)
+        if parent_post is None:
+            return None, (f'no post #{parent_n} in {thread_id} -- '
+                          'reply to a post that exists')
+        if forum_post_depth(thread, parent_post) + 1 \
+                > FORUM_THREAD_DEPTH_CAP:
+            return None, ('reply nesting is capped at '
+                          f'{FORUM_THREAD_DEPTH_CAP} deep -- reply higher '
+                          'in that subthread')
     import time as _time
     now_ms = now_ms if now_ms is not None else int(_time.time() * 1000)
     n = int(thread.get('postSeq') or 1) + 1
     thread['postSeq'] = n
-    thread.setdefault('posts', []).append(
-        {'n': n, 'by': author or None, 'at': int(now_ms), 'body': body})
+    post = {'n': n, 'by': author or None, 'at': int(now_ms), 'body': body}
+    # A reply to the OPENING post stays a top-level post in the tree (the
+    # opening post IS the thread's face); only deeper parents nest.
+    if parent_post is not None and parent_n != 1:
+        post['parent'] = parent_n
+    thread.setdefault('posts', []).append(post)
     forum_review_refresh(state, thread, now_ms)
     record_memory_provenance(
         state, author, f'{thread["id"]}#p{n}',
@@ -602,32 +651,41 @@ def forum_reply(state, thread_id, body, author, now_ms=None):
         source=None, scope='village', clock=SLOW_CLOCK,
         review_after_ms=thread['reviewAfterMs'],
         village_id=thread.get('villageId') or DEFAULT_VILLAGE)
-    # Mail-on-reply (operator, 2026-12-30): the thread's author learns her
-    # thread received a response, and when the reply answers a previous
-    # post, that post's author learns too. Mailbox-only by design -- this
-    # never wakes anyone; wake-on-mail stays its own path. Self-replies and
-    # 'player' (no agent record; the player sees the thread in the UI) are
-    # skipped, and one participant gets ONE mail even when both rules hit.
+    # Mail-on-reply (operator, 2026-12-30; parent semantics 2026-12-30):
+    # the thread's author learns her thread received a response, and when
+    # the reply answers a specific post (a nested reply), that post's
+    # author learns too. Mailbox-only by design -- this never wakes anyone;
+    # wake-on-mail stays its own path. Self-replies and 'player' (no agent
+    # record; the player sees the thread in the UI) are skipped, and one
+    # participant gets ONE mail even when both rules hit.
     try:
-        posts = thread.get('posts') or []
-        prev_by = (posts[-2] or {}).get('by') if len(posts) >= 2 else None
+        posted = thread.get('posts') or []
+        parent_by = (posted[-1] or {}).get('parent')
+        parent_post2 = (next((p for p in posted
+                              if p.get('n') == parent_by), None)
+                        if parent_by else None)
         mailed = []
-        for who in (thread.get('author'), prev_by):
+        for who in (thread.get('author'),
+                    (parent_post2 or {}).get('by')):
             if not who or who == author or who == 'player' or who in mailed:
                 continue
             agent = (state.get('agents') or {}).get(who)
             if not agent:
                 continue
             mailed.append(who)
+            where = (f'reply to #{parent_by}' if parent_by
+                     and parent_by != 1 else
+                     (f'reply to #1' if parent_by else 'thread reply'))
             _append_mailbox(agent, {
                 'kind': 'forum_reply', 'ts': now_ms,
-                'threadId': thread_id,
+                'threadId': thread_id, 'postN': n,
+                'parentN': parent_by or None,
                 'from': author or None, 'to': who,
                 'subject': ('New reply on "'
                             + (thread.get('title') or thread_id) + '"'),
                 'text': (f'{author} replied on the {slug} board '
-                         f'("{thread.get("title") or thread_id}"): '
-                         f'{body[:160]}'),
+                         f'("{thread.get("title") or thread_id}") '
+                         f'[{where}]: {body[:160]}'),
             })
     except Exception:
         pass  # notification must never fail the reply
@@ -839,7 +897,9 @@ def forum_context_digest(state, village_id, now_ms, actor_point=0,
                  f'(by={t.get("author") or "?"}, posts={len(posts)},'
                  f' opened={t.get("createdAt")}){aim}']
         for p in tail:
-            lines.append(f'  p{p.get("n")} {p.get("by") or "?"}: '
+            parent_n = p.get('parent')
+            mark = (f' (answering p{parent_n})' if parent_n else '')
+            lines.append(f'  p{p.get("n")} {p.get("by") or "?"}{mark}: '
                          f'{(p.get("body") or "").strip()[:800]}')
         blocks.append('\n'.join(lines))
     return '\n\n'.join(blocks)

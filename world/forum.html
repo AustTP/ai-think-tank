@@ -20,6 +20,10 @@
   .meta { font-size: 12px; color: #9aa0a6; }
   .title { font-size: 15px; font-weight: 600; margin: 7px 0 2px; }
   .post { border-top: 1px solid #23262c; margin-top: 8px; padding-top: 8px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .subtree { margin-left: 18px; border-left: 2px solid #23262c; padding-left: 10px; }
+  .preply { font-size: 12px; background: none; border: none; color: #7cb8ff; padding: 0 6px 0 0; cursor: pointer; }
+  .preply:hover { text-decoration: underline; background: none; }
+  .repling { font-size: 12px; color: #6ee7a0; }
   .pby { font-size: 12px; color: #7cb8ff; }
   .empty { color: #9aa0a6; padding: 24px 0; }
   button { background: #262b33; color: #e8e6e3; border: 1px solid #3a3f47; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 14px; }
@@ -69,24 +73,46 @@ function badgeBoard(t){
 function badgeAudience(t){
   return (t.audience || []).length ? `<span class="meta">FOR: ${esc(t.audience.join(', '))}</span>` : '';
 }
-function post(p){
-  return `<div class="post"><span class="pby">p${esc(p.n)} ${esc(p.by || '?')} · ${esc(p.at)}</span><br>${esc(p.body)}</div>`;
+const DEPTH_CAP = 12;
+let PENDING_REPLY = {};
+function childrenMap(posts){
+  const kids = {};
+  for (const p of posts) {
+    const key = p.parent || 0;  // 0 = root (no parent or orphaned pointer)
+    (kids[key] = kids[key] || []).push(p);
+  }
+  return kids;
+}
+function renderTree(tid, kids, parentKey, depth, stOpen){
+  let out = '';
+  for (const p of (kids[parentKey] || [])) {
+    const canReply = stOpen && depth < DEPTH_CAP;
+    out += `<div class="post" id="p-${esc(tid)}-${p.n}">`
+      + `<span class="pby">p${esc(p.n)} ${esc(p.by || '?')} · ${esc(p.at)}${p.parent ? ' · <span class="repling">answering p' + esc(p.parent) + '</span>' : ''}</span>`
+      + (canReply ? ` <button class="preply" onclick="askReply('${esc(tid)}',${p.n})">reply</button>` : '')
+      + `<br>${esc(p.body)}</div>`
+      + renderTree(tid, kids, p.n, depth + 1, stOpen);
+  }
+  return out;
 }
 function card(t){
   const st = t.status || 'open';
+  const stOpen = st === 'open';
   const grads = t.graduatedTo ? ` → ${esc(t.graduatedTo.kind)}/${esc(t.graduatedTo.id)}` : '';
   const outcome = t.outcome ? `<div class="meta">Verdict: ${esc(t.outcome)}</div>` : '';
+  const tree = renderTree(t.id, childrenMap(t.posts || []), 0, 0, stOpen);
   return `<div class="card">
     <div class="row">
       <span class="badge ${st}">${st}</span>
-      ${t.expired && st === 'open' ? '<span class="badge">review overdue</span>' : ''}
+      ${t.expired && stOpen ? '<span class="badge">review overdue</span>' : ''}
       ${badgeBoard(t)}${badgeAudience(t)}
       <span class="meta">${esc(t.villageId)} · ${esc(t.author || '?')} · ${esc(t.createdAt)} · ${t.postCount} posts</span>
     </div>
     <div class="title">${esc(t.title)}</div>${outcome}
-    ${(t.posts || []).slice(-8).map(post).join('')}
-    ${st === 'open' ? `
+    ${tree}
+    ${stOpen ? `
       <div style="margin-top:10px">
+        <div class="meta" id="rp-${esc(t.id)}"></div>
         <textarea id="r-${esc(t.id)}" placeholder="Reply (one post)"></textarea>
         <div class="row">
           <button onclick="reply('${esc(t.id)}')">Reply</button>
@@ -143,10 +169,25 @@ async function postBoard(){
   say(d.ok ? `created topic ${d.board.name} (open by default: anyone can read and post)` : (d.error || 'refused'), !!d.ok);
   if (d.ok) load();
 }
+function askReply(id, n){
+  PENDING_REPLY[id] = n;
+  const box = document.getElementById('r-' + id);
+  const rp = document.getElementById('rp-' + id);
+  if (rp) rp.innerHTML = `replying to p${n} · <button class="preply" onclick="clearReply('${esc(id)}')">clear</button>`;
+  if (box) { box.focus(); }
+}
+function clearReply(id){
+  PENDING_REPLY[id] = null;
+  const rp = document.getElementById('rp-' + id);
+  if (rp) rp.textContent = '';
+}
 async function reply(id){
+  const parent = PENDING_REPLY[id] || undefined;
   const body = { threadId: id, body: document.getElementById('r-' + id).value };
+  if (parent) body.parent = parent;
   const r = await fetch('/api/forum/reply', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   const d = await r.json();
+  if (d.ok) { PENDING_REPLY[id] = null; }
   say(d.ok ? `posted to ${id}` : (d.error || 'refused'), !!d.ok);
   if (d.ok) load();
 }

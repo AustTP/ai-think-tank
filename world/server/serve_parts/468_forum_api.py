@@ -81,7 +81,7 @@ def _forum_thread_view(thread, now_ms=None):
         'postCount': len(thread.get('posts') or []),
         'posts': [
             {'n': p.get('n'), 'by': p.get('by'), 'at': p.get('at'),
-             'body': p.get('body')}
+             'body': p.get('body'), 'parent': p.get('parent') or None}
             for p in (thread.get('posts') or [])
         ],
         'closedBy': thread.get('closedBy'), 'closedAt': thread.get('closedAt'),
@@ -176,7 +176,7 @@ def _forum_read_row_authorized(request, state, thread, point):
 def forum_write_server(actor, action, thread_id=None, title=None, body=None,
                        tag=None, board=None, audience=None, village_id=None,
                        outcome=None, target_kind=None, target_id=None,
-                       mirror_to=None):
+                       mirror_to=None, parent=None):
     """The ONE server-authoritative forum write path, callable from the
     content executor thread (like _write_wiki_server, not an app route):
     applies the sim helper, saves, and logs. Returns
@@ -191,7 +191,8 @@ def forum_write_server(actor, action, thread_id=None, title=None, body=None,
                 state, title, body, actor, board=board or tag,
                 audience=audience, village_id=village_id)
         elif action == 'reply':
-            record, err = _sim.forum_reply(state, thread_id, body, actor)
+            record, err = _sim.forum_reply(state, thread_id, body, actor,
+                                           parent=parent)
         elif action == 'close':
             record, err = _sim.forum_close_thread(
                 state, thread_id, actor, outcome=outcome)
@@ -239,7 +240,8 @@ async def _forum_write_endpoint(request: Request, action: str, required):
         village_id=None,
         outcome=body.get('outcome'),
         target_kind=body.get('targetKind'), target_id=body.get('targetId'),
-        mirror_to=body.get('mirrorTo'))
+        mirror_to=body.get('mirrorTo'),
+        parent=body.get('parent'))
     if record is None:
         return JSONResponse({'error': err or 'refused'}, status_code=400)
     return JSONResponse({'ok': True, 'thread': _forum_thread_view(record)})

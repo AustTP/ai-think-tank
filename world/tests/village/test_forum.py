@@ -389,9 +389,11 @@ class RepliesAndClocks(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(post['posts'][-1]['by'], 'theo')
 
-    def test_reply_mails_thread_author_and_previous_poster(self):
-        # Operator, 2026-12-30: a reply mails the thread author; a reply to
-        # a response also mails the author of the response being answered.
+    def test_reply_mails_thread_author_and_parent_author(self):
+        # Operator, 2026-12-30 (reply trees): a reply mails the thread
+        # author; a NESTED reply also mails the author of the post it
+        # answers. A flat reply has no answered post, so only the thread
+        # author learns.
         state = _seed()
         state['agents']['ben'] = {'id': 'ben', 'name': 'Ben',
                                   'villageId': 'main'}
@@ -408,16 +410,24 @@ class RepliesAndClocks(unittest.TestCase):
         self.assertEqual(ada_mail[0]['threadId'], thread['id'])
         self.assertEqual(ada_mail[0]['from'], 'theo')
         self.assertEqual(ada_mail[0]['to'], 'ada')
-        # ben answers theo's response: ada (thread author) AND theo
-        # (previous poster) each get mail.
-        sim.forum_reply(state, thread['id'], 'Counterpoint', 'ben',
+        # ben answers theo's response as a FLAT reply: ada (thread author)
+        # only -- no answered post exists.
+        sim.forum_reply(state, thread['id'], 'Flat counterpoint', 'ben',
                         now_ms=NOW)
-        ada_mail = state['agents']['ada'].get('mailbox') or []
+        self.assertEqual(len(state['agents']['ada'].get('mailbox') or []),
+                         2)
+        self.assertEqual(state['agents']['theo'].get('mailbox') or [], [])
+        # ben NESTS under theo's post (n=2): ada (thread author) AND theo
+        # (the answered post's author) each get mail.
+        sim.forum_reply(state, thread['id'], 'Nested counterpoint', 'ben',
+                        now_ms=NOW, parent=2)
         theo_mail = state['agents']['theo'].get('mailbox') or []
-        self.assertEqual(len(ada_mail), 2)
         self.assertEqual(len(theo_mail), 1)
         self.assertEqual(theo_mail[0]['from'], 'ben')
         self.assertEqual(theo_mail[0]['to'], 'theo')
+        self.assertEqual(theo_mail[0]['parentN'], 2)
+        self.assertEqual(len(state['agents']['ada'].get('mailbox') or []),
+                         3)
 
     def test_reply_mail_skips_self_and_player_and_dedups(self):
         state = _seed()
@@ -428,9 +438,11 @@ class RepliesAndClocks(unittest.TestCase):
         # ada replies to her own thread: no mail to herself.
         sim.forum_reply(state, thread['id'], 'Self note', 'ada', now_ms=NOW)
         self.assertEqual(state['agents']['ada'].get('mailbox') or [], [])
-        # theo answers ada's self-reply: ada gets ONE mail (she is both
-        # thread author and the previous poster), theo none.
-        sim.forum_reply(state, thread['id'], 'From theo', 'theo', now_ms=NOW)
+        # theo NESTS under ada's self-reply (n=2): ada is BOTH the thread
+        # author and the answered post's author -- she gets ONE mail, not
+        # two.
+        sim.forum_reply(state, thread['id'], 'From theo', 'theo',
+                        now_ms=NOW, parent=2)
         ada_mail = state['agents']['ada'].get('mailbox') or []
         self.assertEqual(len(ada_mail), 1)
         self.assertIsNone(state['agents'].get('theo'))
@@ -485,6 +497,107 @@ class RepliesAndClocks(unittest.TestCase):
                                     now_ms=NOW)
         self.assertIsNone(post)
         self.assertIn('close it or graduate it', err)
+
+
+class ReplyTrees(unittest.TestCase):
+    """Reddit-style reply trees (operator, 2026-12-30): posts carry an
+    optional parent post number, nesting arbitrarily, capped in depth."""
+
+    def test_nested_reply_stamps_parent_and_flat_reply_does_not(self):
+        state = _seed()
+        state['agents']['theo'] = {'id': 'theo', 'name': 'Theo'}
+        thread, _ = sim.forum_create_thread(state, 'T', 'Open', 'ada',
+                                            now_ms=NOW)
+        _, err = sim.forum_reply(state, thread['id'], 'Flat reply', 'theo',
+                                 now_ms=NOW)
+        self.assertIsNone(err)
+        post = thread['posts'][-1]
+        self.assertEqual(post['n'], 2)
+        self.assertNotIn('parent', post)
+        _, err = sim.forum_reply(state, thread['id'], 'Nested reply', 'ada',
+                                 now_ms=NOW, parent=2)
+        self.assertIsNone(err)
+        post = thread['posts'][-1]
+        self.assertEqual(post['parent'], 2)
+        self.assertEqual(sim.forum_post_depth(thread, post), 1)
+        # The flat post reads as a root (depth 0).
+        self.assertEqual(sim.forum_post_depth(thread, thread['posts'][1]), 0)
+        # Deep nesting: depth accumulates through the chain (p4 depth 2,
+        # p5 depth 3, p6 depth 4).
+        for n in range(4, 7):
+            _, err = sim.forum_reply(state, thread['id'], f'p{n}', 'theo',
+                                     now_ms=NOW, parent=n - 1)
+            self.assertIsNone(err)
+        self.assertEqual(sim.forum_post_depth(thread, thread['posts'][-1]),
+                         4)
+
+    def test_reply_to_opening_post_is_top_level(self):
+        state = _seed()
+        state['agents']['theo'] = {'id': 'theo', 'name': 'Theo'}
+        thread, _ = sim.forum_create_thread(state, 'T', 'Open', 'ada',
+                                            now_ms=NOW)
+        post, err = sim.forum_reply(state, thread['id'], 'On p1', 'theo',
+                                    now_ms=NOW, parent=1)
+        self.assertIsNone(err)
+        self.assertNotIn('parent', post['posts'][-1])
+        self.assertEqual(sim.forum_post_depth(thread, post['posts'][-1]), 0)
+
+    def test_unknown_parent_refused(self):
+        state = _seed()
+        state['agents']['theo'] = {'id': 'theo', 'name': 'Theo'}
+        thread, _ = sim.forum_create_thread(state, 'T', 'Open', 'ada',
+                                            now_ms=NOW)
+        post, err = sim.forum_reply(state, thread['id'], 'x', 'theo',
+                                    now_ms=NOW, parent=99)
+        self.assertIsNone(post)
+        self.assertIn('no post #99', err)
+        post, err = sim.forum_reply(state, thread['id'], 'x', 'theo',
+                                    now_ms=NOW, parent='p3')
+        self.assertIsNone(post)
+        self.assertIn('parent must be a post number', err)
+
+    def test_depth_cap_refuses_staircase(self):
+        state = _seed()
+        state['agents']['theo'] = {'id': 'theo', 'name': 'Theo'}
+        thread, _ = sim.forum_create_thread(state, 'T', 'Open', 'ada',
+                                            now_ms=NOW)
+        sim.forum_reply(state, thread['id'], 'root', 'theo', now_ms=NOW)
+        # The chain runs to exactly the cap: p3 at depth 1 .. p13+1 at
+        # depth FORUM_THREAD_DEPTH_CAP.
+        n = 3
+        while n <= 2 + sim.FORUM_THREAD_DEPTH_CAP:
+            _, err = sim.forum_reply(state, thread['id'], f'p{n}', 'ada',
+                                     now_ms=NOW, parent=n - 1)
+            self.assertIsNone(err, f'depth-legal reply p{n} was refused')
+            n += 1
+        last = thread['posts'][-1]
+        self.assertEqual(sim.forum_post_depth(thread, last),
+                         sim.FORUM_THREAD_DEPTH_CAP)
+        post, err = sim.forum_reply(state, thread['id'], 'one deeper',
+                                    'theo', now_ms=NOW,
+                                    parent=thread['postSeq'])
+        self.assertIsNone(post)
+        self.assertIn('nesting is capped at', err)
+
+    def test_orphan_parent_reads_as_root(self):
+        state = _seed()
+        state['agents']['theo'] = {'id': 'theo', 'name': 'Theo'}
+        thread, _ = sim.forum_create_thread(state, 'T', 'Open', 'ada',
+                                            now_ms=NOW)
+        sim.forum_reply(state, thread['id'], 'root', 'theo', now_ms=NOW)
+        # Legacy corruption only: a post whose parent pointer points at a
+        # post the thread does not hold reads as a root, not a refusal or
+        # a crash.
+        ghost = {'n': 99, 'by': 'ada', 'at': NOW, 'body': 'ghost',
+                 'parent': 42}
+        thread['posts'].append(ghost)
+        self.assertEqual(sim.forum_post_depth(thread, ghost), 0)
+        post, err = sim.forum_reply(state, thread['id'], 'under ghost',
+                                    'theo', now_ms=NOW, parent=99)
+        self.assertIsNone(err)
+        self.assertEqual(thread['posts'][-1]['parent'], 99)
+        self.assertEqual(sim.forum_post_depth(thread, thread['posts'][-1]),
+                         1)
 
 
 class CloseAndGraduate(unittest.TestCase):

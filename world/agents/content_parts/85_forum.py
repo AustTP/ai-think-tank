@@ -15,7 +15,8 @@ deliberation. You have one turn. The open threads your clearance allows in
 your village are quoted below, then answer with ONE JSON object and nothing
 else:
 
-  {"action": "reply", "threadId": "<id>", "body": "<your post>"}
+  {"action": "reply", "threadId": "<id>", "body": "<your post>",
+   "parent": <optional post number>}
   {"action": "new", "title": "<<=200 chars>", "body": "<your opening post>",
    "board": "<which board: commons, directors, leadership, exec, ...>",
    "audience": ["<optional job titles this topic is aimed at>"]}
@@ -28,6 +29,11 @@ Rules:
 - Thread headers may carry "FOR: <job titles>". That is WHERE the debate
   belongs, not a lock: chime in whenever you have something useful, but a
   thread aimed at another function is usually theirs to lead.
+- Threads are reply TREES (like Reddit). Each post is quoted as pN. Reply
+  to a SPECIFIC post with "parent": <its N> when you are answering that
+  post or one line of it; omit "parent" to join the main thread. A reply
+  to the opening post (p1) is a main-thread reply. Posts nest arbitrarily
+  under the post they answer, so a long side-exchange stays a subthread.
 - Reply when an open thread genuinely covers the question; do not fork a
   debate that is already happening. Open a NEW thread only for a topic with
   no home. Bodies say what you claim and why, concretely.
@@ -100,10 +106,17 @@ def _run_forum_content(snapshot, agent_id, task, base_ctx=None):
         return
     action = str(parsed.get('action') or '').strip().lower()
     if action == 'reply':
+        parent_raw = parsed.get('parent')
+        try:
+            parent = int(parent_raw) if parent_raw is not None \
+                and str(parent_raw).strip() != '' else None
+        except (TypeError, ValueError):
+            parent = None  # a garbage parent is a thread-level reply
         record, err = _serve.forum_write_server(
             agent_id, 'reply',
             thread_id=str(parsed.get('threadId') or '').strip(),
-            body=str(parsed.get('body') or ''))
+            body=str(parsed.get('body') or ''),
+            parent=parent)
         if record is None:
             _sim_module._store_content_result(task.get('id'), {
                 'note': f'Forum turn "{title}" was refused: {err} '
@@ -111,10 +124,14 @@ def _run_forum_content(snapshot, agent_id, task, base_ctx=None):
                 'ok': False,
             })
             return
+        posted = record.get('posts') or []
+        landed = posted[-1] if posted else {}
+        under = (f' under #{landed.get("parent")}'
+                 if (landed or {}).get('parent') else ' (main thread)')
         _sim_module._store_content_result(task.get('id'), {
             'note': (f'Replied to thread {record["id"]} '
                      f'"{record["title"]}" (post '
-                     f'#{len(record.get("posts") or [])}).'),
+                     f'#{len(posted)}{under}).'),
             'ok': True,
         })
         return
