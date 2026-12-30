@@ -966,6 +966,37 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
             linked_issue = (state.get('issues') or {}).get(req.get('issueKey'))
             if linked_issue and linked_issue.get('dependsOnTask'):
                 depends_on = linked_issue['dependsOnTask']
+            # Repo-generic work chain (operator, 2026-12-30): an issue that
+            # names its GitHub repo (githubRepo, allowlist-checked at filing)
+            # cards work on THAT repo -- the executor uses the github_repo
+            # tool's work/write/commit/push actions and the change rides the
+            # repo_work approval chain, not the tank's own sandbox.
+            repo_target = (linked_issue or {}).get('githubRepo')
+            if repo_target:
+                req['githubRepo'] = repo_target
+                # Repo cards ride the SPIKE executor (it already offers the
+                # github_repo tool loop), and their deliverable contract is
+                # the pushed PR, not a tank-sandbox artifact: the external
+                # repo's own CI + the repo_work two-agent approval is the
+                # real gate, so the tank's code grade would only reject the
+                # honest work.
+                if deliverable in (None, '', 'code'):
+                    deliverable = 'note'
+                    req['deliverable'] = 'note'
+                instructions += (
+                    '\n\nREPO WORK MODE: this card\'s change belongs to the '
+                    f'GitHub repo {repo_target} -- do NOT edit the tank\'s '
+                    'own files for it. Use the github_repo tool: action=work '
+                    f'(url https://github.com/{repo_target}, issueKey '
+                    f'{req.get("issueKey") or ""}) opens a writeable clone '
+                    'and a repo work order; action=write to create or '
+                    'change files; action=commit with a clear message; '
+                    'action=push to push the tank/ branch and open the pull '
+                    'request. The PR then needs the validator director, the '
+                    'chief of staff, and green CI before it merges. Finish '
+                    'by reporting the PR url -- never report the card done '
+                    'without a pushed PR or a concrete reason one could not '
+                    'be opened.')
             if not meeting_card:
                 assigned_worker = _refinement_assigned_worker(
                     state, req, filed_by, pending)
@@ -981,6 +1012,10 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                 # the mint-time half of the contract; the completion gate reads
                 # the same field.
                 if deliverable == 'report' and queue_task_type not in ('spike', 'report', 'research'):
+                    queue_task_type = 'spike'
+                # A repo-targeted card always rides the spike executor: that
+                # is the lane whose tool loop offers github_repo.
+                if req.get('githubRepo'):
                     queue_task_type = 'spike'
                 queue_work(state, [{
                     # The filer's authored headline wins over the decorated
@@ -1005,6 +1040,10 @@ def _resolve_refinement(state, pending, now_ms, decider=None, reader=None):
                     'never': never,
                     'dependsOn': depends_on,
                     'issueKey': req.get('issueKey') or None,
+                    # The repo the card's code change belongs to (allowlist-
+                    # checked at filing); the executor's prompt and tool grant
+                    # read it.
+                    'githubRepo': req.get('githubRepo'),
                     # A chief-of-staff directive marks the request high priority
                     # so the groomed card is picked before ordinary backlog work.
                     'priority': req.get('priority'),

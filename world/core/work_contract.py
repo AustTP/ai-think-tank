@@ -35,7 +35,7 @@ _WORK_CARD_FIELDS = (
     'distill', 'distillSince', 'budgetMs', 'sourcePaths', 'reportPath',
     'assignedTo', 'reissueOf', 'attempts', '_pauseParks', '_unreachableBy',
     '_reassignedTo',
-    'directedTo', 'issueKey', 'requestId', 'sequence', 'templateId', 'incident',
+    'directedTo', 'issueKey', 'githubRepo', 'requestId', 'sequence', 'templateId', 'incident',
     'directRoute', 'teamId', 'sprintId', 'adversarialTaskId', 'featureId',
     'backlogItemId', 'productId', 'wikiPageIds', 'reviewOf', 'parentTaskId',
     'bestEffort', 'reviewAuthorId', 'checklist', 'pipelineStep', 'kbClass',

@@ -791,6 +791,11 @@ def queue_work(state, items):
             # 'player') travels with its issueKey so the player task records its
             # provenance -- same class of whitelist as 'distill'/'checklist'.
             'issueKey': item.get('issueKey') or None,
+            # Repo-generic work chain: the allowlisted GitHub repo this
+            # card's change belongs to (operator, 2026-12-30) -- the coding
+            # executor grants the github_repo work actions and points its
+            # prompt at this repo when present.
+            'githubRepo': item.get('githubRepo') or None,
             'requestId': item.get('requestId') or None,
             # Cards of one large request run in sequence (see _assign_due_item).
             'sequence': item.get('sequence'),
