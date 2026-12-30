@@ -675,7 +675,7 @@ def forum_reply(state, thread_id, body, author, now_ms=None, parent=None):
             mailed.append(who)
             where = (f'reply to #{parent_by}' if parent_by
                      and parent_by != 1 else
-                     (f'reply to #1' if parent_by else 'thread reply'))
+                     ('reply to #1' if parent_by else 'thread reply'))
             _append_mailbox(agent, {
                 'kind': 'forum_reply', 'ts': now_ms,
                 'threadId': thread_id, 'postN': n,
