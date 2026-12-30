@@ -389,6 +389,82 @@ class RepliesAndClocks(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(post['posts'][-1]['by'], 'theo')
 
+    def test_reply_mails_thread_author_and_previous_poster(self):
+        # Operator, 2026-12-30: a reply mails the thread author; a reply to
+        # a response also mails the author of the response being answered.
+        state = _seed()
+        state['agents']['ben'] = {'id': 'ben', 'name': 'Ben',
+                                  'villageId': 'main'}
+        state['agents']['theo'] = {'id': 'theo', 'name': 'Theo'}
+        thread, _ = sim.forum_create_thread(state, 'T', 'Open', 'ada',
+                                            now_ms=NOW)
+        # theo is the admin and crosses village bounds; ada (thread
+        # author) gets the mail.
+        sim.forum_reply(state, thread['id'], 'First response', 'theo',
+                        now_ms=NOW)
+        ada_mail = state['agents']['ada'].get('mailbox') or []
+        self.assertEqual(len(ada_mail), 1)
+        self.assertEqual(ada_mail[0]['kind'], 'forum_reply')
+        self.assertEqual(ada_mail[0]['threadId'], thread['id'])
+        self.assertEqual(ada_mail[0]['from'], 'theo')
+        self.assertEqual(ada_mail[0]['to'], 'ada')
+        # ben answers theo's response: ada (thread author) AND theo
+        # (previous poster) each get mail.
+        sim.forum_reply(state, thread['id'], 'Counterpoint', 'ben',
+                        now_ms=NOW)
+        ada_mail = state['agents']['ada'].get('mailbox') or []
+        theo_mail = state['agents']['theo'].get('mailbox') or []
+        self.assertEqual(len(ada_mail), 2)
+        self.assertEqual(len(theo_mail), 1)
+        self.assertEqual(theo_mail[0]['from'], 'ben')
+        self.assertEqual(theo_mail[0]['to'], 'theo')
+
+    def test_reply_mail_skips_self_and_player_and_dedups(self):
+        state = _seed()
+        state['agents']['ben'] = {'id': 'ben', 'name': 'Ben',
+                                  'villageId': 'main'}
+        thread, _ = sim.forum_create_thread(state, 'T', 'Open', 'ada',
+                                            now_ms=NOW)
+        # ada replies to her own thread: no mail to herself.
+        sim.forum_reply(state, thread['id'], 'Self note', 'ada', now_ms=NOW)
+        self.assertEqual(state['agents']['ada'].get('mailbox') or [], [])
+        # theo answers ada's self-reply: ada gets ONE mail (she is both
+        # thread author and the previous poster), theo none.
+        sim.forum_reply(state, thread['id'], 'From theo', 'theo', now_ms=NOW)
+        ada_mail = state['agents']['ada'].get('mailbox') or []
+        self.assertEqual(len(ada_mail), 1)
+        self.assertIsNone(state['agents'].get('theo'))
+        # player opens a thread; theo replies -> player is skipped (no
+        # agent record); ada is uninvolved.
+        thread2, _ = sim.forum_create_thread(state, 'T2', 'Open', 'player',
+                                             now_ms=NOW)
+        sim.forum_reply(state, thread2['id'], 'From theo', 'theo', now_ms=NOW)
+        self.assertEqual(len(state['agents']['ada'].get('mailbox') or []),
+                         1)
+        self.assertNotIn('player', state['agents'])
+
+    def test_reply_mail_failure_never_fails_the_reply(self):
+        state = _seed()
+        state['agents'] = None  # poisoned lookup must not break replying
+        thread, _ = sim.forum_create_thread.__wrapped__(state, 'T', 'Open',
+                                                        'ada',
+                                                        now_ms=NOW) \
+            if hasattr(sim.forum_create_thread, '__wrapped__') else \
+            (None, None)
+        # Rebuild a minimal open thread directly and reply with agents=None.
+        state['agents'] = None
+        state['forum'] = {'threads': {'t-x': {
+            'id': 't-x', 'title': 'T', 'board': 'commons', 'status': 'open',
+            'posts': [{'n': 1, 'by': 'ada', 'at': NOW, 'body': 'open'}],
+            'postSeq': 1, 'minRead': 0, 'clearance': None,
+            'villageId': 'main', 'author': 'ada',
+            'reviewAfterMs': NOW + sim.FORUM_REVIEW_DAYS * 86400000,
+            'audience': []}}}
+        post, err = sim.forum_reply(state, 't-x', 'From theo', 'theo',
+                                    now_ms=NOW)
+        self.assertIsNone(err)
+        self.assertEqual(post['posts'][-1]['by'], 'theo')
+
     def test_closed_thread_refuses_posts(self):
         state = _seed()
         thread, _ = sim.forum_create_thread(state, 'T', 'B', 'ada', now_ms=NOW)

@@ -602,6 +602,35 @@ def forum_reply(state, thread_id, body, author, now_ms=None):
         source=None, scope='village', clock=SLOW_CLOCK,
         review_after_ms=thread['reviewAfterMs'],
         village_id=thread.get('villageId') or DEFAULT_VILLAGE)
+    # Mail-on-reply (operator, 2026-12-30): the thread's author learns her
+    # thread received a response, and when the reply answers a previous
+    # post, that post's author learns too. Mailbox-only by design -- this
+    # never wakes anyone; wake-on-mail stays its own path. Self-replies and
+    # 'player' (no agent record; the player sees the thread in the UI) are
+    # skipped, and one participant gets ONE mail even when both rules hit.
+    try:
+        posts = thread.get('posts') or []
+        prev_by = (posts[-2] or {}).get('by') if len(posts) >= 2 else None
+        mailed = []
+        for who in (thread.get('author'), prev_by):
+            if not who or who == author or who == 'player' or who in mailed:
+                continue
+            agent = (state.get('agents') or {}).get(who)
+            if not agent:
+                continue
+            mailed.append(who)
+            _append_mailbox(agent, {
+                'kind': 'forum_reply', 'ts': now_ms,
+                'threadId': thread_id,
+                'from': author or None, 'to': who,
+                'subject': ('New reply on "'
+                            + (thread.get('title') or thread_id) + '"'),
+                'text': (f'{author} replied on the {slug} board '
+                         f'("{thread.get("title") or thread_id}"): '
+                         f'{body[:160]}'),
+            })
+    except Exception:
+        pass  # notification must never fail the reply
     # Every mutator returns (thread, err) for one uniform API shape; the
     # appended post is thread['posts'][-1].
     return thread, None
