@@ -1326,6 +1326,12 @@ async def _sim_watchdog_loop(sim_holder, interval_s=None, stale_s=None):
             print(f'[sim-watchdog] error: {e}', flush=True)
 
 
+def _sim_watchdog_exit(code=70):
+    """The actual process exit, one seam so tests can observe the escalation
+    without killing the pytest runner."""
+    os._exit(code)
+
+
 def _sim_watchdog_maybe_hard_exit(kind, gap_s=None):
     """Last rung of the escalation ladder (operator, 2026-12-30): when a
     stale episode has survived the hard-exit staleness cap AND at least
@@ -1345,6 +1351,15 @@ def _sim_watchdog_maybe_hard_exit(kind, gap_s=None):
         return False
     if gap_s is not None and gap_s < _SIM_WATCHDOG_HARD_EXIT_S:
         return False
+    # Under pytest the watchdog records the escalation but never kills the
+    # runner (the suite drives real stale episodes with tiny intervals and
+    # simulated gaps; exit code 70 would end the CI job, live 2026-12-30).
+    test_mode = globals().get('_state_io_test_mode')
+    if callable(test_mode) and test_mode():
+        print(f'[sim-watchdog] hard-exit escalation SURPRESSED under the '
+              f'test sandbox ({kind}, restarts={restarts}, gap={gap_s})',
+              flush=True)
+        return True
     body = (f'{kind} episode survived {restarts} recycles'
             + (f' and {gap_s:.0f}s of staleness' if gap_s is not None else '')
             + ' -- exiting so systemd restarts the process with clean '
@@ -1355,8 +1370,8 @@ def _sim_watchdog_maybe_hard_exit(kind, gap_s=None):
         send_player_telegram_sync('[AI Think Tank] sim loop hard-exit', body)
     except Exception as e:
         print(f'[sim-watchdog] hard-exit notify failed: {e}', flush=True)
-    os._exit(70)  # systemd Restart=always brings the tank back in seconds
-    return True  # reached only in tests where os._exit is mocked
+    _sim_watchdog_exit(70)  # systemd Restart=always brings the tank back in seconds
+    return True  # reached only when the exit seam is mocked in tests
 
 
 def _ensure_runtime_schemas():

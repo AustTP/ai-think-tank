@@ -42,9 +42,12 @@ class HardExitTests(unittest.TestCase):
     def setUp(self):
         self._exits = []
         self._cm = unittest.mock.patch.object(
-            serve.os, '_exit',
-            side_effect=lambda code: self._exits.append(code))
+            serve, '_sim_watchdog_exit',
+            side_effect=lambda code=70: self._exits.append(code))
         self._cm.start()
+        self._testmode = unittest.mock.patch.object(
+            serve, '_state_io_test_mode', return_value=False)
+        self._testmode.start()
         self._notify = unittest.mock.patch.object(
             serve, 'send_player_telegram_sync', lambda *a, **k: None)
         self._notify.start()
@@ -54,6 +57,7 @@ class HardExitTests(unittest.TestCase):
     def tearDown(self):
         serve._SIM_WATCHDOG_RESTARTS = self._restarts
         self._cm.stop()
+        self._testmode.stop()
         self._notify.stop()
 
     def test_below_the_recycle_threshold_never_exits(self):
