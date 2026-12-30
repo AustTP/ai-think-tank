@@ -926,6 +926,8 @@ def _spike_first_tool(backlog, instructions):
     turn one on the curated RSS feeds."""
     if _spike_wants_social_login(backlog, instructions):
         return 'search_web' if _serve.TAVILY_API_KEY else True
+    if _spike_wants_receipt_audit(backlog, instructions):
+        return 'read_db_records'
     if _spike_wants_internal_review(backlog, instructions):
         return 'search_library'
     if _spike_wants_x_trending(backlog, instructions):

@@ -1081,6 +1081,27 @@ _INTERNAL_REVIEW_MARKERS = (
 )
 
 
+_RECEIPT_AUDIT_MARKERS = (
+    'tool_receipts', 'invariant audit', 'failure taxonomy', 'invariant pass',
+    'audit over tool receipts', 'read the tank\'s own receipts',
+    'receipts table', 'tools_offered',
+)
+
+
+def _spike_wants_receipt_audit(backlog, instructions):
+    """Receipt-audit-flavored spike detection (2026-12-29): an invariant
+    audit over tool_receipts must OPEN with read_db_records, not a library
+    search. Five auditor passes stalled into fabricated tool-surface claims
+    ("exactly one/two tools") while their own tools_offered receipt said 98
+    -- the models anchored on prior reports instead of their function list.
+    One forced db call puts the real tables in the transcript and ends the
+    anchoring. Same proven force-the-tool fix as search_web/internal-review,
+    applied before those checks so an audit card never routes to them.
+    """
+    text = f'{backlog or ""} {instructions or ""}'.lower()
+    return any(marker in text for marker in _RECEIPT_AUDIT_MARKERS)
+
+
 def _spike_wants_internal_review(backlog, instructions):
     """Best-effort keyword detection of an internal-prior-art-flavored spike
     (e.g. "review Team A's approach before we build something similar") --
