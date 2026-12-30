@@ -37,7 +37,21 @@ class ToolTraceTest(unittest.TestCase):
         self.assertEqual(tool_trace.current_trace_id(), trace_id)
         self.assertEqual(tool_trace.current_task_id(), 'task-1')
         ctx = tool_trace.current()
-        self.assertEqual(ctx, {'trace_id': trace_id, 'task_id': 'task-1'})
+        self.assertEqual(ctx, {'trace_id': trace_id, 'task_id': 'task-1',
+                               'agent_id': None})
+
+    def test_bind_round_carries_agent_id(self):
+        # F3 (auditor pass 14): tool receipts could not be attributed to an
+        # agent because the trace context never carried one.
+        trace_id = tool_trace.mint_trace_id()
+        token = tool_trace.bind_round(trace_id, task_id='task-1',
+                                      agent_id='agent-a')
+        try:
+            ctx = tool_trace.current()
+            self.assertEqual(ctx, {'trace_id': trace_id, 'task_id': 'task-1',
+                                   'agent_id': 'agent-a'})
+        finally:
+            tool_trace.unbind_round(token)
 
     def test_nested_set_current_joins_the_existing_trace(self):
         outer = tool_trace.mint_trace_id()

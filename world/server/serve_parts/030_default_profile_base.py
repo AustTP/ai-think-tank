@@ -724,6 +724,11 @@ def write_tool_receipt(tool, ok, task_id=None, agent_id=None, status=None,
         trace_id = ctx.get('trace_id')
         if task_id is None:
             task_id = ctx.get('task_id')
+        # F3 (auditor pass 14): every receipt row had agent_id NULL, so
+        # receipts could not be attributed to an agent. The tool loop binds
+        # the run's agent into the ambient trace; receipts inherit it.
+        if agent_id is None:
+            agent_id = ctx.get('agent_id')
         output_sha256 = None
         output_bytes = None
         if output is not None:

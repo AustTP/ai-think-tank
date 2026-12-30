@@ -65,6 +65,30 @@ class AskToolLoop(unittest.TestCase):
         self.assertEqual(executed, [('search_web', {'query': 'current facts'})])
         self.assertEqual(calls['n'], 2)
 
+    def test_receipts_carry_agent_id(self):
+        # F3 (auditor pass 14): tool_receipts rows had agent_id NULL on every
+        # row, so receipts could not be attributed to an agent. The loop now
+        # binds the run's agent into the trace and receipts inherit it.
+        calls = {'n': 0}
+
+        def fake_post(model, messages, tools=None, max_tokens=None, tool_choice=None):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                return {'choices': [{'message': {'role': 'assistant', 'content': None,
+                                                 'tool_calls': [_search_tool_call()]}}]}
+            return {'choices': [{'message': {'role': 'assistant', 'content': 'done'}}]}
+
+        with unittest.mock.patch.object(serve, '_post_openrouter_raw',
+                                        side_effect=fake_post):
+            serve._call_agent_tool_loop(
+                'm', [{'role': 'user', 'content': 'q'}], serve.AGENT_ASK_TOOLS,
+                lambda n, a: 'tool output', agent_id='tester-agent')
+        with serve._db() as conn:
+            rows = conn.execute(
+                "SELECT agent_id FROM tool_receipts WHERE agent_id = 'tester-agent'"
+            ).fetchall()
+        self.assertTrue(rows, 'no receipt carried the run agent_id')
+
     def test_loop_respects_max_iterations(self):
         def fake_post(model, messages, tools=None, max_tokens=None, tool_choice=None):
             return {'choices': [{'message': {'role': 'assistant', 'content': None,

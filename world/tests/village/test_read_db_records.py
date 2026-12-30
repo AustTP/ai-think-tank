@@ -134,6 +134,98 @@ class ReadDbRecords(unittest.TestCase):
         self.assertTrue(out['ok'])
         self.assertEqual([r['id'] for r in out['rows']], ['task-9002'])
 
+    def test_jsonfield_numeric_filter(self):
+        # F1 (auditor pass 14): a numeric jsonField operand hit PG as
+        # 'operator does not exist: text = integer' because ->> yields text
+        # and the operand was bound raw. Grades must be filterable by
+        # number -- the Class 2 grade-below-floor sweep depends on it.
+        # Self-contained rows: tests in this module share one DB and run
+        # alphabetically, so this test must not depend on another's inserts.
+        with serve._db() as conn:
+            conn.execute('INSERT INTO task_archive (id, blob, updated_at) '
+                         'VALUES (?, ?, ?)',
+                         ('task-9003', json.dumps(
+                             {'status': 'done', 'grade': 0, 'room': 'atlas'}),
+                          3.0))
+            conn.execute('INSERT INTO task_archive (id, blob, updated_at) '
+                         'VALUES (?, ?, ?)',
+                         ('task-9005', json.dumps(
+                             {'status': 'done', 'grade': 5.0, 'room': 'atlas'}),
+                          5.0))
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'task_archive',
+            'where': [{'jsonField': 'grade', 'op': '=', 'value': 0}],
+        })
+        self.assertTrue(out['ok'], out.get('error'))
+        self.assertEqual([r['id'] for r in out['rows']], ['task-9003'])
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'task_archive',
+            'where': [{'jsonField': 'grade', 'op': '>', 'value': 4}],
+        })
+        self.assertTrue(out['ok'], out.get('error'))
+        self.assertEqual([r['id'] for r in out['rows']], ['task-9005'])
+
+    def test_jsonfield_numeric_pg_clause_shape(self):
+        # The PG branch binds numeric operands through CAST(... AS numeric)
+        # and booleans as jsonb's lowercase text; prove the shape without a
+        # live PG server.
+        import db_backend
+        with serve._db() as conn:
+            clause, params = [], []
+            with unittest.mock.patch.object(db_backend, 'is_postgres',
+                                            return_value=True):
+                clause, params = serve._db_records_where(conn, 'task_archive', [
+                    {'jsonField': 'grade', 'op': '<', 'value': 2.5},
+                    {'jsonField': 'flag', 'op': '=', 'value': True},
+                    {'jsonField': 'room', 'op': '=', 'value': 'atlas'},
+                ])
+        self.assertIn("CAST(blob::jsonb->>'grade' AS numeric) < ?", clause)
+        self.assertIn("blob::jsonb->>'flag' = ?", clause)
+        self.assertIn("blob::jsonb->>'room' = ?", clause)
+        self.assertEqual(params, [2.5, 'true', 'atlas'])
+
+    def test_jsonfield_none_is_null(self):
+        # = ? never matches SQL NULL on either dialect; a null/missing
+        # jsonField value must render IS NULL instead.
+        with serve._db() as conn:
+            conn.execute('INSERT INTO task_archive (id, blob, updated_at) '
+                         'VALUES (?, ?, ?)',
+                         ('task-9004', json.dumps({'note': 'no grade here'}),
+                          4.0))
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'task_archive',
+            'where': [{'jsonField': 'grade', 'op': '=', 'value': None}],
+        })
+        self.assertTrue(out['ok'], out.get('error'))
+        self.assertIn('task-9004', [r['id'] for r in out['rows']])
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'task_archive',
+            'where': [{'jsonField': 'grade', 'op': '!=', 'value': None}],
+        })
+        self.assertTrue(out['ok'], out.get('error'))
+        self.assertNotIn('task-9004', [r['id'] for r in out['rows']])
+
+    def test_page_cap_hit_carries_continuation_hint(self):
+        # F2 (auditor pass 14): a full page looked like the whole table and
+        # no cursor existed. The response now says how to sweep the rest.
+        with serve._db() as conn:
+            for i in range(3):
+                conn.execute('INSERT INTO tool_receipts (ts, trace_id, '
+                             'task_id, tool, ok) VALUES (?, ?, ?, ?, 1)',
+                             (1000.0 + i, 'tr-hint', 'task-hint', 't'))
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'tool_receipts', 'limit': 2,
+            'orderBy': 'ts',
+        })
+        self.assertTrue(out['ok'])
+        self.assertTrue(out.get('pageCapHit'))
+        self.assertIn('ts', out.get('continuationHint', ''))
+        out = serve.read_db_records('lydia', {
+            'op': 'select', 'table': 'tool_receipts', 'limit': 50,
+        })
+        self.assertTrue(out['ok'])
+        self.assertNotIn('pageCapHit', out)
+
     def test_jsonfield_requires_blob_column(self):
         out = serve.read_db_records('lydia', {
             'op': 'select', 'table': 'tool_receipts',

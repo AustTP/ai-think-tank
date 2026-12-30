@@ -19,19 +19,19 @@ def mint_trace_id():
     return 'tr-' + secrets.token_hex(8)
 
 
-def set_current(trace_id, task_id=None):
-    """Bind a trace (and optionally its task) to the current context.
-    Nested runs keep an existing trace: a re-entrant loop inside a round
-    must join the round, not fork a new identity."""
+def set_current(trace_id, task_id=None, agent_id=None):
+    """Bind a trace (and optionally its task and agent) to the current
+    context. Nested runs keep an existing trace: a re-entrant loop inside a
+    round must join the round, not fork a new identity."""
     existing = _CURRENT.get()
     if existing and existing.get('trace_id'):
         return existing['trace_id']
-    ctx = {'trace_id': trace_id, 'task_id': task_id}
+    ctx = {'trace_id': trace_id, 'task_id': task_id, 'agent_id': agent_id}
     _CURRENT.set(ctx)
     return trace_id
 
 
-def bind_round(trace_id, task_id=None):
+def bind_round(trace_id, task_id=None, agent_id=None):
     """Bind a round trace and return the reset token. Returns None when an
     ambient round already exists (a nested loop joins it; nothing to
     reset). Pair with unbind_round(token) so the trace ends with the run
@@ -40,7 +40,8 @@ def bind_round(trace_id, task_id=None):
     existing = _CURRENT.get()
     if existing and existing.get('trace_id'):
         return None
-    return _CURRENT.set({'trace_id': trace_id, 'task_id': task_id})
+    return _CURRENT.set({'trace_id': trace_id, 'task_id': task_id,
+                         'agent_id': agent_id})
 
 
 def unbind_round(token):

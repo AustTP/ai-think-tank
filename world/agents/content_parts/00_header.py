@@ -1015,6 +1015,7 @@ def _run_supervisor_content(snapshot, agent_id, task, base_ctx=None):
             execute_tool, max_iterations=10, max_tokens=1600,
             service='supervisor', force_first_tool='supervisor_report',
             return_transcript=True, task_id=task.get('id'),
+            agent_id=agent_id,
             conversation_policy=task_tool_policy({
                 **task,
                 'approvedTools': ['delegate', 'schedules', 'supervisor_grant_budget',

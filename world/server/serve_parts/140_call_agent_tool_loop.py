@@ -507,7 +507,7 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
                           service='__player_ask__', force_first_tool=False, return_transcript=False,
                           task_id=None, village_id=None, escalate_model=None,
                           conversation_policy=None, on_before_tools=None,
-                          on_after_tools=None):
+                          on_after_tools=None, agent_id=None):
     # Trace-scoped wrapper (C2, 2026-12-29): one round trace per tool-loop
     # run, bound for exactly the run's duration. Every action_log row and
     # tool receipt written inside the run joins it via the ambient context
@@ -524,7 +524,7 @@ def _call_agent_tool_loop(model, messages, tools, execute_tool, max_iterations=3
         from core.tool_trace import (mint_trace_id as _mint_trace_id,
                                      bind_round as _bind_round,
                                      unbind_round as _unbind_round)
-        _trace_token = _bind_round(_mint_trace_id(), task_id)
+        _trace_token = _bind_round(_mint_trace_id(), task_id, agent_id)
     except Exception:
         _trace_token = None
     # Offer-side receipt (Class 2 of the failure taxonomy): a run graded on

@@ -672,6 +672,7 @@ async def _ask_core(state, question, agent_id_hint=None, location=None, max_toke
                 force_first_tool=ask_force_first_tool,
                 escalate_model=ask_escalate_chain,
                 village_id=_sim_village_for_agent(pick),
+                agent_id=pick,
                 conversation_policy=task_tool_policy(
                     {'approvedTools': approved_tools or [], 'taskType': 'ask',
                      'allowCommit': is_security_test_role}))

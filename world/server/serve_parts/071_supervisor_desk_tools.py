@@ -296,11 +296,38 @@ def _db_records_where(conn, table, raw):
                 raise ValueError(f'bad jsonField {field!r}')
             if op not in DB_RECORDS_WHERE_OPS:
                 raise ValueError(f'unsupported operator {op!r}')
+            # F1 (auditor pass 14): PG's ->> yields TEXT, so binding a raw
+            # int/float made PG raise 'operator does not exist: text =
+            # integer'. Bind numeric operands through a numeric cast, booleans
+            # as the lowercase text jsonb renders, and None as IS (NOT) NULL
+            # (= ? never matches SQL NULL on either dialect).
+            if value is None:
+                if op == '=':
+                    null_clause = 'IS NULL'
+                elif op == '!=':
+                    null_clause = 'IS NOT NULL'
+                else:
+                    raise ValueError('null jsonField value supports only '
+                                     'the = and != operators')
+                if is_pg:
+                    clauses.append(f"blob::jsonb->>'{field}' {null_clause}")
+                else:
+                    clauses.append(f"json_extract(blob, '$.{field}') {null_clause}")
+                continue
             if is_pg:
-                clauses.append(f"blob::jsonb->>'{field}' {op} ?")
+                if isinstance(value, bool):
+                    clauses.append(f"blob::jsonb->>'{field}' {op} ?")
+                    params.append('true' if value else 'false')
+                elif isinstance(value, (int, float)) and op != 'LIKE':
+                    clauses.append(
+                        f"CAST(blob::jsonb->>'{field}' AS numeric) {op} ?")
+                    params.append(value)
+                else:
+                    clauses.append(f"blob::jsonb->>'{field}' {op} ?")
+                    params.append(value)
             else:
                 clauses.append(f"json_extract(blob, '$.{field}') {op} ?")
-            params.append(value)
+                params.append(value)
             continue
         if column not in columns:
             raise ValueError(f'unknown column {column!r}')
@@ -393,8 +420,19 @@ def read_db_records(agent_id, args):
                     return {'ok': False, 'error': _read_records_error_hint(str(exc))}
                 rows = [{k: _db_records_cell(v) for k, v in dict(row).items()}
                         for row in fetched]
-                return {'ok': True, 'table': table, 'rows': rows,
-                        'returned': len(rows), 'limit': limit}
+                out = {'ok': True, 'table': table, 'rows': rows,
+                       'returned': len(rows), 'limit': limit}
+                # F2 (auditor pass 14): a full page with no continuation hint
+                # looked like the whole table. Say how to sweep the rest.
+                if len(rows) == limit:
+                    sweep_col = order_by or 'ts'
+                    out['pageCapHit'] = True
+                    out['continuationHint'] = (
+                        'page cap hit; sweep the rest with where '
+                        "[{column: '" + sweep_col + "', op: '<', "
+                        "value: <last row's " + sweep_col + ">}] and orderBy "
+                        + sweep_col + ' (epoch seconds for ts columns)')
+                return out
             return {'error': 'read_db_records supports only tables/describe/select '
                              'ops -- it is a read-only surface with no write path'}
     except ValueError as exc:

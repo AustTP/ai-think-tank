@@ -613,6 +613,7 @@ def _run_spike_content(snapshot, agent_id, task, base_ctx=None):
             escalate_model=[_serve._mid_tier_slug(), _serve._high_tier_slug()],
             task_id=task.get('id'),
             village_id=_sim_village_of_agent(snapshot, agent_id),
+            agent_id=agent_id,
             conversation_policy=task_tool_policy(task),
             on_before_tools=_checkpoint_before,
             on_after_tools=_checkpoint_after)
