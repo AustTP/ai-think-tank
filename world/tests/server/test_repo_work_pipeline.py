@@ -83,6 +83,22 @@ class RepoWorkPipelineTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn('plain branch name', payload['error'])
 
+    def test_open_records_the_resolved_pr_base(self):
+        ok, payload = serve.repo_work_open(
+            'owner/repo-x', issue_key='DEV-527', base_branch='dev',
+            by='player')
+        self.assertTrue(ok)
+        self.assertEqual(payload['baseBranch'], 'dev')
+        with serve._db() as conn:
+            row = serve._repo_work_row(conn, payload['id'])
+        self.assertEqual(row[18], 'dev')
+
+    def test_open_refuses_a_base_that_is_not_a_plain_ref(self):
+        ok, payload = serve.repo_work_open(
+            'owner/repo-x', base_branch='dev --upload-pack=evil', by='player')
+        self.assertFalse(ok)
+        self.assertIn('plain branch name', payload['error'])
+
     def test_open_allowlisted_repo_defaults_the_tank_branch(self):
         ok, payload = serve.repo_work_open(
             'owner/repo-x', issue_key='DEV-527', by='player')

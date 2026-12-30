@@ -134,15 +134,21 @@ class RepoWorkToolTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _github_repos(self):
+    def _github_repos(self, existing=('main',)):
         self._patch_github(
             lambda method, url, body=None, timeout=30: (
-                ({'default_branch': 'main'}, None)
-                if '/pulls' not in url and '/repos/owner/repo-x' in url
-                else (None, 'unexpected call')))
+                ({'html_url': 'https://github.com/owner/repo-x/pull/7',
+                  'number': 7}, None)
+                if '/pulls' in url else
+                ({'name': url.split('/branches/')[1]}, None)
+                if '/branches/' in url
+                and url.split('/branches/')[1] in existing else
+                (None, 'Not Found (base branch missing)')
+                if '/branches/' in url else
+                ({'default_branch': 'main'}, None)))
 
-    def _open_work(self, agent='agent-1'):
-        self._github_repos()
+    def _open_work(self, agent='agent-1', existing=('main',)):
+        self._github_repos(existing=existing)
         out = serve._github_repo_tool(
             agent, {'action': 'work', 'url': 'https://github.com/owner/repo-x',
                     'issueKey': 'DEV-527'})
@@ -180,6 +186,43 @@ class RepoWorkToolTests(unittest.TestCase):
         self.assertEqual(row[2], 'owner/repo-x')
         self.assertTrue(row[3].startswith('tank/dev-527'))
         self.assertEqual(row[4], 'building')
+
+    def test_work_targets_the_operator_configured_base_branch(self):
+        # A repo with an environment flow (feature -> dev -> test -> prod)
+        # PRs into its integration branch, never the default.
+        config = unittest.mock.patch.object(
+            serve, '_repo_work_base_branches',
+            return_value={'owner/repo-x': 'dev'})
+        config.start()
+        self.addCleanup(config.stop)
+        self._github_repos(existing=('dev', 'main'))
+        out = self._open_work(existing=('dev', 'main'))
+        self.assertIn('PR base dev (config override of default main)', out)
+        workspace = self._workspace_id(out)
+        record = serve._repo_ws_read_record(workspace)
+        self.assertEqual(record['baseBranch'], 'dev')
+        with serve._db() as conn:
+            row = serve._repo_work_row(conn, record['workId'])
+        self.assertEqual(row[18], 'dev')
+
+    def test_work_refuses_a_configured_base_that_does_not_exist(self):
+        config = unittest.mock.patch.object(
+            serve, '_repo_work_base_branches',
+            return_value={'owner/repo-x': 'dev'})
+        config.start()
+        self.addCleanup(config.stop)
+        with serve._db() as conn:
+            serve._ensure_repo_work_table(conn)
+            before = conn.execute(
+                'SELECT COUNT(*) FROM repo_work').fetchone()[0]
+        self._github_repos(existing=('main',))
+        out = self._open_work()
+        self.assertIn('base branch', out)
+        self.assertIn('dev', out)
+        with serve._db() as conn:
+            after = conn.execute(
+                'SELECT COUNT(*) FROM repo_work').fetchone()[0]
+        self.assertEqual(after, before)
 
     def test_write_refuses_a_read_only_review_workspace(self):
         out = serve._github_repo_tool(

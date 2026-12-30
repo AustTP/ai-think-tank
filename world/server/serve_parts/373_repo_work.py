@@ -30,6 +30,24 @@ _REPO_WORK_MERGE_WAIT_S = 30 * 60  # same PR-wait budget as the tank's own PRs
 _REPO_WORK_POLL_S = 60.0
 
 
+def _repo_work_base_branches():
+    """Operator-configured per-repo PR base branches (GITHUB_REPO_BASE_BRAN
+    CHES, JSON object {"owner/repo": "dev"}). Repos with an environment flow
+    (feature -> dev -> test/stage -> prod) name their integration branch and
+    every work PR targets it; a repo without an entry falls back to its own
+    default branch. The operator owns the map -- an agent never picks the
+    branch changes merge into."""
+    raw = (_load_env().get('GITHUB_REPO_BASE_BRANCHES') or '').strip()
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return {str(repo).strip(): str(base).strip()
+            for repo, base in (data or {}).items()
+            if str(repo).strip() and re.fullmatch(
+                r'[A-Za-z0-9][A-Za-z0-9._/-]{0,100}', str(base).strip())}
+
+
 def _ensure_repo_work_table(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS repo_work (
         id TEXT PRIMARY KEY,
@@ -50,8 +68,14 @@ def _ensure_repo_work_table(conn):
         created_by TEXT,
         created_at REAL NOT NULL,
         updated_at REAL NOT NULL,
-        error TEXT
+        error TEXT,
+        base_branch TEXT
     )''')
+    # Work orders opened before the base-branch column existed: their PR
+    # base was the repo's default branch (the only v1 behavior).
+    cols = [r[1] for r in conn.execute('PRAGMA table_info(repo_work)')]
+    if 'base_branch' not in cols:
+        conn.execute('ALTER TABLE repo_work ADD COLUMN base_branch TEXT')
 
 
 def _repo_work_row(conn, work_id):
@@ -60,7 +84,7 @@ def _repo_work_row(conn, work_id):
         'SELECT id, issue_key, repo, branch, status, pr_url, pr_number, '
         'commit_sha, changed_files, validator, validator_status, '
         'validator_note, admin_agent, admin_status, admin_note, created_by, '
-        'created_at, error FROM repo_work WHERE id = ?',
+        'created_at, error, base_branch FROM repo_work WHERE id = ?',
         (work_id,)).fetchone()
 
 
@@ -68,7 +92,8 @@ def _row_dict(row):
     keys = ('id', 'issue_key', 'repo', 'branch', 'status', 'pr_url',
             'pr_number', 'commit_sha', 'changed_files', 'validator',
             'validator_status', 'validator_note', 'admin_agent',
-            'admin_status', 'admin_note', 'created_by', 'created_at', 'error')
+            'admin_status', 'admin_note', 'created_by', 'created_at',
+            'error', 'base_branch')
     out = dict(zip(keys, row))
     if out.get('changed_files'):
         try:
@@ -87,9 +112,12 @@ def _repo_work_state():
         return {}
 
 
-def repo_work_open(repo, issue_key=None, branch=None, by='player'):
+def repo_work_open(repo, issue_key=None, branch=None, base_branch=None,
+                   by='player'):
     """Register a work order: one tank/ branch on one allowlisted repo.
-    Refuses any repo the operator has not named. Returns (ok, payload)."""
+    Refuses any repo the operator has not named. The PR base is the
+    operator's per-repo configuration (or the repo's default branch) --
+    callers may only PASS an already-resolved base, never choose one."""
     repo = (repo or '').strip()
     if repo not in _repo_work_allowlist():
         allow = _repo_work_allowlist()
@@ -104,19 +132,26 @@ def repo_work_open(repo, issue_key=None, branch=None, by='player'):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,100}', branch):
         return False, {'error': 'branch must be a plain branch name '
                                 '(no options, no spaces)'}
+    base_branch = (base_branch or '').strip() or None
+    if base_branch and not re.fullmatch(
+            r'[A-Za-z0-9][A-Za-z0-9._/-]{0,100}', base_branch):
+        return False, {'error': 'base_branch must be a plain branch name '
+                                '(no options, no spaces)'}
     work_id = 'rwk-' + secrets.token_hex(5)
     now = time.time()
     with _db() as conn:
         _ensure_repo_work_table(conn)
         conn.execute(
             'INSERT INTO repo_work (id, issue_key, repo, branch, status, '
-            'created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            'created_by, created_at, updated_at, base_branch) VALUES '
+            '(?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (work_id, issue_key, repo, branch, 'building', (by or '')[:120],
-             now, now))
+             now, now, base_branch))
     log_action(None, 'repo_work_opened',
-               {'repo': repo, 'branch': branch, 'issue': issue_key,
-                'by': by}, authorized=True)
-    return True, {'ok': True, 'id': work_id, 'repo': repo, 'branch': branch}
+               {'repo': repo, 'branch': branch, 'base': base_branch,
+                'issue': issue_key, 'by': by}, authorized=True)
+    return True, {'ok': True, 'id': work_id, 'repo': repo, 'branch': branch,
+                  'baseBranch': base_branch}
 
 
 def repo_work_record_push(work_id, pr_url, pr_number, commit_sha,

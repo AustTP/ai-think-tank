@@ -31,6 +31,7 @@ import secrets
 import shutil
 import subprocess
 import time
+import urllib.parse
 
 _GITHUB_REPO_URL_RE = re.compile(
     r'^https://github\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?/?$')
@@ -397,15 +398,28 @@ def _repo_ws_work(agent_id, args):
         _repo_ws_delete(workspace_id)
         return (f'Deny: {match.group(0)} exceeds the workspace budget '
                 f'({total_files} files / {total_bytes} bytes).')
-    # The PR base is the repo's default branch (never assumed 'main').
+    # The PR base is the operator's per-repo integration branch (e.g. dev
+    # for a feature -> dev -> test -> prod flow); a repo without an entry
+    # falls back to its own default branch. The agent never picks it.
     data, err = _github_call(
         'GET', f'https://api.github.com/repos/{owner_repo}')
-    base_branch = ((data or {}).get('default_branch') or '').strip()
-    if err or not base_branch:
+    default_branch = ((data or {}).get('default_branch') or '').strip()
+    if err or not default_branch:
         _repo_ws_delete(workspace_id)
         return f'Deny: could not read {owner_repo}\'s default branch: {err}'
+    base_branch = (_repo_work_base_branches().get(owner_repo)
+                   or default_branch)
+    _check, err = _github_call(
+        'GET',
+        'https://api.github.com/repos/' + owner_repo + '/branches/'
+        + urllib.parse.quote(base_branch, safe=''))
+    if err or not _check:
+        _repo_ws_delete(workspace_id)
+        return (f'Deny: base branch {base_branch!r} does not exist on '
+                f'{owner_repo}: {err}')
     issue_key = (args.get('issueKey') or '').strip() or None
-    ok, payload = repo_work_open(owner_repo, issue_key=issue_key, by=agent_id)
+    ok, payload = repo_work_open(owner_repo, issue_key=issue_key,
+                                 base_branch=base_branch, by=agent_id)
     if not ok:
         _repo_ws_delete(workspace_id)
         return f'Deny: repo work order refused: {payload.get("error")}'
@@ -424,12 +438,14 @@ def _repo_ws_work(agent_id, args):
     _repo_ws_update_record(workspace_id, record)
     listing = _repo_ws_tree(dirpath, '', _GITHUB_REPO_LIST_LIMIT) or []
     body = '\n'.join(listing) or '(empty repository)'
+    base_note = ('' if base_branch == default_branch
+                 else f' (config override of default {default_branch})')
     return (f'Workspace {workspace_id} open for repo work: {owner_repo}'
             + (f' @ {ref}' if ref else '')
             + f' -- work order {payload.get("id")}, branch '
-              f'{payload.get("branch")} (PR base {base_branch}, '
-              f'{total_files} files, auto-delete in 24h). Write files, '
-              'commit, then push.\n' + body)
+              f'{payload.get("branch")} (PR base {base_branch}'
+              f'{base_note}, {total_files} files, auto-delete in 24h). '
+              'Write files, commit, then push.\n' + body)
 
 
 def _repo_ws_rev_parse(dirpath, ref):
