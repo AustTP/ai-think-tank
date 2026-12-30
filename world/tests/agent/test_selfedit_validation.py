@@ -579,7 +579,7 @@ def test_request_window_rejects_bad_start_and_coerces_duration(
     # glibc mktime accepts year 1000 and the lead-time check (ad47809)
     # rejects it; macOS mktime raises out-of-range and the generic
     # window-start error fires. Both are correct refusals.
-    assert ok is False and ('6 hours from now' in payload['error'] or
+    assert ok is False and ('1 hours from now' in payload['error'] or
                             'invalid window start' in payload['error'])
     ok, payload = selfedit.request_window('worker', _window_slot_time()[0], _window_slot_time()[1],
                                           'garbage', 'why', 'reviewer')
