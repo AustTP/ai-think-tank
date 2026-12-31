@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Village Scan Results — UI Mockup</title>
+<style>
+  :root {
+    --bg: #10141a;
+    --panel: #1b212b;
+    --panel-2: #222a36;
+    --text: #e6ebf2;
+    --muted: #8b96a5;
+    --accent: #4da3ff;
+    --ok: #4ec98a;
+    --warn: #e0b64c;
+    --fail: #e06c5c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 24px;
+  }
+  header { margin-bottom: 20px; }
+  header h1 { font-size: 1.4rem; }
+  header p { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+  .toolbar {
+    display: flex; gap: 12px; align-items: center;
+    margin-bottom: 16px; flex-wrap: wrap;
+  }
+  .toolbar input[type="search"] {
+    flex: 1; min-width: 220px;
+    padding: 8px 12px; border-radius: 6px;
+    border: 1px solid #333d4b;
+    background: var(--panel);
+    color: var(--text);
+  }
+  .toolbar select {
+    padding: 8px; border-radius: 6px;
+    border: 1px solid #333d4b;
+    background: var(--panel); color: var(--text);
+  }
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 12px; margin-bottom: 20px;
+  }
+  .stat {
+    background: var(--panel);
+    border-radius: 8px; padding: 14px 16px;
+    border: 1px solid #2a3240;
+  }
+  .stat .label { color: var(--muted); font-size: 0.8rem; }
+  .stat .value { font-size: 1.5rem; font-weight: 600; margin-top: 4px; }
+  .stat.ok .value { color: var(--ok); }
+  .stat.warn .value { color: var(--warn); }
+  .stat.fail .value { color: var(--fail); }
+  table { width: 100%; border-collapse: collapse; }
+  .table-panel {
+    background: var(--panel);
+    border: 1px solid #2a3240;
+    border-radius: 8px; overflow: hidden;
+  }
+  th, td { text-align: left; padding: 10px 14px; }
+  th {
+    background: var(--panel-2); color: var(--muted);
+    font-size: 0.78rem; text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  tbody tr { border-top: 1px solid #2a3240; }
+  tbody tr:hover { background: #202834; }
+  .badge {
+    display: inline-block; padding: 2px 10px;
+    border-radius: 999px; font-size: 0.75rem; font-weight: 600;
+  }
+  .badge.ok { background: rgba(78, 201, 138, 0.15); color: var(--ok); }
+  .badge.warn { background: rgba(224, 182, 76, 0.15); color: var(--warn); }
+  .badge.fail { background: rgba(224, 108, 92, 0.15); color: var(--fail); }
+  .dir { color: var(--muted); font-size: 0.82rem; }
+  footer { margin-top: 16px; color: var(--muted); font-size: 0.78rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Village Scan Results</h1>
+  <p>Mockup — DEV-531 · shows the post-scan report surface with filters and per-card status.</p>
+</header>
+
+<div class="toolbar">
+  <input type="search" placeholder="Filter by card id, path, or message…" aria-label="Filter results">
+  <select aria-label="Status filter">
+    <option>All statuses</option>
+    <option>Passed</option>
+    <option>Warning</option>
+    <option>Failed</option>
+  </select>
+  <select aria-label="Card filter">
+    <option>All cards</option>
+    <option>task-49153</option>
+    <option>task-50468</option>
+  </select>
+</div>
+
+<section class="summary" aria-label="Summary">
+  <div class="stat"><div class="label">Cards scanned</div><div class="value">128</div></div>
+  <div class="stat ok"><div class="label">Passed</div><div class="value">112</div></div>
+  <div class="stat warn"><div class="label">Warnings</div><div class="value">11</div></div>
+  <div class="stat fail"><div class="label">Failed</div><div class="value">5</div></div>
+</section>
+
+<section class="table-panel">
+  <table>
+    <thead>
+      <tr><th>Card</th><th>Surface</th><th>Status</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>task-49153</td><td class="dir">world/ · project_board</td>
+        <td><span class="badge ok">Passed</span></td>
+        <td>Scan completed in 4.2s, no findings</td>
+      </tr>
+      <tr>
+        <td>task-49153</td><td class="dir">world/ · read_pulse</td>
+        <td><span class="badge warn">Warning</span></td>
+        <td>2 stale worker cards idle &gt; 24h</td>
+      </tr>
+      <tr>
+        <td>task-50468</td><td class="dir">world/ · telegram digest</td>
+        <td><span class="badge fail">Failed</span></td>
+        <td>Digest fetch returned 503, retry scheduled</td>
+      </tr>
+      <tr>
+        <td>task-50468</td><td class="dir">docs/ · review queue</td>
+        <td><span class="badge ok">Passed</span></td>
+        <td>Queue drained to zero</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<footer>
+  Static mockup only — no live data. Replace tbody rows with scan output at implementation time.
+</footer>
+</body>
+</html>
