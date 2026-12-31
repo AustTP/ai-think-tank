@@ -193,3 +193,33 @@ class TelegramReportsModeTest(unittest.TestCase):
                 serve._telegram_send_text_sync('morning report is ready'), 0)
             api.assert_called_once()
             mirror.assert_called_once()
+
+    def test_player_push_failure_notice_routes_to_slack_mirror(self):
+        # The failure-notice path (_send_failure_notice -> notify) is a
+        # second sender; the split applies to it too (deploy check 2026-12-31
+        # 19:17-19:28 showed failure alerts still hitting Telegram through
+        # this lane).
+        with self._push_env(), \
+             mock.patch.object(serve, '_load_env', return_value={}), \
+             mock.patch.object(serve, '_telegram_api_sync',
+                               return_value={'ok': True}) as api, \
+             mock.patch.object(serve, '_slack_cos_mirror',
+                               return_value=True) as mirror:
+            self.assertTrue(notify.send_player_telegram_sync(
+                '[AI Think Tank] Failure: A queued work item was abandoned',
+                'Agent: system\nWhat happened: abandoned'))
+            api.assert_not_called()
+            mirror.assert_called_once()
+
+    def test_player_push_management_notice_still_sends(self):
+        with self._push_env(), \
+             mock.patch.object(serve, '_load_env', return_value={}), \
+             mock.patch.object(serve, '_telegram_api_sync',
+                               return_value={'ok': True}) as api, \
+             mock.patch.object(serve, '_slack_cos_mirror',
+                               return_value=True) as mirror:
+            self.assertTrue(notify.send_player_telegram_sync(
+                '[AI Think Tank] Card auto-closed: Fix the gate',
+                'Agent: leo'))
+            api.assert_called_once()
+            mirror.assert_not_called()

@@ -209,6 +209,23 @@ def send_player_telegram_sync(subject, body_text):
     if not (_serve.TELEGRAM_BOT_TOKEN and _serve.TELEGRAM_ALLOWED_CHAT_IDS):
         return False
     text = f"{subject}\n\n{body_text}" if subject else body_text
+    # 2026-12-31 split (operator): in reports mode a failure-class push
+    # routes to Slack through the bridge's mirror hook (each village's
+    # failures thread there) instead of the phone; the Telegram send only
+    # happens when the mirror is dormant or fails, so an alert never
+    # vanishes. Reports and management one-offs keep flowing as before.
+    reports_mode = _serve._load_env().get(
+        'TELEGRAM_REPORTS_MODE', '1').strip().lower() not in ('0', 'false', 'no')
+    if reports_mode and getattr(_serve, '_telegram_failure_alert', lambda t: False)(text):
+        mirror = getattr(_serve, '_slack_cos_mirror', None)
+        mirrored = False
+        if mirror:
+            try:
+                mirrored = bool(mirror(text))
+            except Exception:
+                mirrored = False
+        if mirrored:
+            return True
     ok = False
     for chat_id in _serve.TELEGRAM_ALLOWED_CHAT_IDS:
         chat_ok = True
