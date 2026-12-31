@@ -289,7 +289,8 @@ def _issue_github_mirror_once(now=None):
                              'updated_at = ? WHERE issue_key = ?',
                              (want, now, key))
             log_action(None, 'issue_mirror_status',
-                       {'key': key, 'number': gh['number'], 'state': want},
+                       {'key': key, 'number': gh['number'], 'state': want,
+                        'from': gh['state']},
                        authorized=True)
             writes += 1
     return writes

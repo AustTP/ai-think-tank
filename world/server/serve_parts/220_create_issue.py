@@ -156,11 +156,16 @@ async def set_issue_status(key: str, request: Request):
     state = _state_begin()
     if not state:
         return JSONResponse({'error': 'state unavailable'}, status_code=503)
+    # The previous status rides the log row: the ops panel reads reopens
+    # (from done/closed back to open) as the rework signal.
+    prev_status = ((state.get('issues') or {}).get(key) or {}).get('status')
     issue = _sim.set_issue_status(state, key, (body.get('status') or '').strip())
     if issue is None:
         return JSONResponse({'error': f"unknown issue or invalid status: {key}"}, status_code=404)
     save_state_to_db(state)
-    log_action('player', 'issue_status', {'key': key, 'status': issue['status']}, authorized=True)
+    log_action('player', 'issue_status',
+               {'key': key, 'status': issue['status'], 'from': prev_status},
+               authorized=True)
     return JSONResponse({'ok': True, 'issue': issue})
 
 
