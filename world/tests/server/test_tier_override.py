@@ -61,8 +61,13 @@ class TierLockBase(unittest.TestCase):
         self._env_patcher = unittest.mock.patch.object(
             serve, '_load_env', side_effect=lambda: dict(self._env))
         self._env_patcher.start()
+        # Availability is the read-only breaker peek (2026-12-31): the
+        # override consult runs on every _model_tier_slug call and must
+        # never spend the HALF_OPEN probe slot that only a real dial may
+        # spend -- the stateful check wedged pinned models forever once a
+        # cooldown expired between consults.
         self._breaker_patch = unittest.mock.patch.object(
-            serve, 'is_model_circuit_broken', return_value=False)
+            serve, 'peek_model_circuit_broken', return_value=False)
         self._breaker_patch.start()
         self._log_mock = unittest.mock.patch.object(serve, 'log_action').start()
 
@@ -228,7 +233,7 @@ class TierLockAvailability(TierLockBase):
         self.assertEqual(serve._model_tier_slug('high'), 'weaker/alt')  # engage
         self._breaker_patch.stop()
         self._breaker_patch = unittest.mock.patch.object(
-            serve, 'is_model_circuit_broken',
+            serve, 'peek_model_circuit_broken',
             side_effect=lambda slug: slug == 'weaker/alt').start()
         self.assertEqual(serve._model_tier_slug('high'), 'gemini-4-carbon')
         self.assertEqual(serve._model_tier_slug('mid'), PIN_SLUG)
@@ -247,7 +252,7 @@ class TierLockAvailability(TierLockBase):
         self.assertEqual(serve._model_tier_slug('high'), PIN_SLUG)
         self._breaker_patch.stop()
         self._breaker_patch = unittest.mock.patch.object(
-            serve, 'is_model_circuit_broken', return_value=True).start()
+            serve, 'peek_model_circuit_broken', return_value=True).start()
         self.assertEqual(serve._model_tier_slug('high'), 'gemini-4-carbon')
         self.assertEqual(serve._model_tier_slug('mid'), 'gpt-6.1-terra')
 
