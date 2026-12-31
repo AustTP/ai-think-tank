@@ -396,16 +396,22 @@ def _mirror_reopen_tracker(key, issue):
     state = _state_begin()
     if not state:
         return False, 'state unavailable'
-    live = (state.get('issues') or {}).get(key)
-    if not isinstance(live, dict):
-        return False, f'unknown issue: {key}'
-    if (live.get('status') or 'open').strip().lower() not in ('done',
-                                                              'closed'):
-        return False, None  # someone else reopened it first; nothing to do
-    _sim.set_issue_status(state, key, 'open')
-    _issue_reopen_requeue(state, key, live)
-    save_state_to_db(state)
-    return True, None
+    try:
+        live = (state.get('issues') or {}).get(key)
+        if not isinstance(live, dict):
+            return False, f'unknown issue: {key}'
+        if (live.get('status') or 'open').strip().lower() not in ('done',
+                                                                  'closed'):
+            return False, None  # someone else reopened it first; nothing to do
+        _sim.set_issue_status(state, key, 'open')
+        _issue_reopen_requeue(state, key, live)
+        save_state_to_db(state)
+        return True, None
+    finally:
+        # The lock taken by _state_begin is released by save on success;
+        # _state_abort is idempotent and covers every exception path -- a
+        # leaked lock wedges every later state writer (CI run 52873799297).
+        _state_abort()
 
 
 async def _issue_reopen_loop():
