@@ -197,13 +197,15 @@ def _telegram_send_photo_sync(png_bytes, caption):
     return sent
 
 
-# The operator's channel split (2026-12-21): Telegram keeps FAILURES (it
-# is ephemeral, on the phone, push-immediate); management communication
-# ([BUDGET]/[SUPERVISE] decisions, digests, forecasts, morning reports,
-# login requests) moves to the Slack #chief-of-staff channel. A message is
-# failure-class when it carries one of these markers; everything else is
-# management-class and Slack-only. Set TELEGRAM_FAILURES_ONLY=0 to restore
-# send-everything (the parallel run).
+# The operator's channel split, inverted 2026-12-31 (was 2026-12-21):
+# Telegram keeps REPORTS and IMPORTANT one-offs (digests, forecasts,
+# morning reports, budget/supervise decisions, login requests, captcha
+# relays -- the phone is for reading and acting, not for failure spam);
+# FAILURES move to Slack -- infra events to #chief-of-staff, village
+# operational failures to the village's vp-<agent> channel, each posted as
+# a reply-able thread by the bridge (398). A message is failure-class when
+# it carries one of these markers. TELEGRAM_REPORTS_MODE=0 restores the
+# legacy 2026-12-21 gate (failure-class on Telegram, management Slack-only).
 _TELEGRAM_FAILURE_MARKERS = (
     'deadman', 'heartbeat', 'crash', 'unhealthy', 'service down',
     'outage', 'backup failed', 'backup', 'disk', 'uptime',
@@ -224,11 +226,20 @@ def _telegram_send_text_sync(text):
     """Send one bounded text notice to every allowlisted Telegram chat."""
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_CHAT_IDS and text):
         return 0
-    failures_only = _load_env().get(
-        'TELEGRAM_FAILURES_ONLY', '1').strip().lower() not in ('0', 'false', 'no')
+    reports_mode = _load_env().get(
+        'TELEGRAM_REPORTS_MODE', '1').strip().lower() not in ('0', 'false', 'no')
     is_failure = _telegram_failure_alert(text)
+    legacy_failures_only = _load_env().get(
+        'TELEGRAM_FAILURES_ONLY', '1').strip().lower() not in ('0', 'false', 'no')
     sent = 0
-    if not failures_only or is_failure:
+    if reports_mode:
+        # 2026-12-31 split: failure-class one-offs are Slack-only (each
+        # village's failures thread there); Telegram carries reports and
+        # important one-offs. Legacy gate applies when reports_mode is off.
+        should_send = not is_failure
+    else:
+        should_send = not legacy_failures_only or is_failure
+    if should_send:
         for chat_id in TELEGRAM_ALLOWED_CHAT_IDS:
             try:
                 if _telegram_api_sync('sendMessage',

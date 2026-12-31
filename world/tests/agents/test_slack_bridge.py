@@ -628,7 +628,9 @@ class VpMachineryPush(unittest.TestCase):
     def test_query_filters_to_qualifying_actions_only(self):
         # The SQL itself carries the filter (routine churn and per-task
         # escalations never select): assert the WHERE clause, since the
-        # mocked rows bypass a real DB's filtering.
+        # mocked rows bypass a real DB's filtering. The 2026-12-31 split
+        # moved the infra actions to the #chief-of-staff push, so the VP
+        # query selects only village-operational failures.
         book = self._book()
         with unittest.mock.patch.object(serve, '_db', self._rows()), \
              unittest.mock.patch.object(serve, '_slack_api') as api, \
@@ -638,11 +640,12 @@ class VpMachineryPush(unittest.TestCase):
         self.assertFalse(api.called, 'no qualifying event means no post')
         call = self._rows_ctx.__enter__.return_value.execute.call_args
         params = tuple(str(p) for p in call[0][1])
-        for action in ('model_circuit_broken', 'credits_pause',
-                       'coaching_loop_escalated'):
+        for action in ('worker_stuck_help', 'task_parked_gate_refused',
+                       'work_item_abandoned', 'change_lane_anomaly'):
             self.assertIn(action, params)
-        for churn in ('credits_pause_requeue', 'free_pool_fallback',
-                      'specialist_task_escalated'):
+        for churn in ('model_circuit_broken', 'credits_pause',
+                      'coaching_loop_escalated', 'credits_pause_requeue',
+                      'free_pool_fallback', 'specialist_task_escalated'):
             self.assertNotIn(churn, params)
 
     def test_first_sweep_without_events_never_replays_history(self):
@@ -665,6 +668,106 @@ class VpMachineryPush(unittest.TestCase):
              unittest.mock.patch.object(serve, '_slack_api') as api:
             serve._slack_vp_machinery_push(book)
         self.assertFalse(api.called)
+
+
+class MachineryRoutingSplit(unittest.TestCase):
+    """2026-12-31 operator split: infra/systemic events (circuit broken,
+    credits pause, coaching loop) route to the direction layer in
+    #chief-of-staff; village-operational failures (stuck worker, gate
+    refusal, abandoned work, lane anomaly) route to the owning village's
+    regional VP channel. Each posted root registers a reply-able
+    conversation with that channel's agent."""
+
+    def _db_ctx(self, *rows):
+        ctx = unittest.mock.MagicMock()
+        conn = unittest.mock.MagicMock()
+        conn.execute.return_value.fetchall.return_value = list(rows)
+        ctx.__enter__ = unittest.mock.MagicMock(return_value=conn)
+        return ctx
+
+    def _state(self):
+        return {'villages': [{'id': 'v1', 'directorId': 'theo'}]}
+
+    def test_infra_events_route_to_chief_of_staff_with_own_cursor(self):
+        book = {'vps': {'nora': {'id': 'CVP'}},
+                'cos': {'id': 'CCOS', 'name': 'chief-of-staff'}}
+        dbs = [self._db_ctx((10.0, 'worker_stuck_help', '{}')),
+               self._db_ctx((20.0, 'coaching_loop_escalated', '{}'))]
+        with unittest.mock.patch.object(serve, '_db',
+                                        side_effect=dbs), \
+             unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value=self._state()), \
+             unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}) as api, \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, '_slack_time') as t:
+            t.time.return_value = 1234.0
+            serve._slack_vp_machinery_push(book)
+        channels = [call[0][1]['channel'] for call in api.call_args_list]
+        self.assertEqual(sorted(channels), ['CCOS', 'CVP'])
+        cos_text = next(c[0][1]['text'] for c in api.call_args_list
+                        if c[0][1]['channel'] == 'CCOS')
+        vp_text = next(c[0][1]['text'] for c in api.call_args_list
+                       if c[0][1]['channel'] == 'CVP')
+        self.assertIn('coaching_loop_escalated', cos_text)
+        self.assertIn('worker_stuck_help', vp_text)
+        self.assertEqual(book['seen_vp_event_ts'], 10.0 + 0.001)
+        self.assertEqual(book['seen_cos_event_ts'], 20.0 + 0.001)
+
+    def test_posted_root_registers_a_reply_able_conversation(self):
+        book = {'vps': {'nora': {'id': 'CVP'}}}
+        with unittest.mock.patch.object(serve, '_db', self._db_ctx(
+                (10.0, 'work_item_abandoned', '{"task": "task-1"}'))), \
+             unittest.mock.patch.object(
+                 serve, '_slack_api',
+                 return_value={'ok': True, 'ts': '1798000000.5'}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_vp_machinery_push(book)
+        conv = book['conversations']['CVP:1798000000.5']
+        self.assertEqual(conv['agentId'], 'nora')
+        self.assertEqual(conv['session'], 'slack-machinery:1798000000.5')
+        self.assertEqual(conv['channelId'], 'CVP')
+        self.assertEqual(conv['rootTs'], '1798000000.5')
+
+    def test_failed_post_never_registers_a_conversation(self):
+        book = {'vps': {'nora': {'id': 'CVP'}}}
+        with unittest.mock.patch.object(serve, '_db', self._db_ctx(
+                (10.0, 'work_item_abandoned', '{}'))), \
+             unittest.mock.patch.object(
+                 serve, '_slack_api',
+                 return_value={'ok': False, 'error': 'is_dead'}), \
+             unittest.mock.patch.object(serve, '_slack_set_setting'), \
+             unittest.mock.patch.object(serve, 'log_action') as log:
+            serve._slack_vp_machinery_push(book)
+        self.assertNotIn('conversations', book)
+        self.assertEqual(log.call_args[0][1], 'slack_vp_post_failed')
+
+    def test_direction_agent_prefers_director_then_admin(self):
+        self.assertEqual(serve._slack_direction_agent_id(
+            {'villages': [{'id': 'v1', 'directorId': 'theo'}]}), 'theo')
+        self.assertEqual(serve._slack_direction_agent_id(
+            {'agentRoster': [{'id': 'ben', 'isAdmin': True}]}), 'ben')
+        self.assertIsNone(serve._slack_direction_agent_id({}))
+        self.assertEqual(serve._slack_direction_agent_id(
+            {'villages': [{'id': 'v1'}],
+             'agentRoster': [{'id': 'ben', 'isAdmin': True}]}), 'ben')
+
+    def test_no_direction_agent_skips_the_cos_push(self):
+        book = {'vps': {'nora': {'id': 'CVP'}},
+                'cos': {'id': 'CCOS', 'name': 'chief-of-staff'}}
+        dbs = [self._db_ctx((10.0, 'worker_stuck_help', '{}')),
+               self._db_ctx((20.0, 'credits_pause', '{}'))]
+        with unittest.mock.patch.object(serve, '_db',
+                                        side_effect=dbs), \
+             unittest.mock.patch.object(serve, 'get_state_from_db',
+                                        return_value={}), \
+             unittest.mock.patch.object(serve, '_slack_api',
+                                        return_value={'ok': True}) as api, \
+             unittest.mock.patch.object(serve, '_slack_set_setting'):
+            serve._slack_vp_machinery_push(book)
+        self.assertEqual([c[0][1]['channel'] for c in api.call_args_list],
+                         ['CVP'])
+        self.assertNotIn('seen_cos_event_ts', book)
 
 
 if __name__ == '__main__':

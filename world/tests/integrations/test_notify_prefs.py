@@ -129,3 +129,67 @@ class AdminEscalationTest(unittest.TestCase):
         self.assertIn('Theo', esc['resolvedBy'])
         grant.assert_called_once_with(
             'example.com', actor='theo', via='admin escalation')
+
+
+class TelegramReportsModeTest(unittest.TestCase):
+    """2026-12-31 split inversion (operator): Telegram keeps reports and
+    important one-offs; failure-class one-offs route to Slack through the
+    _slack_cos_mirror hook (each village's failures thread there), with a
+    Telegram fallback so an alert never vanishes when the mirror is
+    dormant. TELEGRAM_REPORTS_MODE=0 restores the legacy failures-only
+    gate."""
+
+    def _push_env(self):
+        return mock.patch.multiple(
+            serve,
+            TELEGRAM_NOTIFICATIONS_ENABLED=True,
+            TELEGRAM_SUPPRESS_DURING_TESTS=False,
+            TELEGRAM_BOT_TOKEN='token',
+            TELEGRAM_ALLOWED_CHAT_IDS={'1'},
+        )
+
+    def test_reports_mode_sends_management_and_routes_failures_to_slack(self):
+        with self._push_env(), \
+             mock.patch.object(serve, '_load_env', return_value={}), \
+             mock.patch.object(serve, '_telegram_api_sync',
+                               return_value={'ok': True}) as api, \
+             mock.patch.object(serve, '_slack_cos_mirror',
+                               return_value=True) as mirror:
+            self.assertEqual(
+                serve._telegram_send_text_sync('morning report is ready'), 1)
+            api.assert_called_once()
+            mirror.assert_not_called()
+            self.assertEqual(
+                serve._telegram_send_text_sync('disk watchdog: unhealthy'), 0)
+            api.assert_called_once()
+            mirror.assert_called_once()
+
+    def test_mirror_failure_falls_back_to_telegram(self):
+        with self._push_env(), \
+             mock.patch.object(serve, '_load_env', return_value={}), \
+             mock.patch.object(serve, '_telegram_api_sync',
+                               return_value={'ok': True}) as api, \
+             mock.patch.object(serve, '_slack_cos_mirror',
+                               return_value=False):
+            self.assertEqual(
+                serve._telegram_send_text_sync('watchdog: service down'), 1)
+        api.assert_called_once()
+
+    def test_legacy_mode_restores_failures_only_gate(self):
+        with self._push_env(), \
+             mock.patch.object(
+                 serve, '_load_env',
+                 return_value={'TELEGRAM_REPORTS_MODE': '0',
+                               'TELEGRAM_FAILURES_ONLY': '1'}), \
+             mock.patch.object(serve, '_telegram_api_sync',
+                               return_value={'ok': True}) as api, \
+             mock.patch.object(serve, '_slack_cos_mirror',
+                               return_value=True) as mirror:
+            self.assertEqual(
+                serve._telegram_send_text_sync('watchdog: service down'), 1)
+            api.assert_called_once()
+            mirror.assert_not_called()
+            self.assertEqual(
+                serve._telegram_send_text_sync('morning report is ready'), 0)
+            api.assert_called_once()
+            mirror.assert_called_once()

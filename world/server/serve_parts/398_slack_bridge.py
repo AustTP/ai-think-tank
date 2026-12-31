@@ -440,38 +440,63 @@ def _slack_vp_rollup(book, task_id, action, team_id, detail):
                 pass
 
 
-# Machinery push (operator directive 2026-12-24): the village scan's base
-# cadence is daily with a critical-event WAKE, and these events are exactly
-# what wakes it -- the VP sees each one directly, inside the same sweep that
-# already mirrors task actions (120s), instead of discovering it hours later
-# in the scan. One batched post per sweep per VP; the seen-timestamp lives
-# in the bridge book (persisted, restart-safe) and is seeded to "now" on
-# first use so deploying this never replays history. Verified against the
-# live action_log: specialist_task_escalated is NOT here (it already rolls
-# up per-task in the mirror loop above), and routine churn
+# Machinery push (operator directive 2026-12-24, routing split 2026-12-31):
+# the village scan's base cadence is daily with a critical-event WAKE. The
+# operator's split (2026-12-31): INFRA/systemic events route to the
+# direction -- the #chief-of-staff channel, the layer that lives above the
+# fleet (provider cascades, credits, coaching wedges are cross-village);
+# VILLAGE-OPERATIONAL failures route to the owning village's regional VP
+# channel (stuck workers, gate-parked cards, abandoned work, lane
+# anomalies are that village's own operation). One batched post per sweep
+# per target; the seen-timestamps live in the bridge book (persisted,
+# restart-safe) and are seeded to "now" on first use so deploying this
+# never replays history. specialist_task_escalated stays out (it already
+# rolls up per-task in the mirror loop above); routine churn
 # (credits_pause_requeue, circuit recoveries) never qualifies.
-_SLACK_VP_PUSH_ACTIONS = (
+_SLACK_COS_PUSH_ACTIONS = (
     'model_circuit_broken', 'credits_pause', 'coaching_loop_escalated')
+_SLACK_VP_PUSH_ACTIONS = (
+    'worker_stuck_help', 'task_parked_gate_refused', 'work_item_abandoned',
+    'change_lane_anomaly')
 
 
-def _slack_vp_machinery_push(book):
-    book.setdefault('seen_vp_event_ts', _slack_time.time())
-    seen = book.get('seen_vp_event_ts') or _slack_time.time()
+def _slack_direction_agent_id(state):
+    """The direction agent the #chief-of-staff conversation turns route to:
+    the tank's root director (the chief of staff), falling back to the
+    first roster admin -- the same resolution the VP layer uses for a
+    village without an explicit owner."""
+    for vil in (state.get('villages') or []):
+        if isinstance(vil, dict) and vil.get('directorId'):
+            return str(vil['directorId'])
+    for row in (state.get('agentRoster') or []):
+        if isinstance(row, dict) and row.get('isAdmin') and row.get('id'):
+            return str(row['id'])
+    return None
+
+
+def _slack_machinery_push(book, actions, seen_key, targets, label):
+    """One batched machinery-event post per sweep per target channel. Each
+    posted root is registered as a conversation keyed to that channel's
+    agent (the direction agent for #chief-of-staff, the VP for a village
+    channel), so the operator's reply in the thread continues as a real
+    conversation turn with that agent -- failures become reply-able."""
+    book.setdefault(seen_key, _slack_time.time())
+    seen = book.get(seen_key) or _slack_time.time()
     try:
-        placeholders = ','.join('?' for _ in _SLACK_VP_PUSH_ACTIONS)
+        placeholders = ','.join('?' for _ in actions)
         with _db() as conn:
             rows = conn.execute(
                 f'SELECT ts, action, details FROM action_log '  # nosec B608 -- placeholders are parameterized '?'
                 f'WHERE action IN ({placeholders}) AND ts > ? '
                 'ORDER BY ts ASC LIMIT 50',
-                tuple(_SLACK_VP_PUSH_ACTIONS) + (seen,)).fetchall()
+                tuple(actions) + (seen,)).fetchall()
     except Exception as exc:
         print(f'[slack] machinery push read failed (fails open): {exc}',
               flush=True)
         return
     if not rows:
         return
-    book['seen_vp_event_ts'] = rows[-1][0] + 0.001
+    book[seen_key] = rows[-1][0] + 0.001
     lines = []
     for ts, action, details_json in rows:
         try:
@@ -480,13 +505,27 @@ def _slack_vp_machinery_push(book):
             blob = {}
         detail = str(blob.get('model') or blob.get('provider')
                      or blob.get('reason') or '')[:120]
-        lines.append(f'• `{action}`' + (f': {detail}' if detail else ''))
-    text = ('machinery event (village scan will follow up):\n'
+        lines.append(chr(8226) + ' `' + action + '`' + (': ' + detail if detail else ''))
+    text = (label + ' (reply in this thread to brief the '
+            + _slack_machinery_reply_to(targets) + '):\n'
             + '\n'.join(lines[-20:]))
-    for agent, vp in sorted((book.get('vps') or {}).items()):
+    for agent, ch in sorted(targets):
         resp = _slack_api('chat.postMessage',
-                          {'channel': vp['id'], 'text': text[:_SLACK_TEXT_LIMIT]})
-        if not resp.get('ok'):
+                          {'channel': ch['id'], 'text': text[:_SLACK_TEXT_LIMIT]})
+        if resp.get('ok'):
+            root_ts = str(resp.get('ts') or '')
+            if root_ts:
+                conv_key = ch['id'] + ':' + root_ts
+                book.setdefault('conversations', {})[conv_key] = {
+                    'agentId': agent, 'session': 'slack-machinery:' + root_ts,
+                    'channelId': ch['id'], 'rootTs': root_ts,
+                    'at': _slack_time.time()}
+                if len(book['conversations']) > 200:
+                    oldest = sorted(book['conversations'].items(),
+                                    key=lambda kv: (kv[1].get('at') or 0))
+                    for k, _v in oldest[:len(book['conversations']) - 200]:
+                        book['conversations'].pop(k, None)
+        else:
             try:
                 log_action('system', 'slack_vp_post_failed',
                            {'agent': agent, 'error': resp.get('error')},
@@ -494,6 +533,33 @@ def _slack_vp_machinery_push(book):
             except Exception:
                 pass
     _slack_set_setting('slack_bridge_book', book)
+
+
+def _slack_machinery_reply_to(targets):
+    """The routing label for one machinery push: the direction agent's name
+    for the #chief-of-staff push, the VP's own name for village pushes."""
+    return ' or '.join(str(a) for a, _ch in sorted(targets)) or 'the duty agent'
+
+
+def _slack_vp_machinery_push(book):
+    """Village-operational failures -> each regional VP's channel, plus the
+    infra split -> #chief-of-staff (operator, 2026-12-31)."""
+    vps = [(agent, vp) for agent, vp in sorted((book.get('vps') or {}).items())]
+    if vps:
+        _slack_machinery_push(
+            book, _SLACK_VP_PUSH_ACTIONS, 'seen_vp_event_ts', vps,
+            'village machinery event')
+    cos = book.get('cos')
+    if cos:
+        try:
+            state = get_state_from_db() or {}
+        except Exception:
+            state = {}
+        direction = _slack_direction_agent_id(state)
+        if direction:
+            _slack_machinery_push(
+                book, _SLACK_COS_PUSH_ACTIONS, 'seen_cos_event_ts',
+                [(direction, cos)], 'infrastructure event')
 
 
 def _slack_task_issue_key(task_id):
