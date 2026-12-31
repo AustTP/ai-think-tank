@@ -1,47 +1,92 @@
-"""Tests for the DEV-541 library write parity contract."""
+"""Tests for the DEV-541 bounded library write contract."""
 
 import pytest
 
 from world.library_write_parity import (
-    MAX_WRITES_PER_SESSION,
-    REQUIRED_WRITE_TOOL,
-    WriteRejected,
-    bounded_write,
-    validate_lane_toolbelt,
+    BoundedLibraryWrite,
+    LaneSpec,
+    NOT_GRANTED,
+    OUT_OF_SCOPE,
+    ToolbeltParityError,
+    WRITE_TOOL,
+    WriteRequest,
 )
 
 
-def test_search_lane_without_write_tool_fails_parity():
-    assert not validate_lane_toolbelt(["search_library"])
-    assert validate_lane_toolbelt(["search_library", REQUIRED_WRITE_TOOL])
+def make_lane():
+    return LaneSpec(
+        name="ben",
+        tools=frozenset({"search_library", WRITE_TOOL, "read_library_file"}),
+        write_prefixes=frozenset({"archive/", "analysis/"}),
+    )
 
 
-def test_lane_without_search_needs_no_write_tool():
-    assert validate_lane_toolbelt(["read_pulse"])
+def make_gate():
+    return BoundedLibraryWrite({"ben": make_lane()})
 
 
-def test_bounded_write_accepts_relative_path():
-    assert bounded_write("archive/notes.md", "hello", 0) == "archive/notes.md"
+def test_parity_passes_for_paired_lane():
+    gate = make_gate()
+    gate.enforce_parity()
 
 
-@pytest.mark.parametrize("bad", [
-    "/etc/passwd",
-    "../escape.md",
-    "a/../../escape.md",
-    "a\\b.md",
-    "",
-    ".",
-])
-def test_bounded_write_rejects_escapes(bad):
-    with pytest.raises(WriteRejected):
-        bounded_write(bad, "x", 0)
+def test_parity_fails_closed_for_search_only_lane():
+    unpaired = LaneSpec(name="lone", tools=frozenset({"search_library"}))
+    with pytest.raises(ToolbeltParityError):
+        BoundedLibraryWrite({"lone": unpaired}).enforce_parity()
 
 
-def test_bounded_write_rejects_budget_exhaustion():
-    with pytest.raises(WriteRejected):
-        bounded_write("ok.md", "x", MAX_WRITES_PER_SESSION)
+def test_write_succeeds_within_scope():
+    result = make_gate().write(
+        WriteRequest(
+            lane="ben",
+            path="archive/task-123-report.md",
+            content="hello",
+            task_id="task-123",
+            assigned=True,
+            purpose="file report",
+        )
+    )
+    assert result.ok and result.path == "archive/task-123-report.md"
 
 
-def test_bounded_write_rejects_oversize():
-    with pytest.raises(WriteRejected):
-        bounded_write("ok.md", "x" * (64 * 1024 + 1), 0)
+def test_write_refused_out_of_scope_path():
+    gate = make_gate()
+    result = gate.write(
+        WriteRequest(
+            lane="ben",
+            path="other/lane/file.md",
+            content="hello",
+            task_id="task-123",
+            assigned=True,
+            purpose="file report",
+        )
+    )
+    assert not result.ok and result.reason == OUT_OF_SCOPE
+
+
+def test_write_refused_without_commit_gate():
+    result = make_gate().write(
+        WriteRequest(lane="ben", path="archive/x.md", content="hi")
+    )
+    assert not result.ok and result.reason == "commit-gate-denied"
+
+
+def test_write_refused_when_tool_not_granted():
+    bare = LaneSpec(name="bare", tools=frozenset({"read_library_file"}))
+    result = BoundedLibraryWrite({"bare": bare}).write(
+        WriteRequest(
+            lane="bare",
+            path="archive/x.md",
+            content="hi",
+            task_id="t",
+            assigned=True,
+            purpose="p",
+        )
+    )
+    assert not result.ok and result.reason == NOT_GRANTED
+
+
+def test_scope_rejects_directory_only_match():
+    spec = make_lane()
+    assert not BoundedLibraryWrite._in_scope(spec, "archive/")
