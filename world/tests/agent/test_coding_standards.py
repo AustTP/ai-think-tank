@@ -747,5 +747,23 @@ class StyleLenientPipelineTests(unittest.TestCase):
             self.assertNotIn('E9', cmd)
 
 
+
+class DeliverableLayoutPromptTest(unittest.TestCase):
+    """2026-12-31, live JUNE-180 chain: five coding attempts wrote deliverables
+    at the repo root or under a top-level tests/ and every staged publish
+    refused them ('deliverables must live in the repo's own trees'), so no code
+    reached a PR all day. The layout rule now rides CODING_STANDARDS_PROMPT --
+    the same lockstep discipline as the pipeline clauses: the agent is told the
+    rule before the first write, not coached after each refused publish."""
+
+    def test_prompt_names_the_tracked_trees(self):
+        text = content.CODING_STANDARDS_PROMPT
+        self.assertIn('DELIVERABLE LAYOUT', text)
+        self.assertIn('world/', text)
+        self.assertIn('world/tests/', text)
+        self.assertIn('never a top-level tests/ directory', text)
+        self.assertIn('repo root', text)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -100,7 +100,12 @@ CODING_STANDARDS_PROMPT = (
     'RED pipeline, exactly like a flake8 error -- your work will NOT be approved until both the Python and JS steps '
     'are green. If you introduced real Python logic, '
     'structure it as an importable module with a real test_*.py your own tests would run, not a wall of untestable '
-    'globals. Your task is NOT complete and your work will NOT be approved until that pipeline is green.'
+    'globals. Your task is NOT complete and your work will NOT be approved until that pipeline is green. '
+    'DELIVERABLE LAYOUT: when the workspace is a Python repo with world/ trees, code modules live under world/ '
+    'and their tests under world/tests/ (never a top-level tests/ directory); the allowed top-level trees are '
+    'world, agents, docs, evals, library, scripts, tools, datasets, .github -- a .py file written anywhere else '
+    '(repo root included) is refused at publish or lands where CI never runs it, so aim every heredoc at those '
+    'trees from the first write.'
 )
 
 
