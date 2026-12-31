@@ -335,6 +335,76 @@ def _change_lane_pr_comment(number, text):
                             {'body': text[:8000]})
 
 
+# Theo's post-merge duty (operator, 2026-12-31: "following merges of the
+# think tank only, the CI pipeline must go green, and we want Theo to
+# restart the tank and the affected containers -- the chief of staff should
+# live above it"). A code-tier squash merge onto main schedules a daemon
+# thread that waits for the MERGE COMMIT's CI to complete green (never the
+# PR head's), restarts every running ai-village-* container on the fleet
+# (they bind-mount this repo and only pick up merged code on restart), and
+# exits the tank process so systemd restarts it on the merged code. A red
+# or timed-out run aborts the restart and leaves the decision with the
+# operator. Machinery merges never reach this path: lane policy withholds
+# them for deliberate operator review, so the operator stays the only one
+# who restarts on machinery changes.
+_TANK_POST_MERGE_MIN_INTERVAL_S = 300.0
+_TANK_POST_MERGE_LAST = {'ts': 0.0, 'pr': None}
+
+
+def _tank_post_merge(merge_sha, pr, task_id, wait_ci=None,
+                     restart_villages=None, restart_tank=None):
+    """The duty itself (runs in a daemon thread). wait_ci returns
+    'green'|'red'|'timeout'|'none' for the merge commit; the restart
+    helpers are the repo-work fleet restart and the watchdog exit seam.
+    Returns a short status string for the log row."""
+    wait_ci = wait_ci or _change_lane_wait_ci
+    restart_villages = restart_villages or _repo_work_restart_villages
+    restart_tank = restart_tank or _repo_work_restart_tank
+    if not merge_sha:
+        return 'no merge sha; skipped'
+    if time.time() - _TANK_POST_MERGE_LAST['ts'] < \
+            _TANK_POST_MERGE_MIN_INTERVAL_S:
+        return (f'skipped: a restart was scheduled for PR '
+                f'{_TANK_POST_MERGE_LAST["pr"]} '
+                f'{int(_TANK_POST_MERGE_MIN_INTERVAL_S)}s ago; its exit '
+                'carries this merge')
+    _TANK_POST_MERGE_LAST['ts'] = time.time()
+    _TANK_POST_MERGE_LAST['pr'] = pr
+    ci = wait_ci(merge_sha)
+    if ci != 'green':
+        return f'aborted: merge-commit CI is {ci}; operator decides'
+    villages = restart_villages()
+    exit_result = restart_tank()
+    return f'green CI; {villages}; tank exit: {exit_result}'
+
+
+def _tank_post_merge_schedule(merge_sha, pr, task_id):
+    """Spawn the wait-then-restart thread so the lane loop never stalls on
+    a 15-20 minute CI run."""
+    import threading as _threading
+    _threading.Thread(
+        target=lambda: _log_tank_post_merge(merge_sha, pr, task_id),
+        daemon=True, name=f'tank-post-merge-pr{pr}').start()
+
+
+def _log_tank_post_merge(merge_sha, pr, task_id):
+    try:
+        admin = None
+        try:
+            state = get_state_from_db('none') or {}
+            admin = _admin_agent_id(state)
+        except Exception:
+            pass
+        outcome = _tank_post_merge(merge_sha, pr, task_id)
+        log_action(admin or 'system', 'tank_post_merge',
+                   {'pr': pr, 'mergeSha': merge_sha, 'taskId': task_id,
+                    'outcome': outcome}, authorized=True)
+    except Exception as exc:  # noqa: BLE001 -- never kill the lane thread
+        log_action('system', 'tank_post_merge_failed',
+                   {'pr': pr, 'mergeSha': merge_sha,
+                    'error': str(exc)[:200]}, authorized=False)
+
+
 def _change_lane_merge(number, note, job):
     status, data = _change_lane_api(
         'PUT', f'/pulls/{number}/merge',
@@ -344,6 +414,8 @@ def _change_lane_merge(number, note, job):
         _change_lane_pr_comment(number, note[:4000])
         log_action('system', 'change_lane_merged',
                    {'taskId': job['taskId'], 'pr': number}, authorized=True)
+        _tank_post_merge_schedule((data or {}).get('sha'), number,
+                                  job['taskId'])
         return True
     log_action('system', 'change_lane_failed',
                {'taskId': job['taskId'], 'pr': number, 'stage': 'merge',
