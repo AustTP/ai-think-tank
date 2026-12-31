@@ -551,7 +551,11 @@ def _freepool_openrouter_free_model(band):
         with _free_pool_lock:
             if now < (_free_pool_state['or_free_banned'].get(model_id) or 0.0):
                 continue
-        if is_model_circuit_broken(model_id):
+        # Read-only peek (2026-12-31): this is a PICKER, not a dial. The
+        # stateful is_model_circuit_broken would flip the HALF_OPEN probe
+        # slot for an expired circuit and never clear it (only a real dial
+        # records an outcome), wedging the slug's recovery forever.
+        if peek_model_circuit_broken(model_id):
             continue
         with _free_pool_lock:
             _free_pool_state['or_free_chosen'] = model_id

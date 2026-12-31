@@ -1094,8 +1094,17 @@ def _provider_balance_exhausted(provider):
 
 def _leg_has_budget(name):
     """Leg `name` may take a pivoted call: neither local disaster cap has
-    tripped, and its live balance -- when readable -- is above zero."""
+    tripped, its live balance -- when readable -- is above zero, and its
+    402 credits latch is not live. The latch check closes the gap the
+    balance gate cannot see for balance-less providers (live 2026-12-31:
+    explabs sat dry, `_PROVIDER_CREDITS` has no entry for it, so every
+    budget gate failed open and the pivot landed on the dry leg call
+    after call). The latch self-expires on a bounded re-probe window
+    (credits_pause_active), so a recovered balance-less provider is
+    probed again without a manual clear."""
     if _provider_cap_exceeded(name) or _model_pool_cap_exceeded():
+        return False
+    if credits_pause_active(name):
         return False
     remaining = _provider_remaining_usd(name)
     return remaining is None or remaining > 0.0
@@ -2422,6 +2431,23 @@ def _post_openrouter_raw(model, messages, tools=None, max_tokens=None, tool_choi
                                'content')
     except urllib.error.HTTPError as e:
         record_model_result(model, success=False)
+        if e.code == 402 and not is_custom:
+            _set_credits_pause(True, source='openrouter_402', failed_model=body.get('model'))
+        if e.code == 402 and is_custom:
+            # The tool-loop transport owed the same custom-402 block as the
+            # plain call (live 2026-12-31: every pivoted explabs dial came
+            # through HERE -- hybrid_mode's plan/decide steps ride
+            # _call_agent_tool_loop -- and the missing handler meant the
+            # dry provider's 402 latch was never set, no tier recheck was
+            # queued, and the pivot landed on the same dry leg thousands
+            # of times while every call just failed and fell through).
+            _provider_name = provider.get('provider')
+            _note_provider_credits_banned(_provider_name)
+            _set_credits_pause(True, provider_name=_provider_name,
+                               source=f'{_provider_name}_402',
+                               failed_model=body.get('model'))
+            _queue_tier_recheck_for_provider(_provider_name,
+                                             body.get('model'), source='custom_402')
         if e.code == 413:
             try:
                 size = len(json.dumps({"model": model, "messages": messages}))

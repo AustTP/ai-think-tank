@@ -283,7 +283,11 @@ def _tier_override_spec(band):
                 return None
         except (TypeError, ValueError):
             pass  # unparsed bound: treat as no time limit
-    if is_model_circuit_broken(raw.split('@', 1)[0]):
+    if peek_model_circuit_broken(raw.split('@', 1)[0]):
+        # Read-only peek (2026-12-31): availability is consulted on EVERY
+        # _model_tier_slug call, and the stateful check would latch the
+        # HALF_OPEN probe slot on the first consult after a cooldown
+        # expired, so no real dial could ever recover the pinned model.
         _log_override_edge(band, None)
         return None
     _log_override_edge(band, raw)

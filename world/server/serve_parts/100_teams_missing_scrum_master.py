@@ -519,6 +519,14 @@ _CREDITS_STATE_SEEDED = False
 # watchdog rely on the 402 latch alone.
 _CREDITS_PAUSE_PROVIDER = 'openrouter'
 _CREDITS_PAUSE_BY_PROVIDER = {}
+# Bounded re-probe window for a provider-scoped 402 latch (live
+# 2026-12-31): providers without a readable balance endpoint (explabs)
+# could only clear the latch through a successful dial, but the latch
+# blocks those dials -- a topped-up or daily-reset free plan stayed dark
+# forever. The latch now carries its `since` timestamp and expires after
+# this window: the next dial/pivot probes the provider once, and a fresh
+# 402 re-arms the latch. One failed probe per window bounds the churn.
+_PROVIDER_LATCH_TTL_S = 3600.0
 
 
 def _seed_credits_pause_state():
@@ -539,9 +547,13 @@ def _seed_credits_pause_state():
             _CREDITS_PAUSE['since'] = 0.0
         _CREDITS_WATCHDOG_STATE['low'] = active
         try:
+            # Legacy blobs store plain `true` entries with no timestamp;
+            # normalize them to a latch seeded NOW so they expire on the
+            # same bounded re-probe window instead of staying dark forever.
+            now = time.time()
             _CREDITS_PAUSE_BY_PROVIDER.update(
-                {str(k): bool(v) for k, v in
-                 (data.get('byProvider') or {}).items() if v})
+                {str(k): (v if isinstance(v, dict) else {'since': now})
+                 for k, v in (data.get('byProvider') or {}).items() if v})
         except Exception:
             pass
     except Exception:
@@ -558,11 +570,25 @@ class OpenRouterCreditsPaused(RuntimeError):
 def credits_pause_active(provider=None):
     """The credits-pause latch, provider-scoped (operator directive
     2026-12-16). None or 'openrouter' reads the legacy watchdog leg; any
-    other name reads that provider's own 402-derived leg."""
+    other name reads that provider's own 402-derived leg. A provider leg
+    is a bounded re-probe latch: the entry carries its `since` timestamp
+    and reports inactive once _PROVIDER_LATCH_TTL_S elapses, so the next
+    dial or pivot probes the provider once (a fresh 402 re-arms the
+    latch). Legacy plain-True entries (no timestamp) stay active until
+    cleared, exactly as before."""
     _seed_credits_pause_state()
     if provider is None or provider == _CREDITS_PAUSE_PROVIDER:
         return bool(_CREDITS_PAUSE.get('active'))
-    return bool(_CREDITS_PAUSE_BY_PROVIDER.get(str(provider)))
+    entry = _CREDITS_PAUSE_BY_PROVIDER.get(str(provider))
+    if not entry:
+        return False
+    if isinstance(entry, dict):
+        try:
+            since = float(entry.get('since') or 0.0)
+        except (TypeError, ValueError):
+            return True
+        return (time.time() - since) < _PROVIDER_LATCH_TTL_S
+    return True
 
 
 def credits_pause_active_any():
@@ -570,7 +596,10 @@ def credits_pause_active_any():
     hold-path uses: a per-provider report would be more precise, but these
     callers only need 'is some funded lane waiting out a balance')."""
     _seed_credits_pause_state()
-    return bool(_CREDITS_PAUSE.get('active')) or any(_CREDITS_PAUSE_BY_PROVIDER.values())
+    if bool(_CREDITS_PAUSE.get('active')):
+        return True
+    return any(credits_pause_active(str(name))
+               for name in list(_CREDITS_PAUSE_BY_PROVIDER))
 
 
 def _clear_provider_credits_pause(provider_name):
@@ -628,7 +657,7 @@ def _set_credits_pause(active, credits=None, source='probe', failed_model=None,
         name = str(provider_name)
         was = bool(_CREDITS_PAUSE_BY_PROVIDER.get(name))
         if active:
-            _CREDITS_PAUSE_BY_PROVIDER[name] = True
+            _CREDITS_PAUSE_BY_PROVIDER[name] = {'since': time.time()}
         else:
             _CREDITS_PAUSE_BY_PROVIDER.pop(name, None)
         if active != was:
@@ -637,7 +666,7 @@ def _set_credits_pause(active, credits=None, source='probe', failed_model=None,
                 data = json.loads(raw) if raw else {}
                 by = dict(data.get('byProvider') or {})
                 if active:
-                    by[name] = True
+                    by[name] = {'since': time.time()}
                 else:
                     by.pop(name, None)
                 data['byProvider'] = by
