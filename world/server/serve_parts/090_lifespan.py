@@ -146,6 +146,8 @@ async def _lifespan(app):
         else asyncio.create_task(_issue_mirror_loop())
     repo_work_task = None if VILLAGE_MODE \
         else asyncio.create_task(_repo_work_merge_loop())
+    issue_reopen_task = None if VILLAGE_MODE \
+        else asyncio.create_task(_issue_reopen_loop())
     owner_calendar_task = None if VILLAGE_MODE \
         else asyncio.create_task(_owner_calendar_loop())
     tier_boot_backfill_task = asyncio.create_task(_model_tier_boot_backfill())
@@ -338,6 +340,8 @@ async def _lifespan(app):
         issue_mirror_task.cancel()
     if repo_work_task is not None:
         repo_work_task.cancel()
+    if issue_reopen_task is not None:
+        issue_reopen_task.cancel()
     if owner_calendar_task is not None:
         owner_calendar_task.cancel()
     if slack_task is not None:

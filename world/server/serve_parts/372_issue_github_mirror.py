@@ -296,6 +296,127 @@ def _issue_github_mirror_once(now=None):
     return writes
 
 
+def _issue_reopen_requeue(state, key, issue):
+    """The action an operator reopen demands (operator, 2026-12-31): a
+    fresh backlog request carrying the issue's own contract, so the owning
+    scrum master re-grooms it into a real card -- a reopen must never just
+    flip a status and end there."""
+    req = {
+        'id': f'iss-{key}',
+        'filedBy': 'player',
+        'title': issue.get('title') or issue.get('summary') or key,
+        'issueTitle': issue.get('title') or None,
+        'room': 'pressoffice',
+        'reason': (f'Operator reopened GitHub issue for `{key}`; the '
+                   'closure was judged wrong or premature. Re-groom this '
+                   'card from its contract.'),
+        'filedAt': int(time.time() * 1000),
+        'status': 'pending',
+        'origin': 'issue_reopened',
+        'issueKey': key,
+        'teamId': issue.get('teamId'),
+        'issueType': issue.get('type') or 'bug',
+        'deliverable': issue.get('deliverable'),
+        'assignedTo': issue.get('assignedTo') or None,
+        'approvedTools': issue.get('approvedTools'),
+        'lane': issue.get('lane'),
+        'githubRepo': issue.get('githubRepo'),
+        'userStory': issue.get('userStory'),
+        'acceptanceCriteria': issue.get('acceptanceCriteria'),
+        'never': issue.get('never'),
+    }
+    state.setdefault('backlogRequests', []).append(req)
+    try:
+        import sim as _sim
+        _sim.kick_refinement_now(state, issue.get('teamId'),
+                                 int(time.time() * 1000))
+    except Exception as exc:  # noqa: BLE001 -- the request is queued regardless
+        log_action(None, 'issue_reopen_kick_failed',
+                   {'key': key, 'error': str(exc)[:150]}, authorized=False)
+
+
+_ISSUE_REOPEN_INTERVAL_S = 600.0
+_ISSUE_REOPEN_LOOKBACK_S = 14 * 86400
+
+
+def _issue_reopen_check_once(now=None):
+    """Reverse sync (operator, 2026-12-31): the mirror is tracker->GitHub,
+    but an operator can reopen a GitHub issue directly. Every 10 minutes,
+    check the mirrors WE closed recently whose tracker issue is still
+    terminal; a GitHub-side reopen reopens the tracker issue, re-queues the
+    work, and logs the row the ops panel reads as rework. Read-only against
+    GitHub for every issue that is still closed, so the common case costs
+    one cheap GET per mirror."""
+    now = time.time() if now is None else now
+    if not _issue_repo_allowlist() or not GITHUB_TOKEN:
+        return 0
+    state = get_state_from_db('none') or {}
+    issues = state.get('issues') or {}
+    if not isinstance(issues, dict):
+        return 0
+    with _db() as conn:
+        _ensure_gh_mirror_table(conn)
+        rows = conn.execute(
+            "SELECT issue_key, gh_number, repo FROM gh_issue_mirror "
+            "WHERE gh_state = 'closed' AND updated_at > ? "
+            'ORDER BY issue_key', (now - _ISSUE_REOPEN_LOOKBACK_S,)).fetchall()
+    reopened = 0
+    for key, number, repo in rows:
+        issue = issues.get(key)
+        if not isinstance(issue, dict):
+            continue
+        status = (issue.get('status') or 'open').strip().lower()
+        if status not in ('done', 'closed'):
+            continue  # tracker already open; nothing to sync
+        data, err = _github_call(
+            'GET', f'https://api.github.com/repos/{repo}/issues/{number}')
+        if err or not isinstance(data, dict):
+            continue
+        if (data.get('state') or 'closed') == 'closed':
+            continue
+        # GitHub says open, tracker says terminal: the operator acted.
+        changed, err2 = _mirror_reopen_tracker(key, issue)
+        if err2:
+            log_action(None, 'issue_mirror_reopen_failed',
+                       {'key': key, 'number': number,
+                        'error': str(err2)[:200]}, authorized=False)
+            continue
+        log_action(None, 'issue_mirror_reopened',
+                   {'key': key, 'number': number, 'from': status,
+                    'requeued': bool(changed)}, authorized=True)
+        reopened += 1
+    return reopened
+
+
+def _mirror_reopen_tracker(key, issue):
+    """Reopen one tracker issue through the sanctioned writer and re-queue
+    its work, in ONE save (the request append happens before it). Returns
+    (changed, error)."""
+    import sim as _sim
+    state = _state_begin()
+    if not state:
+        return False, 'state unavailable'
+    live = (state.get('issues') or {}).get(key)
+    if not isinstance(live, dict):
+        return False, f'unknown issue: {key}'
+    if (live.get('status') or 'open').strip().lower() not in ('done',
+                                                              'closed'):
+        return False, None  # someone else reopened it first; nothing to do
+    _sim.set_issue_status(state, key, 'open')
+    _issue_reopen_requeue(state, key, live)
+    save_state_to_db(state)
+    return True, None
+
+
+async def _issue_reopen_loop():
+    while True:
+        await asyncio.sleep(_ISSUE_REOPEN_INTERVAL_S)
+        try:
+            await asyncio.to_thread(_issue_reopen_check_once)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[issue-reopen] check failed: {exc}', flush=True)
+
+
 async def _issue_mirror_loop():
     while True:
         await asyncio.sleep(_ISSUE_MIRROR_INTERVAL_S)
