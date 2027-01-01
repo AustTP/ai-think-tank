@@ -189,6 +189,33 @@ class LegPickTests(unittest.TestCase):
             pick = serve._leg_pick_for('straitly', 'somevendor/unheard-of-model', 0.084)
         self.assertEqual(pick, 'qwen/qwen3.7-flash')
 
+    def test_zero_ceiling_is_a_real_ceiling(self):
+        # DEV-563 (live 2027-01-01): a 0.0 ceiling used to read as "no
+        # limit" and a freepool call pivoted onto the leg's best-scored
+        # model at $28.8/M. Zero means only $0-priced leg models qualify.
+        self._install_catalog([('claude-fable-5.2', 28.8),
+                               ('qwen/qwen3.7-flash', 0.0828)])
+        scored = [('claude-fable-5.2', '{"intelligence_index": {"score": 90}}'),
+                  ('qwen/qwen3.7-flash', '{"intelligence_index": {"score": 20}}')]
+        with unittest.mock.patch.object(serve, '_db') as db:
+            conn = unittest.mock.MagicMock()
+            conn.execute.return_value.fetchall.return_value = scored
+            db.return_value.__enter__.return_value = conn
+            pick = serve._leg_pick_for('straitly', 'somevendor/unheard-of-model', 0.0)
+        self.assertIsNone(pick)
+
+    def test_zero_ceiling_allows_free_leg_models(self):
+        self._install_catalog([('gemini-free', 0.0),
+                               ('claude-fable-5.2', 28.8)])
+        scored = [('gemini-free', '{"intelligence_index": {"score": 30}}'),
+                  ('claude-fable-5.2', '{"intelligence_index": {"score": 90}}')]
+        with unittest.mock.patch.object(serve, '_db') as db:
+            conn = unittest.mock.MagicMock()
+            conn.execute.return_value.fetchall.return_value = scored
+            db.return_value.__enter__.return_value = conn
+            pick = serve._leg_pick_for('straitly', 'somevendor/unheard-of-model', 0.0)
+        self.assertEqual(pick, 'gemini-free')
+
 
 class LegPivotTests(unittest.TestCase):
     def tearDown(self):
@@ -252,6 +279,19 @@ class LegPivotTests(unittest.TestCase):
                                         return_value=True):
             self.assertIsNone(
                 serve._leg_pivot_provider('inclusionai/ling-3.0-flash'))
+
+    def test_freepool_slug_never_pivots(self):
+        # DEV-563 (live 2027-01-01): freepool slugs carry no model_tiers
+        # row, so band stayed None and the pivot sent 12 free-pool calls to
+        # the funded leg's priciest model overnight. A freepool pick never
+        # spends, tier row or not.
+        serve._LEG_CATALOG_CACHE.update(
+            {'straitly': {'at': 9e9,
+                          'rows': [('claude-fable-5.2', 28.8)]}})
+        with unittest.mock.patch.object(serve, '_leg_has_budget',
+                                        return_value=True):
+            self.assertIsNone(
+                serve._leg_pivot_provider('@freepool:low:gemini-free'))
 
     def test_no_pivot_without_a_carried_model(self):
         _set_tier('high', 'z-ai/glm-5.3', 3.684)

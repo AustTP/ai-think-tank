@@ -1171,7 +1171,10 @@ def _leg_pick_for(name, model, ceiling_price):
     for mid, score in scores_by_id.items():
         if mid not in ids:
             continue
-        if ceiling_price and ids[mid] > ceiling_price:
+        # DEV-563: a 0.0 ceiling is a REAL ceiling (the original pick was
+        # free), not "no limit" -- the falsy check let a free-pool call
+        # pivot onto the leg's most expensive capable model.
+        if ids[mid] > ceiling_price:
             continue
         if best is None or score > best[1]:
             best = (mid, score)
@@ -1207,7 +1210,12 @@ def _leg_pivot_provider(model, exclude=()):
             band, ceiling = row[0], float(row[1] or 0)
     except Exception:
         pass
-    if band == 'sublow':
+    # DEV-563 (live 2027-01-01): freepool slugs carry no model_tiers row, so
+    # band stayed None and the pivot treated a free-pool pick as a paid
+    # candidate -- 12 overnight calls landed on the funded leg's
+    # best-scored model (straitly:claude-fable-5.2 at $28.8/M). A free-pool
+    # pick never spends: exempt it like the sublow band.
+    if band == 'sublow' or str(model).startswith('@freepool:'):
         return None  # operator directive 2026-11-14: sublow never spends
     for name in _PIVOT_LEGS:
         if name in exclude:
