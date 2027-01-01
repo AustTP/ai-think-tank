@@ -108,9 +108,13 @@ def _morning_org_rows():
     villages, teams = [], 0
     try:
         with _db() as conn:
-            villages = conn.execute(
-                'SELECT id, name, last_heartbeat_at, last_status '
-                'FROM villages_registry ORDER BY created_at ASC').fetchall()
+            # SELECT * because `disabled` and friends are lazy ALTERs from
+            # 194: a fresh test DB (or one from before 2026-12-23) has only
+            # the base columns, and a named-column select would fail whole.
+            cur = conn.execute(
+                'SELECT * FROM villages_registry ORDER BY created_at ASC')
+            cols = [d[0] for d in cur.description]
+            villages = [dict(zip(cols, row)) for row in cur.fetchall()]
     except Exception:
         villages = []
     # Each read is separately best-effort: a village registered before its
@@ -133,13 +137,17 @@ def _morning_org_rows():
         teams = 0
     out = []
     now_ts = time.time()
-    for vid, name, hb, status in villages:
+    for row in villages:
+        vid = row.get('id')
+        hb = row.get('last_heartbeat_at')
         age_h = max(0.0, (now_ts - hb) / 3600.0) if hb else None
         out.append({'id': vid,
-                    'name': name or vid,
+                    'name': row.get('name') or vid,
                     'agents': int(agent_counts.get(vid, 0)),
                     'heartbeat_age_h': age_h,
-                    'status': status or ''})
+                    'status': row.get('last_status') or '',
+                    'disabled': str(row.get('disabled') or '').strip()
+                    in ('1', 'true', 'yes')})
     return out, teams
 
 def compile_morning_report(now=None):
@@ -199,8 +207,14 @@ def compile_morning_report(now=None):
     villages, team_count = _morning_org_rows()
     villages_total = len(villages)
     agents_total = sum(v['agents'] for v in villages)
+    # Disabled registrations are parked on purpose (north 2026-11-15, S4
+    # Probe 2026-12-24): their stale heartbeats are not a quiet night, they
+    # are a parked village. Label them 'disabled' instead of counting them
+    # in the quiet tally the operator reads as an incident.
     down = [v for v in villages
-            if v['heartbeat_age_h'] is None or v['heartbeat_age_h'] > 1.0]
+            if not v.get('disabled')
+            and (v['heartbeat_age_h'] is None
+                 or v['heartbeat_age_h'] > 1.0)]
 
     et = _morning_et_now(now_ts)
     et_prev = et - datetime.timedelta(hours=window_h)
@@ -229,7 +243,12 @@ def compile_morning_report(now=None):
     lines.append('Villages')
     if villages:
         for v in villages:
-            status = 'quiet >1h' if v in down else 'live'
+            if v.get('disabled'):
+                status = 'disabled'
+            elif v in down:
+                status = 'quiet >1h'
+            else:
+                status = 'live'
             lines.append(f'- {v["name"]}: {v["agents"]} agents, {status}')
     else:
         lines.append('- no villages registered')
