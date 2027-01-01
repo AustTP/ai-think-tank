@@ -884,7 +884,28 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
                                     'start fresh work.',
                              'source': 'executor'}})
             return
-    workspace = _review_sandbox_id(snapshot, task, agent_id)
+    try:
+        workspace = _review_sandbox_id(snapshot, task, agent_id, loud_fail=True)
+    except ReviewWorkspaceMissing as _boom:
+        # DEV-543 loud fail: losing the author worktree for a code review is
+        # a machinery failure, never a verdict on the author's work.
+        _serve.log_action('system', 'review_workspace_missing',
+                          {'task': task.get('id'),
+                           'root': task.get('reviewOf'),
+                           'reason': str(_boom)[:200]}, authorized=False)
+        sim._store_content_result(task.get('id'), {
+            'ok': False,
+            'note': 'the review workspace could not be resolved to the '
+                    "author's story worktree (" + str(_boom)[:160] + '); '
+                    'this is a machinery plumbing failure, not a '
+                    'deliverable verdict',
+            'terminalGap': False,
+            'feedback': {'text': 'Review plumbing failed: the author story '
+                                 'worktree was not reachable. Do not send '
+                                 'the author back; requeue the review so a '
+                                 'fresh pass can resolve the workspace.',
+                         'source': 'executor'}})
+        return
     parent = story_tracking.root(snapshot, task)
     staged_work.cleanup(_serve.SANDBOXES_DIR)
     with work_reuse.validation_lock(workspace):
@@ -899,6 +920,33 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
             _prestaged = _prestage_contract_files(task, str(stage.directory))
             if _prestaged:
                 task['_prestagedContract'] = _prestaged
+            # DEV-543 pre-run scoped-file check: a code review whose staged
+            # tree lacks the contract's named implementation files would
+            # review the wrong tree; refuse loudly before the model call.
+            _missing_scoped = _review_missing_scoped_files(task, str(stage.directory))
+            if _missing_scoped:
+                _serve.log_action('system', 'review_workspace_missing',
+                                  {'task': task.get('id'),
+                                   'root': task.get('reviewOf'),
+                                   'expectedFiles': _missing_scoped[:8]},
+                                  authorized=False)
+                sim._store_content_result(task.get('id'), {
+                    'ok': False,
+                    'note': 'the staged review workspace is missing the '
+                            'contract files ' + ', '.join(_missing_scoped[:4])
+                            + ' -- the deliverable never reached this tree '
+                              '(machinery attachment failure or a never-'
+                              'landed deliverable); refusing to verdict',
+                    'terminalGap': False,
+                    'feedback': {'text': 'Review refused: the scoped files '
+                                         'are absent from the author story '
+                                         'worktree, so this review would '
+                                         'judge an empty tree. Route as a '
+                                         'machinery attachment failure '
+                                         'first; do not send the author '
+                                         'back on this evidence alone.',
+                                 'source': 'executor'}})
+                return
             ok = _run_coding_content_inner(
                 snapshot, agent_id, task, base_ctx, sandbox_override=stage.id,
                 result_sink=lambda tid, result: captured.append(result))

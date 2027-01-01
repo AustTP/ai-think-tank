@@ -719,7 +719,78 @@ def _resolve_story_root(snapshot, task):
     return cur.get('id')
 
 
-def _review_sandbox_id(snapshot, task, agent_id):
+def _review_code_contracted(root, task):
+    """True when the root story (or the reviewing card itself) carries a
+    Python/code contract, so losing its worktree is a machinery failure,
+    never a silent shared-tree fallback (DEV-543)."""
+    try:
+        import agents.python_delivery as _pyd
+        return bool(_pyd.required(root or {}) or _pyd.required(task or {}))
+    except Exception:
+        return False
+
+
+def _review_sandbox_fallback(task, root_id, reason):
+    """DEV-543 audit trail: every silent fallback path logs one row so the
+    operator can see when a review was nearly pointed at the wrong tree."""
+    try:
+        _serve.log_action('system', 'review_sandbox_fallback',
+                          {'task': task.get('id'), 'root': root_id,
+                           'reason': reason}, authorized=False)
+    except Exception:
+        pass
+
+
+class ReviewWorkspaceMissing(RuntimeError):
+    """DEV-543 loud-fail: the review workspace could not be resolved to the
+    author story worktree. Callers that opt in (loud_fail=True) convert
+    this into an explicit machinery-failure card instead of a verdict."""
+
+
+def _review_missing_scoped_files(task, stage_dir):
+    """DEV-543 pre-run check: implementation/data files the review contract
+    names by path that are absent from the staged tree. Empty list means the
+    review may proceed; a non-empty list refuses the review before the model
+    call instead of judging an empty tree. Bounded and best-effort: a
+    contract that names no concrete files yields no refusal."""
+    import agents.review_quality as _rq
+    contract = _rq.contract_for(task)
+    text = ' '.join([
+        str(task.get('title') or ''), str(contract.get('instructions') or ''),
+        str(contract.get('acceptanceCriteria') or '')])
+    named = []
+    seen_basenames = set()
+    for match in re.findall(r'[A-Za-z0-9_./-]+\.(?:py|csv|ipynb)\b', text):
+        candidate = match.strip('./')
+        base_name = os.path.basename(candidate)
+        if (not candidate or candidate in named
+                or base_name in seen_basenames):
+            continue
+        named.append(candidate)
+        seen_basenames.add(base_name)
+    if not named or not stage_dir:
+        return []
+    existing = set()
+    for base, _dirs, files in os.walk(stage_dir):
+        for name in files:
+            existing.add(name)
+        if len(existing) > 400:
+            break
+    missing = []
+    for candidate in named:
+        relative = os.path.join(stage_dir, candidate)
+        if os.path.isfile(relative):
+            continue
+        base_name = os.path.basename(candidate)
+        if base_name in existing:
+            continue
+        missing.append(candidate)
+        if len(missing) >= 8:
+            break
+    return missing
+
+
+def _review_sandbox_id(snapshot, task, agent_id, loud_fail=False):
     """Sandbox for a coding/review/fix pass.
 
     Deliverable stories (the code-class lane: pressoffice room or productId
@@ -729,15 +800,32 @@ def _review_sandbox_id(snapshot, task, agent_id):
     the story they belong to, by walking the reviewOf chain back to the root
     task. Ad-hoc workroom tasks, and any failure to ensure the worktree,
     fall back to the shared sandbox so nothing hard-fails on sandbox
-    plumbing. Village remap is handled inside serve._village_sandbox_id."""
+    plumbing. Village remap is handled inside serve._village_sandbox_id.
+
+    DEV-543: the fallbacks are no longer silent. Each one logs
+    review_sandbox_fallback, and when the story carries a code contract the
+    caller may request loud_fail=True: losing the author worktree for a
+    code review is a machinery failure (review_workspace_missing), not a
+    reason to review the wrong tree."""
     import sim as _sim_module
     root_id = _resolve_story_root(snapshot, task)
     root = (snapshot.get('tasks') or {}).get(root_id) if root_id else task
+    story_id = root_id or task.get('id')
+    code_contracted = _review_code_contracted(root, task)
     # Only code-class stories are isolated; everything else keeps the shared tree.
     if not _sim_module._peer_coding_class(root):
+        _review_sandbox_fallback(task, root_id, 'non-code-root-classification')
+        if code_contracted:
+            if loud_fail:
+                raise ReviewWorkspaceMissing(
+                    f'root story {root_id} carries a code contract but was '
+                    'not classified code-class; refusing the shared tree')
+            return WORKROOM_SANDBOX_ID
         return WORKROOM_SANDBOX_ID
-    story_id = root_id or task.get('id')
     if not story_id:
+        _review_sandbox_fallback(task, root_id, 'empty-story-id')
+        if code_contracted and loud_fail:
+            raise ReviewWorkspaceMissing('no story id to resolve a worktree')
         return WORKROOM_SANDBOX_ID
     try:
         sandbox_id = _serve.story_sandbox_id(story_id)
@@ -753,6 +841,11 @@ def _review_sandbox_id(snapshot, task, agent_id):
         return sandbox_id
     except Exception as e:
         print(f'[story-sandbox] ensure failed for task {story_id}: {e}')
+        _review_sandbox_fallback(task, root_id,
+                                 'ensure-failed: ' + str(e)[:120])
+        if code_contracted and loud_fail:
+            raise ReviewWorkspaceMissing(
+                f'worktree ensure failed for story {story_id}: {e}') from e
         return WORKROOM_SANDBOX_ID
 
 
