@@ -2035,7 +2035,16 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
         # earned the capped-reasoning path). Cap the reasoning budget even
         # when requesting it off: an honored override stays off, an ignored
         # one still leaves half the budget for the visible answer.
-        reasoning = {'enabled': False, 'max_tokens': max_tokens // 2}
+        #
+        # Operator knob (2027-01-01): OPERATOR_REASONING=on lets the
+        # non-tier models think too -- at the SAME half-budget cap, so the
+        # cost ceiling does not move; 'off' (the default) keeps them from
+        # reasoning at all.
+        cap = max_tokens // 2
+        if _operator_reasoning_on():
+            reasoning = {'max_tokens': cap}
+        else:
+            reasoning = {'enabled': False, 'max_tokens': cap}
     body = {'model': model, 'messages': messages, 'max_tokens': max_tokens, 'reasoning': reasoning}
     try:
         result = _openrouter_chat_post(body, provider=provider)
@@ -2173,6 +2182,17 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
         _note_api_key_success(_provider_key_scope(provider))
     _free_ladder_note_slug(_pre_pivot_model or model, failed=False)
     return result
+
+
+def _operator_reasoning_on():
+    """The operator's reasoning knob for the non-tier models: 'on' lets
+    them use (capped) hidden reasoning, anything else keeps it off.
+    Read per call so a .env change takes effect without a restart."""
+    try:
+        return (os.environ.get('OPERATOR_REASONING') or '').strip().lower() \
+            in ('on', 'true', '1', 'yes')
+    except Exception:
+        return False
 
 
 def _reasoning_starved(data):

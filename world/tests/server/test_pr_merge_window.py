@@ -67,6 +67,12 @@ class BlackoutWindow(unittest.TestCase):
         # A non-holiday Friday the week after IS in blackout midday.
         self.assertTrue(serve._pr_in_blackout(_et_ts(2027, 1, 8, 10, 30)))
 
+    def test_saturday_new_years_is_not_observed(self):
+        # 2027-12-31 is a plain Friday ahead of Sat 2028-01-01: the NYSE
+        # keeps year-end open for accounting (2021-12-31 precedent), so
+        # it is a normal blackout day.
+        self.assertTrue(serve._pr_in_blackout(_et_ts(2027, 12, 31, 10, 30)))
+
     def test_dst_dates_stay_eastern(self):
         # Tue 2027-07-06 10:30 ET is EDT (UTC-4): midday blackout holds
         # across the zone shift, and the holiday-observed Mon 2027-07-05
@@ -101,6 +107,54 @@ class BlackoutWindow(unittest.TestCase):
             self.assertTrue(serve._pr_in_blackout(ts),
                             'fallback -05:00 still sees 15:30 UTC as '
                             '10:30 ET midweek')
+
+
+class HolidayCalendar(unittest.TestCase):
+    """The computed NYSE calendar must reproduce the exchange's
+    published closures for past years -- the generator, not a hardcoded
+    table, is what keeps next year's dates correct automatically."""
+
+    def _closed(self, y, m, d):
+        self.assertIn(datetime.date(y, m, d),
+                      serve._pr_market_holidays(y),
+                      'NYSE closed %04d-%02d-%02d' % (y, m, d))
+
+    def _open(self, y, m, d):
+        self.assertNotIn(datetime.date(y, m, d),
+                         serve._pr_market_holidays(y),
+                         'NYSE open %04d-%02d-%02d' % (y, m, d))
+
+    def test_2027_matches_the_published_calendar(self):
+        for d in ((1, 1), (1, 18), (2, 15), (3, 26), (5, 31), (6, 18),
+                  (7, 5), (9, 6), (11, 25), (12, 24)):
+            self._closed(2027, *d)
+        self._open(2027, 12, 31)  # Sat Jan 1 2028: NOT observed
+
+    def test_2021_weekend_rolls_and_year_end_open(self):
+        self._closed(2021, 7, 5)    # Sun Jul 4 -> observed Mon
+        self._closed(2021, 12, 24)  # Sat Dec 25 -> observed Fri
+        self._open(2021, 12, 31)    # Sat Jan 1 2022: NOT observed
+
+    def test_2022_holiday_rolls(self):
+        self._closed(2022, 6, 20)   # Sun Juneteenth -> observed Mon
+        self._closed(2022, 12, 26)  # Sun Christmas -> observed Mon
+        self._closed(2022, 4, 15)   # Good Friday
+
+    def test_2025_and_2026_good_friday(self):
+        self._closed(2025, 4, 18)
+        self._closed(2026, 4, 3)
+        self._closed(2026, 7, 3)    # Sat Jul 4 -> observed Fri
+
+    def test_recent_years_match(self):
+        self._closed(2025, 1, 1)
+        self._closed(2025, 6, 19)
+        self._closed(2025, 12, 25)
+        self._open(2025, 12, 26)
+
+    def test_future_years_are_covered_automatically(self):
+        # No table to refresh: any year computes.
+        self.assertTrue(serve._pr_market_holidays(2031))
+        self.assertTrue(serve._pr_market_holidays(2042))
 
 
 class DecisionMatrix(unittest.TestCase):

@@ -17,6 +17,7 @@ staff, minted once per PR (the book remembers). Merges are squash with
 branch deletion, logged as `pr_merged` with the PR number and title.
 """
 import asyncio
+import functools
 import json
 import os
 import subprocess
@@ -84,30 +85,71 @@ def _pr_et_now(now=None):
 
 # Days the US equity markets are closed (NYSE holidays). On these days
 # the operator is not watching markets, so the blackout does not apply
-# and the sweep may merge at any hour. The table is per-year: weekend
-# holidays roll to the adjacent weekday (Sat -> observed Fri, Sun ->
-# observed Mon). 2027 table; refresh each December.
-_PR_MARKET_HOLIDAYS = frozenset({
-    (2027, 1, 1),    # New Year's Day (Friday)
-    (2027, 1, 18),   # Martin Luther King Jr. Day
-    (2027, 2, 15),   # Washington's Birthday
-    (2027, 3, 26),   # Good Friday
-    (2027, 5, 31),   # Memorial Day
-    (2027, 6, 18),   # Juneteenth (June 19 is a Saturday)
-    (2027, 7, 5),    # Independence Day (July 4 is a Sunday)
-    (2027, 9, 6),    # Labor Day
-    (2027, 11, 25),  # Thanksgiving Day
-    (2027, 12, 24),  # Christmas (Dec 25 is a Saturday)
-    (2027, 12, 31),  # New Year's Day 2028 observed (Jan 1 is a Saturday)
-})
+# and the sweep may merge at any hour. The dates are COMPUTED from the
+# NYSE's published rules -- no annual table refresh needed: fixed-date
+# holidays roll weekend observations to the adjacent weekday (Sat ->
+# observed Fri, Sun -> observed Mon), movable holidays follow their
+# rule, and Good Friday is two days before computable Easter. One
+# documented exception: a Saturday New Year's Day is NOT observed on
+# the preceding Dec 31 (the NYSE keeps year-end open for accounting;
+# Friday 2021-12-31 traded normally ahead of Sat Jan 1 2022).
+def _pr_easter(year):
+    """Easter Sunday (Gregorian) via the anonymous Gregorian algorithm;
+    the basis for Good Friday."""
+    a = year % 19
+    b, c = year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    m = (a + 11 * h + 22 * ((32 + 2 * e + 2 * i - h - k) % 7)) // 451
+    month = (h + ((32 + 2 * e + 2 * i - h - k) % 7) - 7 * m + 114) // 31
+    day = ((h + ((32 + 2 * e + 2 * i - h - k) % 7) - 7 * m + 114) % 31) + 1
+    return datetime.date(year, month, day)
+
+
+def _pr_weekend_roll(day):
+    """Sat -> observed Fri, Sun -> observed Mon."""
+    if day.weekday() == 5:
+        return day - datetime.timedelta(days=1)
+    if day.weekday() == 6:
+        return day + datetime.timedelta(days=1)
+    return day
+
+
+@functools.lru_cache(maxsize=8)
+def _pr_market_holidays(year):
+    """The NYSE full-day closures for `year`, as a set of dates."""
+    def nth_weekday(month, weekday, n):
+        first = datetime.date(year, month, 1)
+        return first + datetime.timedelta(
+            days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+
+    jan1 = datetime.date(year, 1, 1)
+    may1 = datetime.date(year, 5, 1)
+    holidays = set()
+    if jan1.weekday() != 5:  # Saturday New Year's is NOT observed
+        holidays.add(_pr_weekend_roll(jan1))
+    holidays.add(nth_weekday(1, 0, 3))  # MLK Day: 3rd Monday of January
+    holidays.add(nth_weekday(2, 0, 3))  # Washington's Birthday: 3rd Mon Feb
+    holidays.add(may1 + datetime.timedelta(  # Memorial Day: last Mon of May
+        days=(0 - may1.weekday()) % 7 + 28))
+    holidays.add(_pr_weekend_roll(datetime.date(year, 6, 19)))  # Juneteenth
+    holidays.add(_pr_weekend_roll(datetime.date(year, 7, 4)))   # Independence
+    holidays.add(nth_weekday(9, 0, 1))  # Labor Day: 1st Monday of September
+    holidays.add(nth_weekday(11, 3, 4))  # Thanksgiving: 4th Thu of November
+    holidays.add(_pr_weekend_roll(datetime.date(year, 12, 25)))  # Christmas
+    holidays.add(_pr_easter(year) - datetime.timedelta(days=2))  # Good Friday
+    return holidays
 
 
 def _pr_market_closed(et=None):
-    """True when the NYSE is closed all day (weekend or listed holiday)."""
+    """True when the NYSE is closed all day (weekend or computed holiday)."""
     et = et if et is not None else _pr_et_now()
     if et.weekday() >= 5:
         return True
-    return (et.year, et.month, et.day) in _PR_MARKET_HOLIDAYS
+    return et.date() in _pr_market_holidays(et.year)
 
 
 def _pr_in_blackout(now=None):
