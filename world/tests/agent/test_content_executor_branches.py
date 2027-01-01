@@ -629,7 +629,7 @@ def test_run_coding_content_guard_and_exception(monkeypatch, tmp_path):
     monkeypatch.setattr(content, '_tree_manifest', lambda p: {})
     monkeypatch.setattr(content, '_deliverable_problem',
                         lambda a, b: 'no deliverable')
-    monkeypatch.setattr(content, '_review_sandbox_id', lambda s, t, a: 'sb')
+    monkeypatch.setattr(content, '_review_sandbox_id', lambda s, t, a, **kw: 'sb')
 
     def inner(*a, **k):
         k['result_sink']('t', {'ok': True})
@@ -716,7 +716,7 @@ def _review_harness(monkeypatch, *, repairs=None, doc=False):
     monkeypatch.setattr(content._serve, '_jev_choice', lambda d: ('clean', 0, 0))
     monkeypatch.setattr(content._serve, '_safe_library_path', lambda p: p)
     monkeypatch.setattr(content, '_agent_name', lambda s, a: 'Cora')
-    monkeypatch.setattr(content, '_review_sandbox_id', lambda *a: 'sb')
+    monkeypatch.setattr(content, '_review_sandbox_id', lambda *a, **kw: 'sb')
     monkeypatch.setattr(content, '_gather_unified_context', lambda *a, **k: '')
     monkeypatch.setattr(content, '_run_quality_pipeline',
                         lambda *a, **k: {'ok': True, 'note': 'green'})
@@ -827,14 +827,14 @@ def test_coding_inner_heartbeat_and_library_limit(monkeypatch):
     monkeypatch.setattr(sim, '_bump_content_heartbeat',
                         lambda t: (_ for _ in ()).throw(RuntimeError('hb')))
     monkeypatch.setattr(content, '_agent_name', lambda s, a: 'Cora')
-    monkeypatch.setattr(content, '_review_sandbox_id', lambda *a: 's')
+    monkeypatch.setattr(content, '_review_sandbox_id', lambda *a, **kw: 's')
     monkeypatch.setattr(content._serve, 'SELF_BASE_URL', 'http://x')
     monkeypatch.setattr(content._serve, '_coding_tier_slug', lambda: 'c')
     monkeypatch.setattr(content._serve, 'COLAB_CLI_AVAILABLE', False)
     monkeypatch.setattr(content._serve, 'get_or_create_agent_key', lambda a: 'k')
     monkeypatch.setattr(content._serve, '_http_json',
                         lambda *a, **k: {'reply': 'library please'})
-    monkeypatch.setattr(content, '_review_sandbox_id', lambda *a: 's')
+    monkeypatch.setattr(content, '_review_sandbox_id', lambda *a, **kw: 's')
     import agents.python_delivery as python_delivery
     monkeypatch.setattr(python_delivery, 'required', lambda t: False)
     monkeypatch.setattr(coding_library, 'parse', lambda r: {'ref': 1})
