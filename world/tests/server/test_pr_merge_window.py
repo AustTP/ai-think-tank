@@ -367,13 +367,15 @@ class ApproveEndpoint(unittest.TestCase):
         self.assertIn('9', book.get('approved') or {})
 
     def test_admin_agent_can_approve(self):
-        with mock.patch.object(serve, '_state_begin',
-                               return_value={'agentRoster': [
-                                   {'id': 'theo', 'isAdmin': True}]}), \
+        # 2027-01-01 fix: the key's OWNER is resolved via _agent_id_for_key
+        # and admin is checked on the RESOLVED id (the endpoint used to
+        # treat the key itself as the id, so agent approval never worked).
+        with mock.patch.object(serve, '_agent_id_for_key',
+                               side_effect=lambda k: 'theo' if k else None), \
+                mock.patch.object(serve, '_state_begin',
+                                  return_value={'agentRoster': [
+                                      {'id': 'theo', 'isAdmin': True}]}), \
                 mock.patch.object(serve, '_state_abort'), \
-                mock.patch.object(serve, '_is_admin', create=True,
-                                  side_effect=lambda s, a:
-                                  a == 'theo'), \
                 mock.patch.object(serve, 'log_action', create=True):
             import asyncio
             resp = asyncio.run(serve.pr_merge_approve(
@@ -454,3 +456,58 @@ class ReviewRemint(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ApproveEndpointAuth(unittest.TestCase):
+    """The approve endpoint must resolve the agent from the presented
+    X-Agent-Key (key -> owner, like every other agent-authenticated
+    endpoint), then check admin on the RESOLVED id. Live 2027-01-01: it
+    treated the key itself as the id, so the roster match never fired and
+    every sandbox review verdict died as 401 -- the chief of staff could
+    not approve her own merge queue."""
+
+    def _post(self, key=None):
+        # require_login (190) gates first: a presented agent key must look
+        # valid before the route handler runs; the endpoint then resolves
+        # the key's OWNER and checks admin on the resolved id.
+        from starlette.testclient import TestClient
+        headers = {'X-Agent-Key': key} if key else {}
+        return TestClient(serve.app).post(
+            '/api/ops/pr/999/approve', headers=headers)
+
+    def _middleware_passes(self):
+        return mock.patch.object(serve, '_valid_agent_key_presented',
+                                 return_value=True)
+
+    def test_admin_key_approves(self):
+        roster = [{'id': 'theo', 'isAdmin': True}]
+        with self._middleware_passes(), \
+             mock.patch.object(serve, '_agent_id_for_key',
+                               side_effect=lambda k: 'theo' if k == 'K' else None), \
+             mock.patch.object(serve, '_state_begin',
+                               return_value={'agentRoster': roster}), \
+             mock.patch.object(serve, '_state_abort'), \
+             mock.patch.object(serve, 'log_action'):
+            r = self._post('K')
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json().get('ok'))
+
+    def test_non_admin_key_is_unauthorized(self):
+        roster = [{'id': 'spike', 'isAdmin': False}]
+        with self._middleware_passes(), \
+             mock.patch.object(serve, '_agent_id_for_key',
+                               side_effect=lambda k: 'spike' if k == 'K' else None), \
+             mock.patch.object(serve, '_state_begin',
+                               return_value={'agentRoster': roster}), \
+             mock.patch.object(serve, '_state_abort'), \
+             mock.patch.object(serve, 'log_action'):
+            r = self._post('K')
+        self.assertEqual(r.status_code, 401)
+
+    def test_unknown_key_is_unauthorized(self):
+        with self._middleware_passes(), \
+             mock.patch.object(serve, '_agent_id_for_key',
+                               return_value=None), \
+             mock.patch.object(serve, 'log_action'):
+            r = self._post('K')
+        self.assertEqual(r.status_code, 401)

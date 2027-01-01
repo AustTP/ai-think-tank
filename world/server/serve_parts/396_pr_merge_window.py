@@ -432,13 +432,19 @@ async def pr_merge_approve(number: int, request: Request):
     one-hour notice; the merge sweep does the rest."""
     from serve import SESSION_COOKIE_NAME, verify_session
     from serve import _is_admin as _serve_is_admin
-    agent_id = request.headers.get('X-Agent-Key')
+    # Live 2027-01-01: the endpoint read the agent ID out of the
+    # X-Agent-Key HEADER, so an agent approval could never resolve (the
+    # roster matches ids, not keys) and every sandbox review verdict died
+    # here as 401 -- the operator flow was the only path left. Resolve the
+    # key's OWNER like every other agent-authenticated endpoint does
+    # (_agent_id_for_key, 280), then check admin on the resolved id.
     actor = None
-    if agent_id:
+    requester = _agent_id_for_key(request.headers.get('X-Agent-Key'))
+    if requester:
         state = _state_begin()
         try:
-            if state and _serve_is_admin(state, agent_id):
-                actor = agent_id
+            if state and _serve_is_admin(state, requester):
+                actor = requester
         finally:
             _state_abort()
     if actor is None and verify_session(
