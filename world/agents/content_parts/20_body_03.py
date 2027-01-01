@@ -720,7 +720,85 @@ def _tree_manifest(path):
     return manifest
 
 
-def _deliverable_problem(before, candidate):
+def _unwired_new_modules(candidate_dir, added_paths):
+    """DEV-565 integration gate: a NEW module (in the candidate tree but not
+    the merge-base tree) must be referenced somewhere in the candidate tree
+    other than by itself and its own test file, or carry an explicit
+    'wiring-deferred:' marker in its first 40 lines (a later card in the
+    same story does the wiring; the reviewer sees the marker and verifies
+    the wiring before final completion). Returns the unwired module paths.
+
+    Live 2027-01-01: the tank merged world/pivot_guard.py and
+    world/sweep_safeguard.py -- clean, tested modules referenced by
+    NOTHING except their own tests. The engine never called either: the
+    ceremony kept producing parts that never attached to the machine."""
+    stems = {}
+    for path in added_paths or []:
+        if not path.endswith('.py'):
+            continue
+        base = os.path.basename(path)
+        if base in ('__init__.py', 'conftest.py'):
+            continue
+        parts = path.split('/')
+        if any(seg in ('tests', 'proposals', 'migrations')
+               for seg in parts[:-1]):
+            continue
+        stems[path] = base[:-3]
+    if not stems or not candidate_dir or not os.path.isdir(candidate_dir):
+        return []
+    own = {stem: {path,
+                  os.path.join(os.path.dirname(path),
+                               'test_' + stem + '.py'),
+                  os.path.join(os.path.dirname(path),
+                               'tests', 'test_' + stem + '.py'),
+                  os.path.join(os.path.dirname(path), stem + '_test.py')}
+           for path, stem in stems.items()}
+    refs = {stem: 0 for stem in stems.values()}
+    scanned = 0
+    for base, _dirs, files in os.walk(candidate_dir):
+        for name in files:
+            if scanned >= 4000:
+                break
+            if not name.endswith(('.py', '.json', '.yaml', '.yml',
+                                  '.toml', '.cfg', '.ini')):
+                continue
+            full = os.path.join(base, name)
+            rel = os.path.relpath(full, candidate_dir)
+            scanned += 1
+            try:
+                with open(full, 'r', encoding='utf-8',
+                          errors='replace') as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            for stem in refs:
+                # No test file counts as wiring: tests exercise the module,
+                # but nothing in the engine runs it (live 2027-01-01: both
+                # orphan modules had full, passing test suites).
+                if stem in rel and 'test' in os.path.basename(rel):
+                    continue
+                if rel in own.get(stem, ()):
+                    continue
+                if re.search(r'\b' + re.escape(stem) + r'\b', text):
+                    refs[stem] += 1
+    unwired = []
+    for path, stem in stems.items():
+        if refs[stem]:
+            continue
+        try:
+            with open(os.path.join(candidate_dir, path), 'r',
+                      encoding='utf-8', errors='replace') as fh:
+                header = ''.join(fh.readline() for _ in range(40))
+        except OSError:
+            header = ''
+        if 'wiring-deferred:' in header:
+            continue
+        unwired.append(path)
+    return unwired
+
+
+def _deliverable_problem(before, candidate, original_dir=None,
+                         candidate_dir=None):
     """Return a reason the candidate tree is not a deliverable, or None.
     A story must add or modify at least one file. A deletion-only change is
     refused: the live incident was an agent deleting its own page and the
@@ -760,6 +838,22 @@ def _deliverable_problem(before, candidate):
                 + ' -- CI runs only the world/ suites, so code written '
                   'anywhere else would be dead on arrival')
     deleted = [p for p in before if p not in candidate]
+    if candidate_dir:
+        # DEV-565 integration gate: a brand-new engine module with no
+        # call-site is dead code the moment it merges. The author must wire
+        # it into a live path, park it as a proposal, or explicitly defer
+        # the wiring to a later card in the same story.
+        unwired = _unwired_new_modules(
+            candidate_dir, [p for p in candidate if p not in before
+                            and p.endswith('.py')])
+        if unwired:
+            return ('new module(s) ' + ', '.join(unwired[:5]) +
+                    ' have no call-site anywhere in the tree outside '
+                    'themselves and their own tests -- nothing would ever '
+                    'run this code. Import and call it from a live path, '
+                    'move it to world/proposals/ as a proposal, or mark '
+                    'its header with `wiring-deferred:` when a later card '
+                    'in this story does the wiring.')
     if changed:
         return None
     if deleted:
@@ -959,7 +1053,10 @@ def _run_coding_content(snapshot, agent_id, task, base_ctx=None):
                 if getattr(_serve.config, 'ALLOW_WORKSPACE_SYNC', False):
                     before_manifest = _tree_manifest(str(stage.original))
                     after_manifest = _tree_manifest(str(stage.directory))
-                    problem = _deliverable_problem(before_manifest, after_manifest)
+                    problem = _deliverable_problem(
+                        before_manifest, after_manifest,
+                        original_dir=str(stage.original),
+                        candidate_dir=str(stage.directory))
                 if not problem and getattr(_serve.config, 'ALLOW_WORKSPACE_SYNC', False):
                     # Every changed non-init .py file must be attributable to a
                     # writtenPy channel (cat > extraction or a parsed structured
