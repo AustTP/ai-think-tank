@@ -288,5 +288,64 @@ class ApproveEndpoint(unittest.TestCase):
         self.assertEqual(resp.status_code, 401)
 
 
+class ReviewRemint(unittest.TestCase):
+    """DEV-561: a review card that died without a verdict must not park the
+    PR forever behind the announced-dedup (live 2026-12-31, PR #139: the
+    reviewer's model call died, the card was recovery-routed into a fix
+    chain, and no replacement review card was ever minted)."""
+
+    def _state(self, statuses):
+        tasks = {}
+        for seq, status in enumerate(statuses, start=1):
+            tasks['task-%d' % (50000 + seq)] = {
+                'id': 'task-%d' % (50000 + seq),
+                'title': 'Review PR #77: PR 77',
+                'status': status,
+            }
+        return {'agents': {}, 'workQueue': [], 'tasks': tasks}
+
+    def _mint(self, book, state):
+        with mock.patch.object(serve, '_state_begin',
+                               return_value=state), \
+                mock.patch.object(serve, '_state_abort'), \
+                mock.patch.object(serve, 'save_state_to_db'), \
+                mock.patch('sim.queue_work') as queue:
+            ok = serve._pr_mint_review_card(77, 'PR 77', book)
+        return ok, queue
+
+    def test_running_card_keeps_the_dedup(self):
+        book = {'announced': {'77': 1.0}}
+        ok, queue = self._mint(book, self._state(['in_progress']))
+        self.assertFalse(ok)
+        self.assertEqual(queue.call_count, 0)
+
+    def test_dead_card_without_verdict_is_reminted_once(self):
+        book = {'announced': {'77': 1.0}}
+        ok, queue = self._mint(book, self._state(['done']))
+        self.assertTrue(ok)
+        self.assertEqual(queue.call_count, 1)
+        self.assertEqual(book['reviewRemints']['77'], 1)
+
+    def test_remint_cap_holds_after_repeat_deaths(self):
+        book = {'announced': {'77': 1.0}, 'reviewRemints': {'77': 2}}
+        ok, queue = self._mint(book, self._state(['done']))
+        self.assertFalse(ok)
+        self.assertEqual(queue.call_count, 0)
+        self.assertTrue(book['remintCapped']['77'])
+
+    def test_missing_card_keeps_the_dedup(self):
+        book = {'announced': {'77': 1.0}}
+        ok, queue = self._mint(book, {'agents': {}, 'workQueue': []})
+        self.assertFalse(ok)
+        self.assertEqual(queue.call_count, 0)
+
+    def test_first_mint_is_unaffected(self):
+        book = {}
+        ok, queue = self._mint(book, self._state(['done']))
+        self.assertTrue(ok)
+        self.assertEqual(queue.call_count, 1)
+        self.assertNotIn('77', book.get('reviewRemints', {}))
+
+
 if __name__ == '__main__':
     unittest.main()

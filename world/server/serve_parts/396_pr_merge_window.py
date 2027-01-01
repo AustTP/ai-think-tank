@@ -152,12 +152,61 @@ def _pr_merge_decision(pr, book, now=None):
     return 'merge'
 
 
+# DEV-561 (live 2026-12-31, PR #139): a review card whose model call died
+# was converted by the completion-recovery path into a fix chain, no verdict
+# was ever recorded, and the `announced` dedup then suppressed every re-mint
+# for 8+ hours -- a green PR parked indefinitely by one agent failure.
+# Re-mint when the PR's most recent review card finished without the
+# approval landing, bounded so a permanently failing reviewer cannot mint
+# cards in a loop.
+_PR_REVIEW_ACTIVE_STATUSES = frozenset({
+    'queued', 'assigned', 'in_progress', 'working', 'running',
+    'needs_review', 'in_review'})
+_PR_REVIEW_REMINT_CAP = 2
+
+
+def _pr_task_seq(task):
+    import re
+    m = re.search(r'(\d+)$', str(task.get('id') or ''))
+    return int(m.group(1)) if m else 0
+
+
+def _pr_review_card_died(state, number):
+    """True when the PR's most recent review card is no longer running and
+    the approval verdict never landed (the PR is still open and unapproved:
+    this helper is only consulted on the announce path)."""
+    prefix = 'Review PR #%d:' % number
+    latest = None
+    for task in (state.get('tasks') or {}).values():
+        if not isinstance(task, dict):
+            continue
+        if not str(task.get('title') or '').startswith(prefix):
+            continue
+        if latest is None or _pr_task_seq(task) > _pr_task_seq(latest):
+            latest = task
+    if latest is None:
+        return False
+    return str(latest.get('status') or '') not in _PR_REVIEW_ACTIVE_STATUSES
+
+
 def _pr_mint_review_card(number, title, book):
     """One review card per PR for the chief of staff (the book's
     `announced` map keeps the sweep from re-minting every 10 minutes)."""
     announced = book.setdefault('announced', {})
-    if announced.get(str(number)):
-        return False
+    remints = book.setdefault('reviewRemints', {})
+    was_announced = bool(announced.get(str(number)))
+    if was_announced:
+        count = int(remints.get(str(number)) or 0)
+        if count >= _PR_REVIEW_REMINT_CAP:
+            if not book.setdefault('remintCapped', {}).get(str(number)):
+                book['remintCapped'][str(number)] = True
+                try:
+                    from serve import log_action
+                    log_action('theo', 'pr_review_remint_capped',
+                               {'pr': number}, authorized=True)
+                except Exception:
+                    pass
+            return False
     try:
         # Lazy import: the parts namespace does not bind sim at module
         # level (observed live 2026-12-25 -- the bare name raised
@@ -170,6 +219,8 @@ def _pr_mint_review_card(number, title, book):
         state = _state_begin()
         try:
             if not state:
+                return False
+            if was_announced and not _pr_review_card_died(state, number):
                 return False
             sim.queue_work(state, [{
                 'title': f'Review PR #{number}: {str(title)[:80]}',
@@ -213,6 +264,15 @@ def _pr_mint_review_card(number, title, book):
             pass
         return False
     announced[str(number)] = time.time()
+    if was_announced:
+        remints[str(number)] = int(remints.get(str(number)) or 0) + 1
+        try:
+            from serve import log_action
+            log_action('theo', 'pr_review_reminted',
+                       {'pr': number, 'attempt': remints[str(number)]},
+                       authorized=True)
+        except Exception:
+            pass
     return True
 
 
