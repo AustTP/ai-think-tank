@@ -849,7 +849,7 @@ class PaidSwitchTests(_CallLayerBase):
 
         with self._policy_on(), \
              unittest.mock.patch.object(serve, '_freepool_route_for_band',
-                                        side_effect=lambda band, force=False, ignore_budget=False:
+                                        side_effect=lambda band, force=False:
                                         '@freepool:mid:groq-x'
                                         if band == 'mid' else None), \
              unittest.mock.patch.object(serve, '_openrouter_chat_post',
@@ -908,7 +908,7 @@ class PaidSwitchTests(_CallLayerBase):
         with self._policy_on(), \
              unittest.mock.patch.object(
                  serve, '_freepool_route_for_band',
-                 side_effect=lambda band, force=False, ignore_budget=False:
+                 side_effect=lambda band, force=False:
                  '@freepool:mid:groq-x' if band == 'mid' else None), \
              unittest.mock.patch.object(serve, 'MODEL_PROVIDER_OVERRIDES',
                                         {'tiers': {'mid': {'provider': 'custom',
@@ -935,7 +935,7 @@ class PaidSwitchTests(_CallLayerBase):
         self._seed_mid_leg()
         routes = []
 
-        def fake_route(band, force=False, ignore_budget=False):
+        def fake_route(band, force=False):
             routes.append((band, force))
             return '@freepool:mid:groq-x' if band == 'mid' else None
 
@@ -1536,68 +1536,6 @@ class BudgetBandTests(unittest.TestCase):
                     serve, '_think_tank_spend_cap_exceeded',
                     return_value=True):
                 self.assertIsNotNone(serve._freepool_route_for_band('mid'))
-        finally:
-            patcher.stop()
-            _reset_pool_state()
-
-
-class PickerIgnoreBudgetTests(unittest.TestCase):
-    """2027-01-01 operator directive ("change it back to where it is free
-    first"): the funded mid/high/vision bands ride the pool first through
-    _freepool_route_for_band(band, ignore_budget=True) in their pickers.
-    budget_bands keeps ONLY its paid-off-fallback role (130's paid switch
-    scope), so the plain-consult gate stays shut while credits are healthy.
-    The one-failure paid ladder must still bound the churn."""
-
-    def _cfg(self):
-        import copy
-        cfg = copy.deepcopy(_POOL_CONFIG)
-        cfg['bands'] = ['low', 'mid']
-        cfg['budget_bands'] = ['mid']
-        return cfg
-
-    def test_ignore_budget_serves_the_pool_while_funded(self):
-        patcher = _write_pool_config(self._cfg())
-        try:
-            _reset_pool_state()
-            with unittest.mock.patch.object(
-                    serve, 'credits_pause_active', return_value=False):
-                # Plain consult: budget gate holds (paid pick serves).
-                self.assertIsNone(serve._freepool_route_for_band('mid'))
-                # Picker consult: free-first despite the budget gate.
-                route = serve._freepool_route_for_band('mid', ignore_budget=True)
-                self.assertTrue(route and route.startswith('@freepool:mid:'))
-        finally:
-            patcher.stop()
-            _reset_pool_state()
-
-    def test_ignore_budget_still_honors_the_one_failure_ladder(self):
-        patcher = _write_pool_config(self._cfg())
-        try:
-            _reset_pool_state()
-            with unittest.mock.patch.object(
-                    serve, 'credits_pause_active', return_value=False), \
-                 unittest.mock.patch.object(serve, '_free_ladder_marked',
-                                            return_value=True):
-                self.assertIsNone(serve._freepool_route_for_band(
-                    'mid', ignore_budget=True))
-        finally:
-            patcher.stop()
-            _reset_pool_state()
-
-    def test_mid_picker_prefers_the_pool_over_the_paid_pick(self):
-        patcher = _write_pool_config(self._cfg())
-        try:
-            _reset_pool_state()
-            with unittest.mock.patch.object(
-                    serve, 'credits_pause_active', return_value=False), \
-                 unittest.mock.patch.object(serve, '_specialist_flash_pick',
-                                            return_value=None), \
-                 unittest.mock.patch.object(serve, '_model_tier_slug',
-                                            return_value='paid/mid-model'):
-                route = serve._mid_tier_slug()
-                self.assertTrue(route and route.startswith('@freepool:mid:'),
-                                f'mid must ride the pool first, got {route!r}')
         finally:
             patcher.stop()
             _reset_pool_state()

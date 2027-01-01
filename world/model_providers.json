@@ -1,233 +1,233 @@
 {
- "comment": "Operator overrides for model tiers. \"default\" applies to every band without its own entry. Each entry may set base_url (OpenAI-compatible chat-completions URL), model (actual slug sent to the endpoint), api_key_env (env var holding the key), price_per_m (USD per million tokens), and send_reasoning (true only for endpoints that accept the OpenRouter reasoning field). Leave base_url empty to keep OpenRouter as the transport. A positive price_per_m also keeps the global spend cap; a zero price is treated as local/free. free_pool is NOT a pin: it is a free-first augmentation layer for the listed bands -- the tier pick underneath stays live, and when every free endpoint is quota-exhausted or failing, the paid pick serves. Each endpoint: name (unique, [a-z0-9._-]), service (key-health group), base_url + model + api_key_env for custom OpenAI-compatible endpoints, openrouter_free=true for a zero-price catalog model picked automatically, extra (body fields merged into every POST, e.g. Gemini's reasoning_effort), rpm/rpd/tpm limits (0 = unlimited), pool_key (endpoints sharing one provider rate pool, e.g. all Groq models share the org-wide RPM bucket, share one pool_key so their RPM windows are counted together; defaults to name). A gemini endpoint may set model to \"auto\": the concrete model is never pinned -- the key's live models list is gathered hourly and the per-band score floor picks the strongest free model (weakest for sublow) with a benchmark score on file. A gemini endpoint's rpd is an endpoint-level daily cap shared by all its models; set it to 0 to ride Google's true per-model-per-key free allowance -- the rotation then only skips a model once Google itself answers with a daily-limit 429, so one key can serve each model's full daily budget. model_rpd (a gemini endpoint may set it) is a per-model cap map: keys match model names by substring with longest-key-wins (so 'flash-lite' is not shadowed by 'flash'); a matching key's value caps that model's daily calls locally, while models matching no key stay uncapped (riding rpd).",
- "default": null,
- "tiers": {
-  "bounty": {
-   "comment": "Bug-bounty band: DeepSeek V4.1 Flash 1017 via OpenRouter. Empty base_url keeps the OpenRouter transport; price_per_m is the operator's blended estimate ($0.006/M prompt, $0.50/M completion, cache-read $0.005/M -- re-tune as OpenRouter reprices). send_reasoning stays false: the tier pin rides the default OpenRouter body.",
-   "model": "deepseek/deepseek-v4.1-flash-1017",
-   "api_key_env": "OPENROUTER_API_KEY",
-   "price_per_m": 0.25,
-   "send_reasoning": false
+  "comment": "Operator overrides for model tiers. \"default\" applies to every band without its own entry. Each entry may set base_url (OpenAI-compatible chat-completions URL), model (actual slug sent to the endpoint), api_key_env (env var holding the key), price_per_m (USD per million tokens), and send_reasoning (true only for endpoints that accept the OpenRouter reasoning field). Leave base_url empty to keep OpenRouter as the transport. A positive price_per_m also keeps the global spend cap; a zero price is treated as local/free. free_pool is NOT a pin: it is a free-first augmentation layer for the listed bands -- the tier pick underneath stays live, and when every free endpoint is quota-exhausted or failing, the paid pick serves. Each endpoint: name (unique, [a-z0-9._-]), service (key-health group), base_url + model + api_key_env for custom OpenAI-compatible endpoints, openrouter_free=true for a zero-price catalog model picked automatically, extra (body fields merged into every POST, e.g. Gemini's reasoning_effort), rpm/rpd/tpm limits (0 = unlimited), pool_key (endpoints sharing one provider rate pool, e.g. all Groq models share the org-wide RPM bucket, share one pool_key so their RPM windows are counted together; defaults to name). A gemini endpoint may set model to \"auto\": the concrete model is never pinned -- the key's live models list is gathered hourly and the per-band score floor picks the strongest free model (weakest for sublow) with a benchmark score on file. A gemini endpoint's rpd is an endpoint-level daily cap shared by all its models; set it to 0 to ride Google's true per-model-per-key free allowance -- the rotation then only skips a model once Google itself answers with a daily-limit 429, so one key can serve each model's full daily budget. model_rpd (a gemini endpoint may set it) is a per-model cap map: keys match model names by substring with longest-key-wins (so 'flash-lite' is not shadowed by 'flash'); a matching key's value caps that model's daily calls locally, while models matching no key stay uncapped (riding rpd).",
+  "default": null,
+  "tiers": {
+    "bounty": {
+      "comment": "Bug-bounty band: DeepSeek V4.1 Flash 1017 via OpenRouter. Empty base_url keeps the OpenRouter transport; price_per_m is the operator's blended estimate ($0.006/M prompt, $0.50/M completion, cache-read $0.005/M -- re-tune as OpenRouter reprices). send_reasoning stays false: the tier pin rides the default OpenRouter body.",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "price_per_m": 0.25,
+      "send_reasoning": false
+    }
+  },
+  "free_pool": {
+    "enabled": true,
+    "bands": [
+      "low",
+      "sublow",
+      "mid",
+      "coding",
+      "high",
+      "bounty",
+      "vision"
+    ],
+    "mode": "free-first",
+    "endpoints": [
+      {
+        "name": "gemini-free",
+        "service": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "model": "auto",
+        "api_key_env": "GEMINI_API_KEY",
+        "price_per_m": 0,
+        "rpm": 10,
+        "rpd": 0,
+        "model_rpd": {
+          "flash-lite": 1000,
+          "flash": 250
+        },
+        "tpm": 250000,
+        "comment": "OPERATOR DIRECTIVE 2026-12-21 (policy): free models are band-bounded ONLY while free is being relied on (paid turned off, or no funds). While paid is live with funds, no band scope: any band that needs the key's daily allowance may use it, vision included -- when paid is available, vision calls ride the paid picks anyway (the vision band is free-only when paid is unavailable). RE-APPLY CONDITION: if paid is turned off or the Gemini key's daily allowance becomes the only vision-capable resource under strain, re-add bands:['vision'] to this endpoint manually. (Supersedes the earlier 2026-12-21 vision reservation.) The ask-lane keys (key3/key4) keep their own 'ask' kind scope."
+      },
+      {
+        "name": "gemini-free-key3",
+        "service": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "model": "auto",
+        "api_key_env": "GEMINI_API_KEY_3",
+        "price_per_m": 0,
+        "rpm": 10,
+        "rpd": 0,
+        "model_rpd": {
+          "flash-lite": 1000,
+          "flash": 250
+        },
+        "tpm": 250000,
+        "allowed_kinds": [
+          "ask"
+        ]
+      },
+      {
+        "name": "groq-qwen3.8-27b",
+        "service": "groq",
+        "base_url": "https://api.groq.com/openai/v1/chat/completions",
+        "model": "qwen/qwen3.8-27b",
+        "api_key_env": "GROQ_API_KEY",
+        "price_per_m": 0,
+        "pool_key": "groq",
+        "rpm": 30,
+        "rpd": 1000,
+        "tpm": 6000
+      },
+      {
+        "name": "openrouter-free",
+        "service": "openrouter",
+        "openrouter_free": true,
+        "price_per_m": 0,
+        "rpm": 20,
+        "rpd": 1000,
+        "tpm": 0
+      },
+      {
+        "name": "groq2-qwen3.8-27b",
+        "service": "groq",
+        "base_url": "https://api.groq.com/openai/v1/chat/completions",
+        "model": "qwen/qwen3.8-27b",
+        "api_key_env": "GROQ_API_KEY_2",
+        "price_per_m": 0,
+        "pool_key": "groq2",
+        "rpm": 30,
+        "rpd": 1000,
+        "tpm": 6000,
+        "comment": "Key2 is a SEPARATE Groq org (verified 2026-12-21: both keys answer the models list; live x-ratelimit headers show independent buckets, g1 rem-tok 6041 vs g2 rem-tok 7981 after shared traffic) -- own pool_key so its RPM/TPM windows are counted separately from groq1's, roughly doubling groq throughput."
+      },
+      {
+        "name": "groq2-gpt-oss-120b",
+        "service": "groq",
+        "base_url": "https://api.groq.com/openai/v1/chat/completions",
+        "model": "openai/gpt-oss-120b",
+        "api_key_env": "GROQ_API_KEY_2",
+        "price_per_m": 0,
+        "pool_key": "groq2",
+        "rpm": 30,
+        "rpd": 1000,
+        "tpm": 12000
+      },
+      {
+        "name": "groq-gpt-oss-120b",
+        "service": "groq",
+        "base_url": "https://api.groq.com/openai/v1/chat/completions",
+        "model": "openai/gpt-oss-120b",
+        "api_key_env": "GROQ_API_KEY",
+        "price_per_m": 0,
+        "pool_key": "groq",
+        "rpm": 30,
+        "rpd": 1000,
+        "tpm": 12000
+      },
+      {
+        "name": "numes-deepseek-v4.1-flash",
+        "service": "numes",
+        "base_url": "https://api.numes.ai/api/v1/chat/completions",
+        "model": "deepseek/deepseek-v4.1-flash:free",
+        "api_key_env": "NUMES_API_KEY",
+        "price_per_m": 0,
+        "pool_key": "numes",
+        "rpm": 10,
+        "rpd": 300,
+        "tpm": 0,
+        "comment": "Repointed 2026-12-21 (operator): numes repriced the bare deepseek-v4.1-flash slug to paid and the account went dry (402s), so this endpoint now dials the :free variant of the same model -- verified $0 pricing in numes' live /models list and payment passes at a $0 balance (a dry-account dial got 429 provider-capacity, never 402). Free-lane daily caps are unknown server-side (OpenRouter-compatible protocol; possibly 50/day at $0 balance) -- 429+Retry-After is handled by the rotation. provider.data_collection=deny pins Numes' no-collection routing so request bodies are contractually excluded from provider training/logging; outbound masking (130) is the second layer. OPERATOR DIRECTIVE 2026-12-21: the bands scope is lifted -- deepseek :free serves every pool band. (The 2026-11-14 low/sublow exclusion applied to the PAID numes slugs; the $0 :free variant is not covered by it.)",
+        "extra": {
+          "provider": {
+            "data_collection": "deny"
+          }
+        }
+      },
+      {
+        "name": "numes-glm-5.3",
+        "service": "numes",
+        "base_url": "https://api.numes.ai/api/v1/chat/completions",
+        "model": "deepseek/deepseek-v4.1-flash:free",
+        "api_key_env": "NUMES_API_KEY",
+        "price_per_m": 0,
+        "pool_key": "numes",
+        "rpm": 10,
+        "rpd": 300,
+        "tpm": 0,
+        "comment": "Repointed 2026-12-21 (operator): numes repriced z-ai/glm-5.3 to paid and the account went dry (402s), so this leg now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). Was full-strength GLM 2026-11-14 to 2026-12-21. bands scope lifted same day (operator directive: no free model is band-bounded while paid has funds). Now a duplicate leg of numes-deepseek-v4.1-flash; kept because rpd counters are per-endpoint (extra 300/day client-side headroom).",
+        "extra": {
+          "provider": {
+            "data_collection": "deny"
+          }
+        }
+      },
+      {
+        "name": "numes-glm-5.3-flash-uncensored",
+        "service": "numes",
+        "base_url": "https://api.numes.ai/api/v1/chat/completions",
+        "model": "deepseek/deepseek-v4.1-flash:free",
+        "api_key_env": "NUMES_API_KEY",
+        "price_per_m": 0,
+        "pool_key": "numes",
+        "rpm": 10,
+        "rpd": 300,
+        "tpm": 0,
+        "comment": "Repointed 2026-12-21 (operator): numes repriced dealignai/glm-5.3-flash-uncensored-fp8 to paid and the account went dry (402s), so this endpoint now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). SIDE EFFECT: the _freepool_aligned_route family match is GONE -- the deepseek family does not align with the coding band's paid pick, so the aligned relay no longer fires. bands scope lifted same day (operator directive: no free model is band-bounded while paid has funds). Now a duplicate leg of numes-deepseek-v4.1-flash; kept because rpd counters are per-endpoint (extra 300/day client-side headroom).",
+        "extra": {
+          "provider": {
+            "data_collection": "deny"
+          }
+        }
+      },
+      {
+        "name": "nous-mistral-5-nano",
+        "service": "nous",
+        "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
+        "model": "mistralai/mistral-5-nano",
+        "api_key_env": "NOUS_API_KEY",
+        "price_per_m": 0,
+        "pool_key": "nous",
+        "rpm": 10,
+        "rpd": 0,
+        "tpm": 0,
+        "comment": "Nous Portal lane (operator key 2026-11-24). Longcat-2.5 and Hy4 Flash were DECOMMISSIONED by the provider (dial 404 'model no longer available' / 'free period has ended', 2026-12-21) -- replaced with Mistral 5 Nano, which the key serves live (intel 36 >= low floor 30). NOTE: the portal now meters tiny per-call costs (~$4e-06 for a 5-token call, billed to the Nous marketplace account, not the OpenRouter/Straitly pool).",
+        "extra": {
+          "provider": {
+            "data_collection": "deny"
+          }
+        }
+      },
+      {
+        "name": "nous-mistral-5-flash",
+        "service": "nous",
+        "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
+        "model": "mistralai/mistral-5-flash",
+        "api_key_env": "NOUS_API_KEY",
+        "price_per_m": 0,
+        "pool_key": "nous",
+        "rpm": 10,
+        "rpd": 0,
+        "tpm": 0,
+        "comment": "Nous Portal lane #2. Hy4 Flash decommissioned (dial 404, 2026-12-21); replaced with Mistral 5 Flash, which the key serves live (intel 40, the strongest Nous candidate above the low floor). Portal meters tiny per-call costs billed to the Nous marketplace account.",
+        "extra": {
+          "provider": {
+            "data_collection": "deny"
+          }
+        }
+      },
+      {
+        "name": "gemini-free-key4",
+        "service": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "model": "auto",
+        "api_key_env": "GEMINI_API_KEY_4",
+        "price_per_m": 0,
+        "rpm": 10,
+        "rpd": 0,
+        "model_rpd": {
+          "flash-lite": 1000,
+          "flash": 250
+        },
+        "tpm": 250000
+      }
+    ],
+    "or_free_min_score": 20,
+    "budget_bands": [
+      "coding",
+      "high",
+      "mid",
+      "vision"
+    ],
+    "comment": " budget_bands (2026-11-10): bands listed here engage the pool ONLY when credits are paused/exhausted or the spend cap is hit -- they stay on the paid pick otherwise. mid is a budget band: paid mid when credits exist, free mid when they do not. budget_bands semantics (2026-11-10): a listed band must ALSO be in bands for the pool to reach it at all; budget_bands then suppresses it whenever credits are healthy (paid pick serves) and releases it only on credits pause/exhaustion or spend cap. | TEMP-PAID-FIRST 2026-12-29 to 12-30: operator-approved temporary switch to validate the auditor invariant pass against reliable paid legs (passes 13/14/15 completed cleanly, validation done). Reverted to free-first 2026-12-30 04:25Z; pass 16 doubles as the free-pool revalidation with all session fixes deployed. | 2027-01-01: a brief free-first-for-mid experiment was reverted the same day (operator: \"I want the GLM 5.3 Flash to remain pinned to low/mid/coding. Low tier is the only one that should be free first.\"). budget_bands keeps BOTH roles it had before: suppressing the pool for these bands while credits are healthy, and scoping the paid-off fallback (130 _paid_switch_route). LOW/SUBLOW/BOUNTY remain free-first on the normal path; coding keeps its family-matched GLM relay via _freepool_aligned_route."
   }
- },
- "free_pool": {
-  "enabled": true,
-  "bands": [
-   "low",
-   "sublow",
-   "mid",
-   "coding",
-   "high",
-   "bounty",
-   "vision"
-  ],
-  "mode": "free-first",
-  "endpoints": [
-   {
-    "name": "gemini-free",
-    "service": "gemini",
-    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    "model": "auto",
-    "api_key_env": "GEMINI_API_KEY",
-    "price_per_m": 0,
-    "rpm": 10,
-    "rpd": 0,
-    "model_rpd": {
-     "flash-lite": 1000,
-     "flash": 250
-    },
-    "tpm": 250000,
-    "comment": "OPERATOR DIRECTIVE 2026-12-21 (policy): free models are band-bounded ONLY while free is being relied on (paid turned off, or no funds). While paid is live with funds, no band scope: any band that needs the key's daily allowance may use it, vision included -- when paid is available, vision calls ride the paid picks anyway (the vision band is free-only when paid is unavailable). RE-APPLY CONDITION: if paid is turned off or the Gemini key's daily allowance becomes the only vision-capable resource under strain, re-add bands:['vision'] to this endpoint manually. (Supersedes the earlier 2026-12-21 vision reservation.) The ask-lane keys (key3/key4) keep their own 'ask' kind scope."
-   },
-   {
-    "name": "gemini-free-key3",
-    "service": "gemini",
-    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    "model": "auto",
-    "api_key_env": "GEMINI_API_KEY_3",
-    "price_per_m": 0,
-    "rpm": 10,
-    "rpd": 0,
-    "model_rpd": {
-     "flash-lite": 1000,
-     "flash": 250
-    },
-    "tpm": 250000,
-    "allowed_kinds": [
-     "ask"
-    ]
-   },
-   {
-    "name": "groq-qwen3.8-27b",
-    "service": "groq",
-    "base_url": "https://api.groq.com/openai/v1/chat/completions",
-    "model": "qwen/qwen3.8-27b",
-    "api_key_env": "GROQ_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "groq",
-    "rpm": 30,
-    "rpd": 1000,
-    "tpm": 6000
-   },
-   {
-    "name": "openrouter-free",
-    "service": "openrouter",
-    "openrouter_free": true,
-    "price_per_m": 0,
-    "rpm": 20,
-    "rpd": 1000,
-    "tpm": 0
-   },
-   {
-    "name": "groq2-qwen3.8-27b",
-    "service": "groq",
-    "base_url": "https://api.groq.com/openai/v1/chat/completions",
-    "model": "qwen/qwen3.8-27b",
-    "api_key_env": "GROQ_API_KEY_2",
-    "price_per_m": 0,
-    "pool_key": "groq2",
-    "rpm": 30,
-    "rpd": 1000,
-    "tpm": 6000,
-    "comment": "Key2 is a SEPARATE Groq org (verified 2026-12-21: both keys answer the models list; live x-ratelimit headers show independent buckets, g1 rem-tok 6041 vs g2 rem-tok 7981 after shared traffic) -- own pool_key so its RPM/TPM windows are counted separately from groq1's, roughly doubling groq throughput."
-   },
-   {
-    "name": "groq2-gpt-oss-120b",
-    "service": "groq",
-    "base_url": "https://api.groq.com/openai/v1/chat/completions",
-    "model": "openai/gpt-oss-120b",
-    "api_key_env": "GROQ_API_KEY_2",
-    "price_per_m": 0,
-    "pool_key": "groq2",
-    "rpm": 30,
-    "rpd": 1000,
-    "tpm": 12000
-   },
-   {
-    "name": "groq-gpt-oss-120b",
-    "service": "groq",
-    "base_url": "https://api.groq.com/openai/v1/chat/completions",
-    "model": "openai/gpt-oss-120b",
-    "api_key_env": "GROQ_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "groq",
-    "rpm": 30,
-    "rpd": 1000,
-    "tpm": 12000
-   },
-   {
-    "name": "numes-deepseek-v4.1-flash",
-    "service": "numes",
-    "base_url": "https://api.numes.ai/api/v1/chat/completions",
-    "model": "deepseek/deepseek-v4.1-flash:free",
-    "api_key_env": "NUMES_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "numes",
-    "rpm": 10,
-    "rpd": 300,
-    "tpm": 0,
-    "comment": "Repointed 2026-12-21 (operator): numes repriced the bare deepseek-v4.1-flash slug to paid and the account went dry (402s), so this endpoint now dials the :free variant of the same model -- verified $0 pricing in numes' live /models list and payment passes at a $0 balance (a dry-account dial got 429 provider-capacity, never 402). Free-lane daily caps are unknown server-side (OpenRouter-compatible protocol; possibly 50/day at $0 balance) -- 429+Retry-After is handled by the rotation. provider.data_collection=deny pins Numes' no-collection routing so request bodies are contractually excluded from provider training/logging; outbound masking (130) is the second layer. OPERATOR DIRECTIVE 2026-12-21: the bands scope is lifted -- deepseek :free serves every pool band. (The 2026-11-14 low/sublow exclusion applied to the PAID numes slugs; the $0 :free variant is not covered by it.)",
-    "extra": {
-     "provider": {
-      "data_collection": "deny"
-     }
-    }
-   },
-   {
-    "name": "numes-glm-5.3",
-    "service": "numes",
-    "base_url": "https://api.numes.ai/api/v1/chat/completions",
-    "model": "deepseek/deepseek-v4.1-flash:free",
-    "api_key_env": "NUMES_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "numes",
-    "rpm": 10,
-    "rpd": 300,
-    "tpm": 0,
-    "comment": "Repointed 2026-12-21 (operator): numes repriced z-ai/glm-5.3 to paid and the account went dry (402s), so this leg now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). Was full-strength GLM 2026-11-14 to 2026-12-21. bands scope lifted same day (operator directive: no free model is band-bounded while paid has funds). Now a duplicate leg of numes-deepseek-v4.1-flash; kept because rpd counters are per-endpoint (extra 300/day client-side headroom).",
-    "extra": {
-     "provider": {
-      "data_collection": "deny"
-     }
-    }
-   },
-   {
-    "name": "numes-glm-5.3-flash-uncensored",
-    "service": "numes",
-    "base_url": "https://api.numes.ai/api/v1/chat/completions",
-    "model": "deepseek/deepseek-v4.1-flash:free",
-    "api_key_env": "NUMES_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "numes",
-    "rpm": 10,
-    "rpd": 300,
-    "tpm": 0,
-    "comment": "Repointed 2026-12-21 (operator): numes repriced dealignai/glm-5.3-flash-uncensored-fp8 to paid and the account went dry (402s), so this endpoint now dials deepseek/deepseek-v4.1-flash:free ($0, verified in numes' live /models list; payment passes at a $0 balance). SIDE EFFECT: the _freepool_aligned_route family match is GONE -- the deepseek family does not align with the coding band's paid pick, so the aligned relay no longer fires. bands scope lifted same day (operator directive: no free model is band-bounded while paid has funds). Now a duplicate leg of numes-deepseek-v4.1-flash; kept because rpd counters are per-endpoint (extra 300/day client-side headroom).",
-    "extra": {
-     "provider": {
-      "data_collection": "deny"
-     }
-    }
-   },
-   {
-    "name": "nous-mistral-5-nano",
-    "service": "nous",
-    "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
-    "model": "mistralai/mistral-5-nano",
-    "api_key_env": "NOUS_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "nous",
-    "rpm": 10,
-    "rpd": 0,
-    "tpm": 0,
-    "comment": "Nous Portal lane (operator key 2026-11-24). Longcat-2.5 and Hy4 Flash were DECOMMISSIONED by the provider (dial 404 'model no longer available' / 'free period has ended', 2026-12-21) -- replaced with Mistral 5 Nano, which the key serves live (intel 36 >= low floor 30). NOTE: the portal now meters tiny per-call costs (~$4e-06 for a 5-token call, billed to the Nous marketplace account, not the OpenRouter/Straitly pool).",
-    "extra": {
-     "provider": {
-      "data_collection": "deny"
-     }
-    }
-   },
-   {
-    "name": "nous-mistral-5-flash",
-    "service": "nous",
-    "base_url": "https://inference-api.nousresearch.com/v1/chat/completions",
-    "model": "mistralai/mistral-5-flash",
-    "api_key_env": "NOUS_API_KEY",
-    "price_per_m": 0,
-    "pool_key": "nous",
-    "rpm": 10,
-    "rpd": 0,
-    "tpm": 0,
-    "comment": "Nous Portal lane #2. Hy4 Flash decommissioned (dial 404, 2026-12-21); replaced with Mistral 5 Flash, which the key serves live (intel 40, the strongest Nous candidate above the low floor). Portal meters tiny per-call costs billed to the Nous marketplace account.",
-    "extra": {
-     "provider": {
-      "data_collection": "deny"
-     }
-    }
-   },
-   {
-    "name": "gemini-free-key4",
-    "service": "gemini",
-    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    "model": "auto",
-    "api_key_env": "GEMINI_API_KEY_4",
-    "price_per_m": 0,
-    "rpm": 10,
-    "rpd": 0,
-    "model_rpd": {
-     "flash-lite": 1000,
-     "flash": 250
-    },
-    "tpm": 250000
-   }
-  ],
-  "or_free_min_score": 20,
-  "budget_bands": [
-   "coding",
-   "high",
-   "mid",
-   "vision"
-  ],
-  "comment": " budget_bands (2026-11-10): bands listed here engage the pool ONLY when credits are paused/exhausted or the spend cap is hit -- they stay on the paid pick otherwise. mid is a budget band: paid mid when credits exist, free mid when they do not. budget_bands semantics (2026-11-10): a listed band must ALSO be in bands for the pool to reach it at all; budget_bands then suppresses it whenever credits are healthy (paid pick serves) and releases it only on credits pause/exhaustion or spend cap. | TEMP-PAID-FIRST 2026-12-29 to 12-30: operator-approved temporary switch to validate the auditor invariant pass against reliable paid legs (passes 13/14/15 completed cleanly, validation done). Reverted to free-first 2026-12-30 04:25Z; pass 16 doubles as the free-pool revalidation with all session fixes deployed. | OPERATOR DIRECTIVE 2027-01-01 (\"change it back to where it is free first\"): budget_bands keeps ONLY its paid-off-fallback role (130 _paid_switch_route scope). While funded, the mid/high/vision pickers now consult the pool FIRST via _freepool_route_for_band(band, ignore_budget=True) -- free-first with the one-failure paid ladder intact. Supersedes the 2026-11-10 budget-band decision and the vision-rides-paid-when-funded note of 2026-12-21 for the funded path. CODING stays on its recorded 2026-12-03 paid-first equilibrium (the free-first run cost 1,884 fallbacks + 552 circuit breaks over 7 days); its family-matched GLM relay (_freepool_aligned_route) still serves it free-first. Re-list a band here AND drop its picker consult to re-pin it to paid-when-funded."
- }
 }

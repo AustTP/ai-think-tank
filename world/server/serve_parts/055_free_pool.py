@@ -915,14 +915,11 @@ def _freepool_utilization(ep, band):
     return util
 
 
-def _freepool_route_for_band(band, force=False, ignore_budget=False):
+def _freepool_route_for_band(band, force=False):
     """The band's current free route as a synthetic slug, or None to use the
     normal paid pick. `force` ignores the mode gate (used by the paid-failure
     fallback, which tries a free endpoint whenever one is healthy regardless
-    of mode). `ignore_budget` skips only the budget-band gate -- the
-    2027-01-01 operator directive puts the funded mid/high/vision pickers on
-    free-first without touching budget_bands' paid-off-fallback role; the
-    one-failure ladder and the mode gate still apply."""
+    of mode)."""
     try:
         cfg = _free_pool_cfg()
         if not cfg or band not in cfg['bands']:
@@ -930,7 +927,7 @@ def _freepool_route_for_band(band, force=False, ignore_budget=False):
         kind = _free_pool_active_kind()
         paid_blocked = _low_paid_blocked()
         budget_bands = set(cfg.get('budget_bands') or [])
-        if not force and not ignore_budget and band in budget_bands:
+        if not force and band in budget_bands:
             # A budget band never rides the pool on its own merits: the pool
             # engages for it only when the paid leg is actually unavailable
             # (credits paused, spend cap hit, or the paid leg blocked). The
