@@ -18,6 +18,7 @@ take the player session like the rest of the operator surface.
 """
 import json
 import os
+import sqlite3
 import time
 
 from fastapi import Request
@@ -166,26 +167,9 @@ async def register_village(request: Request):
     return {'ok': True, 'id': vid, 'name': name, 'apiBase': api_base}
 
 
-@app.post('/api/villages/{village_id}/heartbeat')
-async def village_heartbeat(village_id: str, request: Request):
-    if not _heartbeat_token_ok(request):
-        return JSONResponse({'error': 'bad village token'}, status_code=401)
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    if not isinstance(body, dict) or not body.get('ok'):
-        # Keep the village's own error line: a failing beat must be
-        # diagnosable from the parent's registry view alone.
-        status = {'ok': False, 'seenAt': time.time(),
-                  'error': str(body.get('error') or '')[:200] if
-                  isinstance(body, dict) else ''}
-    else:
-        status = {'ok': True, 'seenAt': time.time(),
-                  'openTasks': body.get('openTasks'),
-                  'queued': body.get('queued'),
-                  'alerts24h': body.get('alerts24h')}
-    _ensure_village_registry_table()
+def _write_village_beat(village_id, status, body):
+    """One registry-beat transaction: the UPDATE on villages_registry plus
+    the wholesale replacement of the per-village directory tables."""
     with _db() as conn:
         if not _village_row_exists(conn, village_id):
             return JSONResponse(
@@ -246,6 +230,63 @@ async def village_heartbeat(village_id: str, request: Request):
                      str(w.get('taskType') or '')[:32],
                      str(w.get('status') or '')[:24],
                      started, time.time()))
+    return None
+
+
+# DEV-553: concurrent beats mix the villages_registry UPDATE with wholesale
+# DELETE+INSERT replacements of the directory tables; opposing lock orders
+# between two beats (or a beat and a registry reader) deadlock the write.
+# Retry a bounded number of times with a short backoff; when every attempt
+# fails, the caller logs a diagnostic naming the wedged write and answers
+# 503 instead of surfacing a 500 loop or holding any lock.
+_HEARTBEAT_WRITE_ATTEMPTS = 3
+
+
+def _heartbeat_write_with_retry(write):
+    import sqlite3
+    last_exc = None
+    for attempt in range(_HEARTBEAT_WRITE_ATTEMPTS):
+        try:
+            return write()
+        except sqlite3.OperationalError as exc:
+            last_exc = exc
+            if attempt < _HEARTBEAT_WRITE_ATTEMPTS - 1:
+                time.sleep(0.2 * (attempt + 1))
+    raise last_exc
+
+
+@app.post('/api/villages/{village_id}/heartbeat')
+async def village_heartbeat(village_id: str, request: Request):
+    if not _heartbeat_token_ok(request):
+        return JSONResponse({'error': 'bad village token'}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict) or not body.get('ok'):
+        # Keep the village's own error line: a failing beat must be
+        # diagnosable from the parent's registry view alone.
+        status = {'ok': False, 'seenAt': time.time(),
+                  'error': str(body.get('error') or '')[:200] if
+                  isinstance(body, dict) else ''}
+    else:
+        status = {'ok': True, 'seenAt': time.time(),
+                  'openTasks': body.get('openTasks'),
+                  'queued': body.get('queued'),
+                  'alerts24h': body.get('alerts24h')}
+    _ensure_village_registry_table()
+    try:
+        response = _heartbeat_write_with_retry(
+            lambda: _write_village_beat(village_id, status, body))
+    except sqlite3.OperationalError as exc:
+        print(f'[village-registry] heartbeat write wedged after bounded '
+              f'retry ({_HEARTBEAT_WRITE_ATTEMPTS} attempts): '
+              f'village={village_id} err={exc}', flush=True)
+        return JSONResponse(
+            {'error': 'registry write wedged; beat not recorded'},
+            status_code=503)
+    if response is not None:
+        return response
     # Org intake: alert lines ride the heartbeat into the chief of staff's
     # mailbox -- the channel that keeps a village process from being an
     # island when it needs org-level help.
