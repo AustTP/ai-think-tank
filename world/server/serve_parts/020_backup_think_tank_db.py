@@ -565,13 +565,19 @@ def _disk_pressure_ok():
 
 
 async def _disk_hygiene_loop():
+    # First sweep runs 5 minutes after startup, then every 6 hours. A
+    # restart-churn night reset this timer five times and the sweep never
+    # fired once: 2,600 sandboxes accumulated, disk pressure (93% full)
+    # blocked every new sandbox provisioning (live 2027-01-01). The timer
+    # must not depend on process uptime.
+    await asyncio.sleep(300)
     while True:
-        await asyncio.sleep(LOG_PRUNE_INTERVAL_S)
         try:
             await asyncio.to_thread(_refresh_sandbox_liveness)
             await asyncio.to_thread(_prune_sandboxes)
         except Exception as e:
             print(f'[disk-hygiene] sweep failed: {e}', flush=True)
+        await asyncio.sleep(LOG_PRUNE_INTERVAL_S)
 
 
 def _wiki_page_body(page_id, category):
