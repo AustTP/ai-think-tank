@@ -179,8 +179,11 @@ def cmd_status(args):
         if dev_id:
             code, routes = _api('GET', f'/device/{dev_id}/routes', key)
             if code == 200:
-                print(f'API approved routes: '
-                      f'{routes.get("approvedRoutes") or routes.get("enabledRoutes") or routes.get("advertisedRoutes")}')
+                advertised = routes.get('advertisedRoutes') or []
+                approved = (routes.get('approvedRoutes')
+                            or routes.get('enabledRoutes') or [])
+                print(f'API advertised routes: {advertised}')
+                print(f'API approved routes: {approved}')
             else:
                 print(f'API route check skipped (status {code})')
         else:
