@@ -628,7 +628,7 @@ def test_run_coding_content_guard_and_exception(monkeypatch, tmp_path):
     monkeypatch.setattr(content._serve.config, 'ALLOW_WORKSPACE_SYNC', True)
     monkeypatch.setattr(content, '_tree_manifest', lambda p: {})
     monkeypatch.setattr(content, '_deliverable_problem',
-                        lambda a, b: 'no deliverable')
+                        lambda a, b, **kw: 'no deliverable')
     monkeypatch.setattr(content, '_review_sandbox_id', lambda s, t, a, **kw: 'sb')
 
     def inner(*a, **k):

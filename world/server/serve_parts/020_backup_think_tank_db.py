@@ -575,6 +575,16 @@ async def _disk_hygiene_loop():
         try:
             await asyncio.to_thread(_refresh_sandbox_liveness)
             await asyncio.to_thread(_prune_sandboxes)
+            # Selfedit quarantine copies (q-*/pre-*) are whole-tree copies
+            # (2.5-5 GB each). The in-module sweep only fires when a new
+            # selfedit op starts, so crash litter sits until the next one:
+            # 2026-12-30 left two pre-copies parked for 2 days (7.9 GB).
+            # Same retention (6h) and same helper, on this 6h cadence.
+            reaped = await asyncio.to_thread(
+                _selfedit._sweep_stale_quarantines)
+            if reaped:
+                print(f'[disk-hygiene] selfedit staging reaped={reaped}',
+                      flush=True)
         except Exception as e:
             print(f'[disk-hygiene] sweep failed: {e}', flush=True)
         await asyncio.sleep(LOG_PRUNE_INTERVAL_S)

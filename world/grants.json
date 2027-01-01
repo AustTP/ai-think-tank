@@ -7,6 +7,12 @@
       "scope": "~/Library/Group Containers/group.com.apple.notes",
       "label": "Notes SQLite store (read-only)",
       "caps": { "read": true, "write": false, "delete": false }
+    },
+    {
+      "id": "cfg-file-live-world",
+      "scope": "/home/ubuntu/think-tank/world",
+      "label": "Live world tree (read-only) - the RUNNING tank's code. Use local_file list/read here to find where things actually live before inventing a new module: serve_parts = HTTP/state layer, sim_parts = machinery, agents/content_parts = worker+review executor, core = fs/grants.",
+      "caps": { "read": true, "write": false, "delete": false }
     }
   ]
 }

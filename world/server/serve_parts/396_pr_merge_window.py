@@ -1,4 +1,4 @@
-"""PR merge-window manager (2026-12-25, operator directive).
+"""PR merge-window manager (2026-12-25, updated 2027-01-01).
 
 The operator is NOT a required approver for public-repo pull requests.
 The tank's own approval chain reviews and approves a PR (chief of
@@ -7,14 +7,17 @@ staff), and the tank merges it itself -- subject to three gates:
 1. CI green on the PR head (GitHub's required checks).
 2. At least one hour between the internal approval and the merge (the
    operator's minimum notice; the approval timestamp starts the clock).
-3. The merge happens OUTSIDE operator work hours (default 08:00-18:00
-   server-local time; OPERATOR_WORK_HOURS_START / _END override).
+3. The merge lands OUTSIDE the operator's blackout window: 08:00-17:00
+   Eastern, Monday-Friday (OPERATOR_BLACKOUT_START / _END override),
+   EXCEPT on days the US equity markets are closed -- on an NYSE
+   holiday there is no blackout and the sweep may merge any time.
 
 A PR that is green but unapproved gets a review card for the chief of
 staff, minted once per PR (the book remembers). Merges are squash with
 branch deletion, logged as `pr_merged` with the PR number and title.
 """
 import asyncio
+import functools
 import json
 import os
 import subprocess
@@ -49,32 +52,116 @@ def _pr_save_book(book):
     _set_setting(_BOOK_KEY, json.dumps(book))
 
 
-def _pr_work_hours_bounds():
-    """(start_hour_float, end_hour_float) in server-local time."""
+def _pr_blackout_bounds():
+    """(start_hour_float, end_hour_float) of the blackout window,
+    Eastern time."""
     try:
-        start = float(os.environ.get('OPERATOR_WORK_HOURS_START') or 8)
-        end = float(os.environ.get('OPERATOR_WORK_HOURS_END') or 18)
+        start = float(os.environ.get('OPERATOR_BLACKOUT_START') or 8)
+        end = float(os.environ.get('OPERATOR_BLACKOUT_END') or 17)
     except (TypeError, ValueError):
-        return 8.0, 18.0
+        return 8.0, 17.0
     start = min(24.0, max(0.0, start))
     end = min(24.0, max(0.0, end))
     if end <= start:
-        # Degenerate config: treat the whole day as work hours (never
+        # Degenerate config: treat the whole day as blackout (never
         # merge) rather than guessing an inverse window.
         return 0.0, 24.0
     return start, end
 
 
-def _pr_in_work_hours(now=None):
-    """True when a merge would land inside operator work hours. Work
-    hours are the operator's working day in server-local time; merges
-    are deferred to the overnight/weekend-adjacent quiet."""
-    # The parts share one namespace where `datetime` is the MODULE
-    # (other parts do `import datetime`); use the class explicitly.
+def _pr_et_now(now=None):
+    """The given (or current) POSIX timestamp as an aware Eastern-time
+    datetime. Falls back to a fixed -05:00 offset if zoneinfo is not
+    available (an hour off during DST, but never a crash)."""
     dt = datetime.datetime.fromtimestamp(
-        now if now is not None else time.time())
-    start, end = _pr_work_hours_bounds()
-    hour = dt.hour + dt.minute / 60.0
+        now if now is not None else time.time(), datetime.timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.astimezone(ZoneInfo('America/New_York'))
+    except Exception:
+        return dt.astimezone(
+            datetime.timezone(datetime.timedelta(hours=-5)))
+
+
+# Days the US equity markets are closed (NYSE holidays). On these days
+# the operator is not watching markets, so the blackout does not apply
+# and the sweep may merge at any hour. The dates are COMPUTED from the
+# NYSE's published rules -- no annual table refresh needed: fixed-date
+# holidays roll weekend observations to the adjacent weekday (Sat ->
+# observed Fri, Sun -> observed Mon), movable holidays follow their
+# rule, and Good Friday is two days before computable Easter. One
+# documented exception: a Saturday New Year's Day is NOT observed on
+# the preceding Dec 31 (the NYSE keeps year-end open for accounting;
+# Friday 2021-12-31 traded normally ahead of Sat Jan 1 2022).
+def _pr_easter(year):
+    """Easter Sunday (Gregorian) via the anonymous Gregorian algorithm;
+    the basis for Good Friday."""
+    a = year % 19
+    b, c = year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    m = (a + 11 * h + 22 * ((32 + 2 * e + 2 * i - h - k) % 7)) // 451
+    month = (h + ((32 + 2 * e + 2 * i - h - k) % 7) - 7 * m + 114) // 31
+    day = ((h + ((32 + 2 * e + 2 * i - h - k) % 7) - 7 * m + 114) % 31) + 1
+    return datetime.date(year, month, day)
+
+
+def _pr_weekend_roll(day):
+    """Sat -> observed Fri, Sun -> observed Mon."""
+    if day.weekday() == 5:
+        return day - datetime.timedelta(days=1)
+    if day.weekday() == 6:
+        return day + datetime.timedelta(days=1)
+    return day
+
+
+@functools.lru_cache(maxsize=8)
+def _pr_market_holidays(year):
+    """The NYSE full-day closures for `year`, as a set of dates."""
+    def nth_weekday(month, weekday, n):
+        first = datetime.date(year, month, 1)
+        return first + datetime.timedelta(
+            days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+
+    jan1 = datetime.date(year, 1, 1)
+    may1 = datetime.date(year, 5, 1)
+    holidays = set()
+    if jan1.weekday() != 5:  # Saturday New Year's is NOT observed
+        holidays.add(_pr_weekend_roll(jan1))
+    holidays.add(nth_weekday(1, 0, 3))  # MLK Day: 3rd Monday of January
+    holidays.add(nth_weekday(2, 0, 3))  # Washington's Birthday: 3rd Mon Feb
+    holidays.add(may1 + datetime.timedelta(  # Memorial Day: last Mon of May
+        days=(0 - may1.weekday()) % 7 + 28))
+    holidays.add(_pr_weekend_roll(datetime.date(year, 6, 19)))  # Juneteenth
+    holidays.add(_pr_weekend_roll(datetime.date(year, 7, 4)))   # Independence
+    holidays.add(nth_weekday(9, 0, 1))  # Labor Day: 1st Monday of September
+    holidays.add(nth_weekday(11, 3, 4))  # Thanksgiving: 4th Thu of November
+    holidays.add(_pr_weekend_roll(datetime.date(year, 12, 25)))  # Christmas
+    holidays.add(_pr_easter(year) - datetime.timedelta(days=2))  # Good Friday
+    return holidays
+
+
+def _pr_market_closed(et=None):
+    """True when the NYSE is closed all day (weekend or computed holiday)."""
+    et = et if et is not None else _pr_et_now()
+    if et.weekday() >= 5:
+        return True
+    return et.date() in _pr_market_holidays(et.year)
+
+
+def _pr_in_blackout(now=None):
+    """True when a merge would land inside the operator's blackout
+    window: 08:00-17:00 Eastern, Monday-Friday, unless the market is
+    closed that day (weekend or NYSE holiday). Merges are deferred out
+    of the hours the operator is watching."""
+    et = _pr_et_now(now)
+    if _pr_market_closed(et):
+        return False
+    start, end = _pr_blackout_bounds()
+    hour = et.hour + et.minute / 60.0
     return start <= hour < end
 
 
@@ -145,8 +232,8 @@ def _pr_merge_decision(pr, book, now=None):
     age = (now if now is not None else time.time()) - float(approved_at)
     if age < _PR_MERGE_NOTICE_S:
         return f'wait:notice {int(_PR_MERGE_NOTICE_S - age)}s'
-    if _pr_in_work_hours(now):
-        return 'wait:work-hours'
+    if _pr_in_blackout(now):
+        return 'wait:blackout-hours'
     if not _pr_ci_green(pr):
         return 'wait:ci-red-since-approval'
     return 'merge'
@@ -231,7 +318,7 @@ def _pr_mint_review_card(number, title, book):
                     'against the codebase standards, run the reasoning, and '
                     'if it is sound approve it via POST '
                     '/api/ops/pr/%d/approve (the merge then waits out the '
-                    "operator's one-hour notice and the work-hours window). "
+                    "operator's one-hour notice and the blackout window). "
                     'If it is not sound, close the PR or request changes and '
                     'log why.' % (number, number, number, number)),
                 'room': 'observatory',
@@ -345,13 +432,19 @@ async def pr_merge_approve(number: int, request: Request):
     one-hour notice; the merge sweep does the rest."""
     from serve import SESSION_COOKIE_NAME, verify_session
     from serve import _is_admin as _serve_is_admin
-    agent_id = request.headers.get('X-Agent-Key')
+    # Live 2027-01-01: the endpoint read the agent ID out of the
+    # X-Agent-Key HEADER, so an agent approval could never resolve (the
+    # roster matches ids, not keys) and every sandbox review verdict died
+    # here as 401 -- the operator flow was the only path left. Resolve the
+    # key's OWNER like every other agent-authenticated endpoint does
+    # (_agent_id_for_key, 280), then check admin on the resolved id.
     actor = None
-    if agent_id:
+    requester = _agent_id_for_key(request.headers.get('X-Agent-Key'))
+    if requester:
         state = _state_begin()
         try:
-            if state and _serve_is_admin(state, agent_id):
-                actor = agent_id
+            if state and _serve_is_admin(state, requester):
+                actor = requester
         finally:
             _state_abort()
     if actor is None and verify_session(
@@ -369,4 +462,4 @@ async def pr_merge_approve(number: int, request: Request):
         pass
     return JSONResponse({'ok': True, 'pr': number,
                          'note': 'merge waits out the one-hour notice '
-                                 'and the work-hours window'})
+                                 'and the blackout window'})

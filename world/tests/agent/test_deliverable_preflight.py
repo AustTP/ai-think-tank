@@ -58,3 +58,101 @@ def test_tracked_trees_are_allowed():
                        'docs/notes.md': b'doc',
                        'scripts/check.py': b'script'})
     assert content._deliverable_problem(before, after) is None
+
+
+# DEV-565 integration gate: a brand-new engine module with no call-site
+# outside itself and its own tests is dead code the moment it merges
+# (live 2027-01-01: merged pivot_guard.py / sweep_safeguard.py were
+# referenced only by their own tests).
+
+def _make_tree(tmpdir, files):
+    root = str(tmpdir)
+    for rel, body in files.items():
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as fh:
+            fh.write(body)
+    return root
+
+
+def test_unwired_new_module_is_refused(tmp_path):
+    original = _make_tree(tmp_path / 'orig', {'world/serve.py': b'x = 1\n'})
+    work = _make_tree(tmp_path / 'work', {
+        'world/serve.py': b'x = 1\n',
+        'world/glep.py': b'def run():\n    return 1\n',
+        'world/tests/test_glep.py': b'import glep\n',
+    })
+    before = content._tree_manifest(original)
+    after = content._tree_manifest(work)
+    problem = content._deliverable_problem(before, after,
+                                           original_dir=original,
+                                           candidate_dir=work)
+    assert problem and 'no call-site' in problem and 'world/glep.py' in problem
+
+
+def test_wired_new_module_passes(tmp_path):
+    original = _make_tree(tmp_path / 'orig', {'world/serve.py': b'x = 1\n'})
+    work = _make_tree(tmp_path / 'work', {
+        'world/serve.py': b'import glep\nx = glep.run()\n',
+        'world/glep.py': b'def run():\n    return 1\n',
+        'world/tests/test_glep.py': b'import glep\n',
+    })
+    before = content._tree_manifest(original)
+    after = content._tree_manifest(work)
+    assert content._deliverable_problem(before, after,
+                                        original_dir=original,
+                                        candidate_dir=work) is None
+
+
+def test_sibling_new_module_wiring_counts(tmp_path):
+    original = _make_tree(tmp_path / 'orig', {'world/serve.py': b'x = 1\n'})
+    work = _make_tree(tmp_path / 'work', {
+        'world/serve.py': b'import glep_cli\nx = glep_cli.main()\n',
+        'world/glep.py': b'def run():\n    return 1\n',
+        'world/glep_cli.py': b'import glep\n\n\ndef main():\n'
+                             b'    return glep.run()\n',
+        'world/tests/test_glep.py': b'import glep\n',
+    })
+    before = content._tree_manifest(original)
+    after = content._tree_manifest(work)
+    assert content._deliverable_problem(before, after,
+                                        original_dir=original,
+                                        candidate_dir=work) is None
+
+
+def test_wiring_deferred_marker_passes(tmp_path):
+    original = _make_tree(tmp_path / 'orig', {'world/serve.py': b'x = 1\n'})
+    work = _make_tree(tmp_path / 'work', {
+        'world/serve.py': b'x = 1\n',
+        'world/glep.py': b'# wiring-deferred: card 2 wires the endpoint\n'
+                         b'def run():\n    return 1\n',
+        'world/tests/test_glep.py': b'import glep\n',
+    })
+    before = content._tree_manifest(original)
+    after = content._tree_manifest(work)
+    assert content._deliverable_problem(before, after,
+                                        original_dir=original,
+                                        candidate_dir=work) is None
+
+
+def test_new_test_file_alone_never_flagged(tmp_path):
+    original = _make_tree(tmp_path / 'orig', {'world/serve.py': b'x = 1\n'})
+    work = _make_tree(tmp_path / 'work', {
+        'world/serve.py': b'x = 1\n',
+        'world/tests/test_serve_extra.py': b'import serve\n',
+    })
+    before = content._tree_manifest(original)
+    after = content._tree_manifest(work)
+    assert content._deliverable_problem(before, after,
+                                        original_dir=original,
+                                        candidate_dir=work) is None
+
+
+def test_modified_existing_module_still_passes(tmp_path):
+    original = _make_tree(tmp_path / 'orig', {'world/serve.py': b'x = 1\n'})
+    work = _make_tree(tmp_path / 'work', {'world/serve.py': b'x = 2\n'})
+    before = content._tree_manifest(original)
+    after = content._tree_manifest(work)
+    assert content._deliverable_problem(before, after,
+                                        original_dir=original,
+                                        candidate_dir=work) is None
