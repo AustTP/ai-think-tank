@@ -2028,7 +2028,23 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     elif model in _reasoning_band_slugs():
         reasoning = {'max_tokens': max_tokens // 2}
     else:
-        reasoning = {'enabled': False}
+        # DEV-564: 'enabled': False alone is advisory -- a reasoning model
+        # that ignores it burned the FULL max_tokens on hidden thinking and
+        # returned content:null (112 overnight empty replies on
+        # z-ai/glm-5.3-flash, which carries no model_tiers row and so never
+        # earned the capped-reasoning path). Cap the reasoning budget even
+        # when requesting it off: an honored override stays off, an ignored
+        # one still leaves half the budget for the visible answer.
+        #
+        # Operator knob (2027-01-01): OPERATOR_REASONING=on lets the
+        # non-tier models think too -- at the SAME half-budget cap, so the
+        # cost ceiling does not move; 'off' (the default) keeps them from
+        # reasoning at all.
+        cap = max_tokens // 2
+        if _operator_reasoning_on():
+            reasoning = {'max_tokens': cap}
+        else:
+            reasoning = {'enabled': False, 'max_tokens': cap}
     body = {'model': model, 'messages': messages, 'max_tokens': max_tokens, 'reasoning': reasoning}
     try:
         result = _openrouter_chat_post(body, provider=provider)
@@ -2168,6 +2184,17 @@ def _call_openrouter_once_sync(model, messages, max_tokens, _fallback_depth=0,
     return result
 
 
+def _operator_reasoning_on():
+    """The operator's reasoning knob for the non-tier models: 'on' lets
+    them use (capped) hidden reasoning, anything else keeps it off.
+    Read per call so a .env change takes effect without a restart."""
+    try:
+        return (os.environ.get('OPERATOR_REASONING') or '').strip().lower() \
+            in ('on', 'true', '1', 'yes')
+    except Exception:
+        return False
+
+
 def _reasoning_starved(data):
     """True when a completion spent its ENTIRE max_tokens on hidden reasoning
     and came back with content:null/empty + finish_reason=length -- the shape
@@ -2237,9 +2264,12 @@ def _retry_reasoning_starved(body, first, provider=None):
 
 def _call_openrouter_sync_reasoning_off(model, messages, max_tokens):
     """One-shot recovery used when a reasoning-tier model burns the whole
-    token budget on hidden thinking and returns content:null."""
+    token budget on hidden thinking and returns content:null. The cap rides
+    along (DEV-564): a model that ignores the enabled flag still leaves half
+    the budget for the visible answer instead of starving again."""
     return _call_openrouter_once_sync(
-        model, messages, max_tokens, reasoning_override={'enabled': False})
+        model, messages, max_tokens,
+        reasoning_override={'enabled': False, 'max_tokens': max_tokens // 2})
 
 def _call_openrouter_sync(model, messages, max_tokens, best_of=1,
                           provider_name=None):

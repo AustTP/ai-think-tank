@@ -1,10 +1,13 @@
-"""PR merge-window manager (2026-12-25, operator directive).
+"""PR merge-window manager (2026-12-25, updated 2027-01-01).
 
 The operator is not a required approver: the tank's approval chain
 (chief of staff) approves, and the tank merges itself -- after CI is
 green, at least one hour after approval (the operator's minimum
-notice), and only outside operator work hours.
+notice), and outside the operator's blackout window: 08:00-17:00
+Eastern, Monday-Friday, except on days the NYSE is closed (holidays
+and weekends have no blackout).
 """
+import datetime
 import json
 import os
 import sys
@@ -16,6 +19,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
 import serve  # noqa: E402
+
+
+def _et_ts(y, mo, d, h, mi=0):
+    """POSIX timestamp whose Eastern wall clock is y-mo-d h:mi (DST is
+    handled by zoneinfo, so any season works)."""
+    from zoneinfo import ZoneInfo
+    wall = datetime.datetime(y, mo, d, h, mi,
+                             tzinfo=ZoneInfo('America/New_York'))
+    return wall.timestamp()
 
 
 def _pr(number, rollup=None):
@@ -33,35 +45,116 @@ def _red(n):
     return _pr(n, [{'conclusion': 'FAILURE'}])
 
 
-class WorkHoursWindow(unittest.TestCase):
-    def test_default_window_defers_daytime_merges(self):
-        # 10:30 local is inside the default 08:00-18:00 window.
-        ts = time.mktime((2026, 12, 25, 10, 30, 0, 0, 0, -1))
-        self.assertTrue(serve._pr_in_work_hours(ts))
-        # 03:00 local is outside.
-        ts2 = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
-        self.assertFalse(serve._pr_in_work_hours(ts2))
+class BlackoutWindow(unittest.TestCase):
+    def test_weekday_midday_et_is_blackout(self):
+        # Tue 2027-01-05 10:30 ET is inside the default 08:00-17:00
+        # blackout; 03:00 ET the same day is not.
+        self.assertTrue(serve._pr_in_blackout(_et_ts(2027, 1, 5, 10, 30)))
+        self.assertFalse(serve._pr_in_blackout(_et_ts(2027, 1, 5, 3, 0)))
+
+    def test_blackout_bounds_are_08_to_17(self):
+        # 16:59 ET is still inside; 17:05 ET is past the end.
+        self.assertTrue(serve._pr_in_blackout(_et_ts(2027, 1, 5, 16, 59)))
+        self.assertFalse(serve._pr_in_blackout(_et_ts(2027, 1, 5, 17, 5)))
+
+    def test_weekends_have_no_blackout(self):
+        # Sat 2027-01-02 10:00 ET.
+        self.assertFalse(serve._pr_in_blackout(_et_ts(2027, 1, 2, 10, 0)))
+
+    def test_market_holidays_have_no_blackout(self):
+        # Fri 2027-01-01 (New Year's Day, NYSE closed) 10:30 ET.
+        self.assertFalse(serve._pr_in_blackout(_et_ts(2027, 1, 1, 10, 30)))
+        # A non-holiday Friday the week after IS in blackout midday.
+        self.assertTrue(serve._pr_in_blackout(_et_ts(2027, 1, 8, 10, 30)))
+
+    def test_saturday_new_years_is_not_observed(self):
+        # 2027-12-31 is a plain Friday ahead of Sat 2028-01-01: the NYSE
+        # keeps year-end open for accounting (2021-12-31 precedent), so
+        # it is a normal blackout day.
+        self.assertTrue(serve._pr_in_blackout(_et_ts(2027, 12, 31, 10, 30)))
+
+    def test_dst_dates_stay_eastern(self):
+        # Tue 2027-07-06 10:30 ET is EDT (UTC-4): midday blackout holds
+        # across the zone shift, and the holiday-observed Mon 2027-07-05
+        # has none.
+        self.assertTrue(serve._pr_in_blackout(_et_ts(2027, 7, 6, 10, 30)))
+        self.assertFalse(serve._pr_in_blackout(_et_ts(2027, 7, 5, 10, 30)))
 
     def test_env_overrides_the_window(self):
-        ts = time.mktime((2026, 12, 25, 10, 30, 0, 0, 0, -1))
+        ts = _et_ts(2027, 1, 5, 10, 30)
         with mock.patch.dict(os.environ, {
-                'OPERATOR_WORK_HOURS_START': '9',
-                'OPERATOR_WORK_HOURS_END': '10'}):
-            self.assertFalse(serve._pr_in_work_hours(ts),
-                             '10:30 is past a 09:00-10:00 window')
+                'OPERATOR_BLACKOUT_START': '9',
+                'OPERATOR_BLACKOUT_END': '10'}):
+            self.assertFalse(serve._pr_in_blackout(ts),
+                             '10:30 is past a 09:00-10:00 blackout')
         with mock.patch.dict(os.environ, {
-                'OPERATOR_WORK_HOURS_START': '10',
-                'OPERATOR_WORK_HOURS_END': '11'}):
-            self.assertTrue(serve._pr_in_work_hours(ts))
+                'OPERATOR_BLACKOUT_START': '10',
+                'OPERATOR_BLACKOUT_END': '11'}):
+            self.assertTrue(serve._pr_in_blackout(ts))
 
     def test_degenerate_window_never_merges(self):
-        ts = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
+        ts = _et_ts(2027, 1, 5, 3, 0)
         with mock.patch.dict(os.environ, {
-                'OPERATOR_WORK_HOURS_START': '9',
-                'OPERATOR_WORK_HOURS_END': '9'}):
-            self.assertTrue(serve._pr_in_work_hours(ts),
+                'OPERATOR_BLACKOUT_START': '9',
+                'OPERATOR_BLACKOUT_END': '9'}):
+            self.assertTrue(serve._pr_in_blackout(ts),
                             'end <= start reads as never-merge, not '
                             'merge-anytime')
+
+    def test_zoneinfo_failure_falls_back_to_fixed_offset(self):
+        ts = _et_ts(2027, 1, 5, 10, 30)
+        with mock.patch.dict('sys.modules', {'zoneinfo': None}):
+            self.assertTrue(serve._pr_in_blackout(ts),
+                            'fallback -05:00 still sees 15:30 UTC as '
+                            '10:30 ET midweek')
+
+
+class HolidayCalendar(unittest.TestCase):
+    """The computed NYSE calendar must reproduce the exchange's
+    published closures for past years -- the generator, not a hardcoded
+    table, is what keeps next year's dates correct automatically."""
+
+    def _closed(self, y, m, d):
+        self.assertIn(datetime.date(y, m, d),
+                      serve._pr_market_holidays(y),
+                      'NYSE closed %04d-%02d-%02d' % (y, m, d))
+
+    def _open(self, y, m, d):
+        self.assertNotIn(datetime.date(y, m, d),
+                         serve._pr_market_holidays(y),
+                         'NYSE open %04d-%02d-%02d' % (y, m, d))
+
+    def test_2027_matches_the_published_calendar(self):
+        for d in ((1, 1), (1, 18), (2, 15), (3, 26), (5, 31), (6, 18),
+                  (7, 5), (9, 6), (11, 25), (12, 24)):
+            self._closed(2027, *d)
+        self._open(2027, 12, 31)  # Sat Jan 1 2028: NOT observed
+
+    def test_2021_weekend_rolls_and_year_end_open(self):
+        self._closed(2021, 7, 5)    # Sun Jul 4 -> observed Mon
+        self._closed(2021, 12, 24)  # Sat Dec 25 -> observed Fri
+        self._open(2021, 12, 31)    # Sat Jan 1 2022: NOT observed
+
+    def test_2022_holiday_rolls(self):
+        self._closed(2022, 6, 20)   # Sun Juneteenth -> observed Mon
+        self._closed(2022, 12, 26)  # Sun Christmas -> observed Mon
+        self._closed(2022, 4, 15)   # Good Friday
+
+    def test_2025_and_2026_good_friday(self):
+        self._closed(2025, 4, 18)
+        self._closed(2026, 4, 3)
+        self._closed(2026, 7, 3)    # Sat Jul 4 -> observed Fri
+
+    def test_recent_years_match(self):
+        self._closed(2025, 1, 1)
+        self._closed(2025, 6, 19)
+        self._closed(2025, 12, 25)
+        self._open(2025, 12, 26)
+
+    def test_future_years_are_covered_automatically(self):
+        # No table to refresh: any year computes.
+        self.assertTrue(serve._pr_market_holidays(2031))
+        self.assertTrue(serve._pr_market_holidays(2042))
 
 
 class DecisionMatrix(unittest.TestCase):
@@ -83,20 +176,28 @@ class DecisionMatrix(unittest.TestCase):
         self.assertTrue(decision.startswith('wait:notice'),
                         'fresh approval: the hour has not elapsed')
 
-    def test_approved_inside_work_hours_defers(self):
-        ts = time.mktime((2026, 12, 25, 10, 30, 0, 0, 0, -1))
+    def test_approved_during_blackout_defers(self):
+        ts = _et_ts(2027, 1, 5, 10, 30)  # Tue 10:30 ET
         book = self._book({7: ts - 7200})
         decision = serve._pr_merge_decision(_green(7), book, now=ts)
-        self.assertEqual(decision, 'wait:work-hours')
+        self.assertEqual(decision, 'wait:blackout-hours')
 
-    def test_approved_outside_hours_after_notice_merges(self):
-        ts = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
+    def test_approved_outside_blackout_after_notice_merges(self):
+        ts = _et_ts(2027, 1, 5, 3, 0)  # Tue 03:00 ET
+        book = self._book({7: ts - 7200})
+        self.assertEqual(serve._pr_merge_decision(_green(7), book, now=ts),
+                         'merge')
+
+    def test_approved_on_market_holiday_merges(self):
+        # Fri 2027-01-01 (NYSE closed): the blackout does not apply, so
+        # a mid-morning approval past the notice merges immediately.
+        ts = _et_ts(2027, 1, 1, 10, 30)
         book = self._book({7: ts - 7200})
         self.assertEqual(serve._pr_merge_decision(_green(7), book, now=ts),
                          'merge')
 
     def test_ci_red_after_approval_blocks_the_merge(self):
-        ts = time.mktime((2026, 12, 25, 3, 0, 0, 0, 0, -1))
+        ts = _et_ts(2027, 1, 5, 3, 0)
         book = self._book({7: ts - 7200})
         self.assertEqual(
             serve._pr_merge_decision(_red(7), book, now=ts),
@@ -178,7 +279,7 @@ class SweepBehavior(unittest.TestCase):
         self.assertEqual(minted, [])
 
     def test_sweep_merges_only_when_all_gates_pass(self):
-        ts = self._ts(3)  # 03:00, outside work hours
+        ts = self._ts(3)
         merged = []
 
         def _fake_merge(argv, timeout=30):
@@ -188,6 +289,8 @@ class SweepBehavior(unittest.TestCase):
             return _FakeProc(0, json.dumps([_green(9)]).encode())
 
         with mock.patch.object(serve, 'time', mock.Mock(wraps=serve.time)), \
+                mock.patch.object(serve, '_pr_in_blackout',
+                                  return_value=False), \
                 mock.patch.object(serve, '_gh', side_effect=_fake_merge), \
                 mock.patch.object(serve, '_get_setting',
                                   return_value=json.dumps(
@@ -198,8 +301,8 @@ class SweepBehavior(unittest.TestCase):
             asyncio.run(serve._pr_merge_sweep())
         self.assertEqual(merged, ['9'])
 
-    def test_sweep_defers_during_work_hours(self):
-        ts = self._ts(10)  # 10:00, inside the default window
+    def test_sweep_defers_during_blackout(self):
+        ts = self._ts(10)
         merged = []
 
         def _fake_merge(argv, timeout=30):
@@ -208,7 +311,9 @@ class SweepBehavior(unittest.TestCase):
                 return _FakeProc(0)
             return _FakeProc(0, json.dumps([_green(9)]).encode())
 
-        with mock.patch.object(serve, '_gh', side_effect=_fake_merge), \
+        with mock.patch.object(serve, '_pr_in_blackout',
+                               return_value=True), \
+                mock.patch.object(serve, '_gh', side_effect=_fake_merge), \
                 mock.patch.object(serve, '_get_setting',
                                   return_value=json.dumps(
                                       {'approved': {'9': ts - 7200}})), \
@@ -217,7 +322,7 @@ class SweepBehavior(unittest.TestCase):
                 mock.patch.object(serve, 'log_action', create=True):
             import asyncio
             asyncio.run(serve._pr_merge_sweep())
-        self.assertEqual(merged, [], 'work hours: deferred, not merged')
+        self.assertEqual(merged, [], 'blackout: deferred, not merged')
 
 
 class _FakeProc:
@@ -262,13 +367,15 @@ class ApproveEndpoint(unittest.TestCase):
         self.assertIn('9', book.get('approved') or {})
 
     def test_admin_agent_can_approve(self):
-        with mock.patch.object(serve, '_state_begin',
-                               return_value={'agentRoster': [
-                                   {'id': 'theo', 'isAdmin': True}]}), \
+        # 2027-01-01 fix: the key's OWNER is resolved via _agent_id_for_key
+        # and admin is checked on the RESOLVED id (the endpoint used to
+        # treat the key itself as the id, so agent approval never worked).
+        with mock.patch.object(serve, '_agent_id_for_key',
+                               side_effect=lambda k: 'theo' if k else None), \
+                mock.patch.object(serve, '_state_begin',
+                                  return_value={'agentRoster': [
+                                      {'id': 'theo', 'isAdmin': True}]}), \
                 mock.patch.object(serve, '_state_abort'), \
-                mock.patch.object(serve, '_is_admin', create=True,
-                                  side_effect=lambda s, a:
-                                  a == 'theo'), \
                 mock.patch.object(serve, 'log_action', create=True):
             import asyncio
             resp = asyncio.run(serve.pr_merge_approve(
@@ -349,3 +456,58 @@ class ReviewRemint(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ApproveEndpointAuth(unittest.TestCase):
+    """The approve endpoint must resolve the agent from the presented
+    X-Agent-Key (key -> owner, like every other agent-authenticated
+    endpoint), then check admin on the RESOLVED id. Live 2027-01-01: it
+    treated the key itself as the id, so the roster match never fired and
+    every sandbox review verdict died as 401 -- the chief of staff could
+    not approve her own merge queue."""
+
+    def _post(self, key=None):
+        # require_login (190) gates first: a presented agent key must look
+        # valid before the route handler runs; the endpoint then resolves
+        # the key's OWNER and checks admin on the resolved id.
+        from starlette.testclient import TestClient
+        headers = {'X-Agent-Key': key} if key else {}
+        return TestClient(serve.app).post(
+            '/api/ops/pr/999/approve', headers=headers)
+
+    def _middleware_passes(self):
+        return mock.patch.object(serve, '_valid_agent_key_presented',
+                                 return_value=True)
+
+    def test_admin_key_approves(self):
+        roster = [{'id': 'theo', 'isAdmin': True}]
+        with self._middleware_passes(), \
+             mock.patch.object(serve, '_agent_id_for_key',
+                               side_effect=lambda k: 'theo' if k == 'K' else None), \
+             mock.patch.object(serve, '_state_begin',
+                               return_value={'agentRoster': roster}), \
+             mock.patch.object(serve, '_state_abort'), \
+             mock.patch.object(serve, 'log_action'):
+            r = self._post('K')
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json().get('ok'))
+
+    def test_non_admin_key_is_unauthorized(self):
+        roster = [{'id': 'spike', 'isAdmin': False}]
+        with self._middleware_passes(), \
+             mock.patch.object(serve, '_agent_id_for_key',
+                               side_effect=lambda k: 'spike' if k == 'K' else None), \
+             mock.patch.object(serve, '_state_begin',
+                               return_value={'agentRoster': roster}), \
+             mock.patch.object(serve, '_state_abort'), \
+             mock.patch.object(serve, 'log_action'):
+            r = self._post('K')
+        self.assertEqual(r.status_code, 401)
+
+    def test_unknown_key_is_unauthorized(self):
+        with self._middleware_passes(), \
+             mock.patch.object(serve, '_agent_id_for_key',
+                               return_value=None), \
+             mock.patch.object(serve, 'log_action'):
+            r = self._post('K')
+        self.assertEqual(r.status_code, 401)

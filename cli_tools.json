@@ -34,6 +34,39 @@
       "max_output_bytes": 20000,
       "read_only": true,
       "allow_args": true
+    },
+    "tailscale_exit_status": {
+      "name": "Tailscale exit node status",
+      "description": "Show whether this VM is currently routing through the operator's iPhone exit node, whether the iPhone is online, and whether its exit-node routes are approved.",
+      "enabled": true,
+      "command": [".venv/bin/python", "world/tools/tailscale_exit_node.py", "status"],
+      "cwd": ".",
+      "timeout_s": 60,
+      "max_output_bytes": 20000,
+      "read_only": true,
+      "allow_args": false
+    },
+    "tailscale_exit_on": {
+      "name": "Tailscale exit node ON",
+      "description": "Route THIS VM's outbound internet through the operator's iPhone exit node (approves the phone's exit routes via the Tailscale API, then switches). Refuses when the iPhone is offline. While active, every model/API/browse call rides the phone -- call tailscale_exit_off when the task is done.",
+      "enabled": true,
+      "command": [".venv/bin/python", "world/tools/tailscale_exit_node.py", "on"],
+      "cwd": ".",
+      "timeout_s": 120,
+      "max_output_bytes": 20000,
+      "read_only": false,
+      "allow_args": false
+    },
+    "tailscale_exit_off": {
+      "name": "Tailscale exit node OFF",
+      "description": "Stop routing this VM through the iPhone exit node and return to the datacenter egress. Route approval stays in place.",
+      "enabled": true,
+      "command": [".venv/bin/python", "world/tools/tailscale_exit_node.py", "off"],
+      "cwd": ".",
+      "timeout_s": 60,
+      "max_output_bytes": 20000,
+      "read_only": false,
+      "allow_args": false
     }
   }
 }

@@ -415,6 +415,10 @@ def _mid_tier_slug():
     # was caught and the tier had to be genuinely re-researched to fix.
     # Specialist-flash override consulted first (096): a flash-only team's
     # non-escalated task dials GLM 5.3 Flash instead of the band's pick.
+    # 2027-01-01 operator decision: the per-band lock pins the paid legs
+    # (GLM 5.3 Flash on low/mid/coding) and ONLY the low band rides the
+    # free pool first; a funded mid call dials the pinned pick, never the
+    # pool roulette.
     return _specialist_flash_pick('mid') or _model_tier_slug('mid')
 
 
@@ -485,6 +489,10 @@ def _high_tier_slug():
     # team's gate runs on the flash override too -- the operator's
     # "non-specialist teams get GLM Flash" applies to the gate's own
     # model calls; the gate's spend lane (its own cap) is unchanged.
+    # Deliberately NOT pool-wrapped: an escalated call must get the band's
+    # real capability row, never a free flash relay. The band still reaches
+    # the pool through the budget-band release (credits pause / spend cap /
+    # paid switch off).
     return _specialist_flash_pick('high') or _model_tier_slug('high')
 
 

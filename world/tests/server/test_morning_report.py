@@ -112,6 +112,29 @@ class MorningReport(unittest.TestCase):
         self.assertEqual(stats['quietVillages'], 1)
         self.assertIn('Ghost: 0 agents, quiet >1h', text)
 
+    def test_compile_marks_disabled_village_not_quiet(self):
+        # A parked registration (disabled=1) with a stale heartbeat is a
+        # parked village, not a quiet night: it must read 'disabled' and
+        # stay out of the quiet tally (live 2027-01-01: north had been dark
+        # 48 days and still flagged 'quiet >1h' every morning).
+        now = time.time()
+        with serve._db() as conn:
+            # `disabled` is a lazy ALTER from 194, absent on a fresh DB.
+            try:
+                conn.execute('ALTER TABLE villages_registry'
+                             ' ADD COLUMN disabled TEXT')
+            except Exception:
+                pass
+            conn.execute(
+                'INSERT INTO villages_registry (id, name, api_base,'
+                ' created_at, last_heartbeat_at, last_status, disabled)'
+                ' VALUES (?, ?, ?, ?, ?, ?, ?)',
+                ('v3', 'North', 'http://x', now - 100, now - 48 * 3600,
+                 'ok', '1'))
+        text, stats = serve.compile_morning_report(now=now)
+        self.assertEqual(stats['quietVillages'], 0)
+        self.assertIn('North: 0 agents, disabled', text)
+
     def test_compile_counts_pending_plans(self):
         now = time.time()
         from world.core import plan_approvals

@@ -114,8 +114,8 @@ async def _lifespan(app):
     tier_refresh_task = None if VILLAGE_SLIM \
         else asyncio.create_task(_model_tier_refresh_loop())
     # The tank merges its own public-repo PRs through the approval
-    # chain + notice + work-hours window (2026-12-25, operator
-    # directive: the operator is not a required approver).
+    # chain + notice + blackout window (2026-12-25, updated 2027-01-01,
+    # operator directive: the operator is not a required approver).
     pr_merge_task = asyncio.create_task(_pr_merge_loop())
     # Pinned free-endpoint freshness (operator, 2026-12-14): one pass shortly
     # after boot (the tier sweep's first pass is 6h out), then alongside the

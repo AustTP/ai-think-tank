@@ -138,12 +138,17 @@ def test_emergency_lane_shorter_lead_time(fake_repo, monkeypatch):
         """A slot 3h from now; snapped OUT of business hours by pushing to
         18:00 ET the same ET day when now+3h sits inside 09:00-17:00, or
         rolling to 03:00 ET next morning when 18:00 is more than 6h away or
-        the slot would collide with the normal lane's 6h lead."""
+        the slot would collide with the normal lane's 6h lead. The WHOLE
+        window must sit outside hours, not just its start: a start snapped
+        to 08:45-08:59 ET ends after 09:00 and the module correctly
+        refuses it (live 2027-01-01 CI failure)."""
         near = _now + _dt.timedelta(hours=3)
         cur = near
         while True:
             in_hours = cur.weekday() < 5 and 9 <= cur.hour < 17
-            if not in_hours:
+            end = cur + _dt.timedelta(minutes=15)
+            end_in_hours = (end.weekday() < 5 and 9 <= end.hour < 17)
+            if not in_hours and not end_in_hours:
                 out = (cur - _now).total_seconds()
                 if out >= 6 * 3600:
                     # normal lane passes lead: usable slot
