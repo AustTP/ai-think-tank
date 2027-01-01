@@ -831,12 +831,13 @@ class ContentResult(SimIsolation):
                    'Fix issues found in review of X"', review_of='task-1'),
             2)
 
-    def test_queue_fix_chain_cap_stops_the_fourth_generation(self):
-        # Three nested generations still queue; a 4th-generation title is
+    def test_queue_fix_chain_cap_stops_the_third_generation(self):
+        # Two nested generations still queue; a 3rd-generation title is
         # suppressed as machinery talking to itself (nora's board read,
-        # 2026-12-22: a trivial operator card spawned 20+ review/fix cards).
+        # 2026-12-22: a trivial operator card spawned 20+ review/fix cards;
+        # cap tightened 3 -> 2 on the operator's 2027-01-01 spend audit).
         inner = 'Ship the brief'
-        for _ in range(3):
+        for _ in range(2):
             inner = f'Fix issues found in review testing of "{inner}"'
         state = {'agents': {}, 'researchTopics': []}
         task = {'id': 'task-1', 'assignedTo': 'ada'}

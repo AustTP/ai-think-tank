@@ -892,12 +892,14 @@ def _review_evidence_ok(parent, result):
 # itself faster than it produces: a trivial operator card once spawned 20+
 # review/fix cards and 243 of the board's 290 open cards sat blocked in the
 # unassigned bucket (nora's board read + operator, 2026-12-22). Cap: at most
-# three fix cards per chain (markers 1..3 queue; a 4th-generation fix card
+# TWO fix cards per chain (operators 1..2 queue; a 3rd-generation fix card
 # is suppressed and the chain escalates to a human through the review text).
+# Lowered from 3 on the operator's 2027-01-01 spend audit: the third round
+# was pure self-talk on already-rejected work.
 _FIX_CHAIN_MARKER_RE = re.compile(
     r'fix issues found in (?:review|qa)(?:\s+(?:testing|pass|round))?\s+of',
     re.IGNORECASE)
-_FIX_CHAIN_MAX_DEPTH = 3
+_FIX_CHAIN_MAX_DEPTH = 2
 
 
 def _fix_chain_depth(title):
