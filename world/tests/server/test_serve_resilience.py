@@ -998,7 +998,11 @@ class CreditsPauseTest(unittest.TestCase):
                                side_effect=lambda body, provider=None: seen.setdefault(
                                    'model', body.get('model')) or {'choices': []}):
             serve._call_openrouter_once_sync('test/paid-model', [], 10)
-        self.assertEqual(route.call_args[0][0], 'low')
+        # Assert the DEGRADE call, not the last call: _reasoning_band_slugs()
+        # later consults the pool for the mid band (the 2027-01-01 free-first
+        # picker wrap), which would otherwise shadow the ('low', force=True)
+        # degrade consult in call_args.
+        self.assertIn((('low',), {'force': True}), route.call_args_list)
         self.assertEqual(seen.get('model'), '@freepool:low:gemini-free')
         serve._CREDITS_PAUSE.update(active=False)
 
