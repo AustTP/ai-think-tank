@@ -1,4 +1,4 @@
-"""PR merge-window manager (2026-12-25, operator directive).
+"""PR merge-window manager (2026-12-25, updated 2027-01-01).
 
 The operator is NOT a required approver for public-repo pull requests.
 The tank's own approval chain reviews and approves a PR (chief of
@@ -7,8 +7,10 @@ staff), and the tank merges it itself -- subject to three gates:
 1. CI green on the PR head (GitHub's required checks).
 2. At least one hour between the internal approval and the merge (the
    operator's minimum notice; the approval timestamp starts the clock).
-3. The merge happens OUTSIDE operator work hours (default 08:00-18:00
-   server-local time; OPERATOR_WORK_HOURS_START / _END override).
+3. The merge lands OUTSIDE the operator's blackout window: 08:00-17:00
+   Eastern, Monday-Friday (OPERATOR_BLACKOUT_START / _END override),
+   EXCEPT on days the US equity markets are closed -- on an NYSE
+   holiday there is no blackout and the sweep may merge any time.
 
 A PR that is green but unapproved gets a review card for the chief of
 staff, minted once per PR (the book remembers). Merges are squash with
@@ -49,32 +51,75 @@ def _pr_save_book(book):
     _set_setting(_BOOK_KEY, json.dumps(book))
 
 
-def _pr_work_hours_bounds():
-    """(start_hour_float, end_hour_float) in server-local time."""
+def _pr_blackout_bounds():
+    """(start_hour_float, end_hour_float) of the blackout window,
+    Eastern time."""
     try:
-        start = float(os.environ.get('OPERATOR_WORK_HOURS_START') or 8)
-        end = float(os.environ.get('OPERATOR_WORK_HOURS_END') or 18)
+        start = float(os.environ.get('OPERATOR_BLACKOUT_START') or 8)
+        end = float(os.environ.get('OPERATOR_BLACKOUT_END') or 17)
     except (TypeError, ValueError):
-        return 8.0, 18.0
+        return 8.0, 17.0
     start = min(24.0, max(0.0, start))
     end = min(24.0, max(0.0, end))
     if end <= start:
-        # Degenerate config: treat the whole day as work hours (never
+        # Degenerate config: treat the whole day as blackout (never
         # merge) rather than guessing an inverse window.
         return 0.0, 24.0
     return start, end
 
 
-def _pr_in_work_hours(now=None):
-    """True when a merge would land inside operator work hours. Work
-    hours are the operator's working day in server-local time; merges
-    are deferred to the overnight/weekend-adjacent quiet."""
-    # The parts share one namespace where `datetime` is the MODULE
-    # (other parts do `import datetime`); use the class explicitly.
+def _pr_et_now(now=None):
+    """The given (or current) POSIX timestamp as an aware Eastern-time
+    datetime. Falls back to a fixed -05:00 offset if zoneinfo is not
+    available (an hour off during DST, but never a crash)."""
     dt = datetime.datetime.fromtimestamp(
-        now if now is not None else time.time())
-    start, end = _pr_work_hours_bounds()
-    hour = dt.hour + dt.minute / 60.0
+        now if now is not None else time.time(), datetime.timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.astimezone(ZoneInfo('America/New_York'))
+    except Exception:
+        return dt.astimezone(
+            datetime.timezone(datetime.timedelta(hours=-5)))
+
+
+# Days the US equity markets are closed (NYSE holidays). On these days
+# the operator is not watching markets, so the blackout does not apply
+# and the sweep may merge at any hour. The table is per-year: weekend
+# holidays roll to the adjacent weekday (Sat -> observed Fri, Sun ->
+# observed Mon). 2027 table; refresh each December.
+_PR_MARKET_HOLIDAYS = frozenset({
+    (2027, 1, 1),    # New Year's Day (Friday)
+    (2027, 1, 18),   # Martin Luther King Jr. Day
+    (2027, 2, 15),   # Washington's Birthday
+    (2027, 3, 26),   # Good Friday
+    (2027, 5, 31),   # Memorial Day
+    (2027, 6, 18),   # Juneteenth (June 19 is a Saturday)
+    (2027, 7, 5),    # Independence Day (July 4 is a Sunday)
+    (2027, 9, 6),    # Labor Day
+    (2027, 11, 25),  # Thanksgiving Day
+    (2027, 12, 24),  # Christmas (Dec 25 is a Saturday)
+    (2027, 12, 31),  # New Year's Day 2028 observed (Jan 1 is a Saturday)
+})
+
+
+def _pr_market_closed(et=None):
+    """True when the NYSE is closed all day (weekend or listed holiday)."""
+    et = et if et is not None else _pr_et_now()
+    if et.weekday() >= 5:
+        return True
+    return (et.year, et.month, et.day) in _PR_MARKET_HOLIDAYS
+
+
+def _pr_in_blackout(now=None):
+    """True when a merge would land inside the operator's blackout
+    window: 08:00-17:00 Eastern, Monday-Friday, unless the market is
+    closed that day (weekend or NYSE holiday). Merges are deferred out
+    of the hours the operator is watching."""
+    et = _pr_et_now(now)
+    if _pr_market_closed(et):
+        return False
+    start, end = _pr_blackout_bounds()
+    hour = et.hour + et.minute / 60.0
     return start <= hour < end
 
 
@@ -145,8 +190,8 @@ def _pr_merge_decision(pr, book, now=None):
     age = (now if now is not None else time.time()) - float(approved_at)
     if age < _PR_MERGE_NOTICE_S:
         return f'wait:notice {int(_PR_MERGE_NOTICE_S - age)}s'
-    if _pr_in_work_hours(now):
-        return 'wait:work-hours'
+    if _pr_in_blackout(now):
+        return 'wait:blackout-hours'
     if not _pr_ci_green(pr):
         return 'wait:ci-red-since-approval'
     return 'merge'
@@ -231,7 +276,7 @@ def _pr_mint_review_card(number, title, book):
                     'against the codebase standards, run the reasoning, and '
                     'if it is sound approve it via POST '
                     '/api/ops/pr/%d/approve (the merge then waits out the '
-                    "operator's one-hour notice and the work-hours window). "
+                    "operator's one-hour notice and the blackout window). "
                     'If it is not sound, close the PR or request changes and '
                     'log why.' % (number, number, number, number)),
                 'room': 'observatory',
@@ -369,4 +414,4 @@ async def pr_merge_approve(number: int, request: Request):
         pass
     return JSONResponse({'ok': True, 'pr': number,
                          'note': 'merge waits out the one-hour notice '
-                                 'and the work-hours window'})
+                                 'and the blackout window'})
