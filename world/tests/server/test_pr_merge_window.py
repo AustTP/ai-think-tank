@@ -440,11 +440,17 @@ class ReviewRemint(unittest.TestCase):
         self.assertEqual(queue.call_count, 0)
         self.assertTrue(book['remintCapped']['77'])
 
-    def test_missing_card_keeps_the_dedup(self):
+    def test_missing_card_after_announcement_is_reminted(self):
+        # 2027-01-01 (live, PR #166): announced but ZERO cards ever existed
+        # (the minted card was eaten downstream, e.g. by the CI-premise
+        # gate) -- the old None->False reading here parked the PR forever
+        # behind the announced dedup. A missing card after announcement
+        # counts as died-without-a-trace and remints (cap still bounds).
         book = {'announced': {'77': 1.0}}
         ok, queue = self._mint(book, {'agents': {}, 'workQueue': []})
-        self.assertFalse(ok)
-        self.assertEqual(queue.call_count, 0)
+        self.assertTrue(ok)
+        self.assertEqual(queue.call_count, 1)
+        self.assertEqual(book['reviewRemints']['77'], 1)
 
     def test_first_mint_is_unaffected(self):
         book = {}

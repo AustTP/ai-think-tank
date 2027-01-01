@@ -272,7 +272,14 @@ def _pr_review_card_died(state, number):
         if latest is None or _pr_task_seq(task) > _pr_task_seq(latest):
             latest = task
     if latest is None:
-        return False
+        # 2027-01-01 (live, PR #166): an announced PR whose review card is
+        # MISSING entirely used to read as "not died" here, so the sweep
+        # never re-minted -- the PR parked forever behind the announced
+        # dedup with zero cards (its minted card had been eaten elsewhere,
+        # e.g. by the CI-premise staleness gate). Announced + cardless =
+        # died without a trace; remint it (the caller's cap still bounds
+        # the churn).
+        return True
     return str(latest.get('status') or '') not in _PR_REVIEW_ACTIVE_STATUSES
 
 
