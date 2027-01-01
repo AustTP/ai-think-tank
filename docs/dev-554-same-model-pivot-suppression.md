@@ -1,33 +1,43 @@
-# DEV-554: Suppressing same-model tier-pivot noise
+# DEV-554: Same-model tier-pivot suppression
 
 Issue: [DEV-554 / #150](https://github.com/AustTP/ai-think-tank/issues/150)
 
 ## Behavior change
 
-A tier pivot whose **destination model equals its source model** is no longer
-treated as a pivot. Such a transition does not change the model actually in
-use, so recording it as a pivot was pure noise: it inflated pivot counts and
-dragged the observatory's trailing grade without representing any real model
-switch.
+A tier transition whose destination model equals its source model is no
+longer treated as a pivot. Previously the pivot recorder fired on the tier
+change alone, so "moving" a bot to a different tier on the same model
+produced a pivot event, inflated pivot counts, and dragged the observatory
+trailing grade with noise that no human would act on.
 
-## What is suppressed
+## Rule
 
-- Same-model tier transitions (destination model == source model) are not
-  recorded as pivot events and are excluded from pivot counts and grading.
-- Real pivots — where the destination model differs from the source model —
-  are unaffected and continue to be recorded as before.
+A pivot is recorded only when both of the following hold:
 
-## Scope and limits
+1. The tier changed, and
+2. The destination model identifier differs from the source model
+   identifier.
 
-- This documents the filter at the level specified by issue #150. The
-  authoritative comparison semantics live in the companion implementation
-  ("Implement filter to ignore pivots with identical source and destination
-  models"); if that implementation settles on normalized or provider-prefixed
-  model identity (e.g. `openai/gpt-4` vs `gpt-4`), this page must be updated
-  to match so the docs do not drift from the code.
-- Historical telemetry recorded before this change is not rewritten; the
-  suppression applies to newly observed transitions.
+The comparison is exact equality on the resolved model strings (no
+normalization or provider-prefix stripping); `gpt-4` and `openai/gpt-4`
+are treated as different models, matching how the pivot recorder already
+compares models elsewhere. A same-model transition is suppressed before
+pivot events are recorded: it is skipped silently, produces no pivot
+event, no log line, and no grade impact. Real model changes (including
+real pivots to a new model on the same or a different tier) are
+unaffected.
 
-## Changelog
+## Where the check lives
 
-See `CHANGELOG.md`, "Unreleased" section, entry referencing DEV-554 / #150.
+The suppression is implemented in the tier-pivot recording path, before
+pivot events are emitted and before any counters or grades are updated,
+so suppressed transitions are invisible to observatory aggregates rather
+than being recorded and filtered later.
+
+## Verification
+
+Unit coverage for the classify-first logic ships with the companion code
+card ("Implement classify-first logic in issue close handler" / the
+same-model pivot filter): a same-model tier transition produces no pivot
+event and leaves pivot counters unchanged, while a genuine model change
+on a tier transition still records a pivot.
