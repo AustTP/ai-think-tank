@@ -1186,6 +1186,45 @@ def kick_refinement_now(state, team_id, now_ms=None):
 # DEV-259 criterion 2: an accepted work request whose card never minted.
 STALE_ACCEPTED_MS = 30 * 60 * 1000
 _STALE_SWEEP_CADENCE_MS = 5 * 60 * 1000
+# DEV-560 (live 2027-01-01 01:07-01:33): a state-lock wedge auto-closed the
+# worker cards of five live contracts; the auto-close archived and pruned
+# the tasks, the sweep then saw "no task minted for the issueKey" and
+# flagged the issues, and the downstream reaction closed the contracts and
+# their GitHub mirrors. A machinery close (blocked/failed/cancelled/
+# quarantined) that landed in the archive within this window is wedge
+# evidence, not dead-work evidence: hold the flag for this pass.
+_STALE_MACHINERY_STATUSES = frozenset(
+    {'failed', 'blocked', 'cancelled', 'quarantined'})
+_STALE_WEDGE_LOOKBACK_MS = 6 * 60 * 60 * 1000
+
+
+def _machinery_closed_recently(issue_key, now_ms):
+    """True when a task for this issueKey sits in the archive with a
+    machinery close status and a last-progress stamp inside the wedge
+    lookback. Best-effort: an unreadable archive never trips the guard."""
+    try:
+        from serve import _TASK_ARCHIVE_LOCK, _task_archive_load_locked
+        with _TASK_ARCHIVE_LOCK:
+            archived = dict(_task_archive_load_locked())
+    except Exception:
+        return False
+    for task in archived.values():
+        if not isinstance(task, dict):
+            continue
+        if str(task.get('issueKey') or '') != str(issue_key):
+            continue
+        if str(task.get('status') or '') not in _STALE_MACHINERY_STATUSES:
+            continue
+        progress = task.get('lastProgressAt')
+        try:
+            progress = float(progress)
+        except (TypeError, ValueError):
+            continue
+        if progress < 10 ** 12:
+            progress *= 1000.0  # seconds-stamped legacy blobs
+        if now_ms - progress <= _STALE_WEDGE_LOOKBACK_MS:
+            return True
+    return False
 
 
 def _stale_accepted_sweep(state, now_ms):
@@ -1221,6 +1260,18 @@ def _stale_accepted_sweep(state, now_ms):
             req['acceptedAt'] = now_ms
             continue
         if now_ms - accepted_at < STALE_ACCEPTED_MS:
+            continue
+        if _machinery_closed_recently(req['issueKey'], now_ms):
+            # DEV-560: wedge evidence -- hold, never flag. Log once per
+            # request so the operator can see why the sweep went quiet;
+            # the request re-evaluates on the next pass after the wedge
+            # clears and flags then only if the normal conditions hold.
+            if not req.get('staleHeldLogged'):
+                req['staleHeldLogged'] = True
+                _log_governance(state, None, 'stale_sweep_held',
+                                {'request': req.get('id'),
+                                 'issueKey': req.get('issueKey'),
+                                 'title': (req.get('title') or '')[:120]})
             continue
         req['staleFlaggedAt'] = now_ms
         filed_by = req.get('filedBy')

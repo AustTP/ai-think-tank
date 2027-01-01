@@ -14,6 +14,7 @@ NEVER: change the JEV model or its budget.
 import unittest
 import unittest.mock
 
+import serve
 import sim
 
 
@@ -196,6 +197,97 @@ class TestStaleAcceptedSweep(unittest.TestCase):
         state = _state(req)
         self._run_sweep(state, 1000)
         self.assertFalse(req.get('staleFlaggedAt'))
+
+
+class TestStaleWedgeHold(unittest.TestCase):
+    """DEV-560: a machinery close inside the wedge lookback is wedge
+    evidence, not dead-work evidence -- the sweep holds instead of
+    flagging, logs stale_sweep_held once, and flags later only if the
+    normal conditions still hold."""
+
+    NOW = 1_800_000_000_000  # realistic epoch ms so the s/ms heuristic holds
+
+    def _archived(self, status='failed', progress_ms=None):
+        return {'issueKey': 'DEV-999', 'status': status,
+                'lastProgressAt': progress_ms}
+
+    def _sweep(self, state, now_ms, archive):
+        with unittest.mock.patch('serve.log_action'), \
+                unittest.mock.patch.object(
+                    serve, '_TASK_ARCHIVE_LOCK',
+                    unittest.mock.MagicMock()), \
+                unittest.mock.patch.object(
+                    serve, '_task_archive_load_locked',
+                    return_value=archive):
+            sim._stale_accepted_sweep(state, now_ms)
+        return state
+
+    def test_recent_machinery_close_holds_the_flag(self):
+        now = self.NOW
+        req = _player_req(status='accepted',
+                          acceptedAt=now - 31 * 60_000,
+                          issueKey='DEV-999')
+        state = _state(req)
+        state['lastStaleAcceptedSweepAt'] = now - 10 * 60_000
+        archive = {'task-9': self._archived(
+            progress_ms=now - 30 * 60_000)}
+        self._sweep(state, now, archive)
+        self.assertFalse(req.get('staleFlaggedAt'))
+        self.assertTrue(req.get('staleHeldLogged'))
+
+    def test_hold_logs_once_not_every_pass(self):
+        now = self.NOW
+        req = _player_req(status='accepted',
+                          acceptedAt=now - 31 * 60_000,
+                          issueKey='DEV-999')
+        state = _state(req)
+        archive = {'task-9': self._archived(progress_ms=now - 30 * 60_000)}
+        state['lastStaleAcceptedSweepAt'] = now - 10 * 60_000
+        with unittest.mock.patch.object(sim, '_log_governance') as gov:
+            self._sweep(state, now, archive)
+            state['lastStaleAcceptedSweepAt'] = 0
+            self._sweep(state, now + 10 * 60_000, archive)
+        held = [c for c in gov.call_args_list
+                if c.args[2:3] == ('stale_sweep_held',)]
+        self.assertEqual(len(held), 1)
+
+    def test_aged_machinery_close_flags_normally(self):
+        now = self.NOW
+        req = _player_req(status='accepted',
+                          acceptedAt=now - 31 * 60_000,
+                          issueKey='DEV-999')
+        state = _state(req)
+        state['lastStaleAcceptedSweepAt'] = now - 10 * 60_000
+        archive = {'task-9': self._archived(
+            progress_ms=now - 7 * 60 * 60 * 1000)}
+        self._sweep(state, now, archive)
+        self.assertTrue(req.get('staleFlaggedAt'))
+
+    def test_done_archive_entry_does_not_trip_the_guard(self):
+        now = self.NOW
+        req = _player_req(status='accepted',
+                          acceptedAt=now - 31 * 60_000,
+                          issueKey='DEV-999')
+        state = _state(req)
+        state['lastStaleAcceptedSweepAt'] = now - 10 * 60_000
+        archive = {'task-9': self._archived(
+            status='done', progress_ms=now - 30 * 60_000)}
+        self._sweep(state, now, archive)
+        self.assertTrue(req.get('staleFlaggedAt'))
+
+    def test_unreadable_archive_never_trips_the_guard(self):
+        now = self.NOW
+        req = _player_req(status='accepted',
+                          acceptedAt=now - 31 * 60_000,
+                          issueKey='DEV-999')
+        state = _state(req)
+        state['lastStaleAcceptedSweepAt'] = now - 10 * 60_000
+        with unittest.mock.patch('serve.log_action'), \
+                unittest.mock.patch.object(
+                    serve, '_TASK_ARCHIVE_LOCK',
+                    side_effect=RuntimeError('boom')):
+            sim._stale_accepted_sweep(state, now)
+        self.assertTrue(req.get('staleFlaggedAt'))
 
 
 if __name__ == '__main__':
