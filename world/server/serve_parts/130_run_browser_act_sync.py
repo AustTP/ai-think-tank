@@ -915,7 +915,7 @@ _MODEL_DATA_DENY_HOSTS = ('openrouter.ai', 'api.straitly.ai', 'api.martllm.com')
 # (<NAME>_SPEND_CAP_USD) enforced at the transport; the tier pick layer
 # reads the same registry to re-select from a provider with spend left.
 DEFAULT_DIALING_PROVIDER = 'openrouter'
-DIALING_PROVIDERS = ('openrouter', 'straitly', 'cheaperinference', 'nous', 'deeprelay', 'martllm', 'explabs')
+DIALING_PROVIDERS = ('openrouter', 'straitly', 'cheaperinference', 'nous', 'deeprelay', 'martllm', 'explabs', 'zai')
 # `settlement` marks how a vendor prices its calls (2026-11-13):
 #   * absent          -- prepaid key (the normal shape; spend caps only)
 #   * 'mpp'           -- per-call machine payments: a 402 with a
@@ -960,6 +960,20 @@ _PROVIDER_DIALING = {
         # the vendor's free models, resetting 00:00 UTC; $0/mo.
         'base_url': 'https://api.experientiallabs.ai/v1/chat/completions',
         'api_key_env': 'EXPLABS_API_KEY',
+    },
+    'zai': {
+        # Z.AI direct (api.z.ai/api/paas/v4) — OpenAI-compatible chat
+        # completions verified live 2027-01-02 (both glm-5.4 and
+        # glm-5.3-flash answer the key's /models list and chat). The
+        # operator's subscription plan: no public balance/credits
+        # endpoint, so NO _PROVIDER_CREDITS entry -- the balance reads
+        # unreadable and every budget gate fails open for it (the
+        # ZAI_SPEND_CAP_USD disaster brake is the only ceiling). The
+        # tier specs in model_providers.json carry 'provider': 'zai' so
+        # their dials accrue and latch under THIS name, never under the
+        # default transport's credits state.
+        'base_url': 'https://api.z.ai/api/paas/v4/chat/completions',
+        'api_key_env': 'ZAI_API_KEY',
     },
 }
 

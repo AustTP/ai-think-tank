@@ -449,6 +449,12 @@ MARTLLM_SPEND_CAP_USD = float(_load_env().get('MARTLLM_SPEND_CAP_USD', '5') or 0
 # bounds the blast radius if the vendor ever bills a listing it did not
 # price at 0 (no balance endpoint is exposed).
 EXPLABS_SPEND_CAP_USD = float(_load_env().get('EXPLABS_SPEND_CAP_USD', '1') or 0)
+# Z.AI direct (operator subscription key 2027-01-02): GLM 5.4 serves mid/high,
+# GLM 5.3 Flash serves low/vision/coding via @provider tier specs. The
+# subscription has no readable balance endpoint, so this cap is the only
+# ceiling (metered from the specs' price_per_m estimates) -- placeholder
+# pending the operator's real plan billing; raise once known.
+ZAI_SPEND_CAP_USD = float(_load_env().get('ZAI_SPEND_CAP_USD', '25') or 0)
 # The shared model-router pool (operator, 2026-11-13): OpenRouter and
 # Straitly draw from ONE monthly budget -- not a hard half each. Either
 # router may spend the whole pool; THIS gate at the transport is the binding

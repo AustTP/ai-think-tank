@@ -40,6 +40,11 @@ def setUpModule():
         LIBRARY_DIR=os.path.join(_MODULE_TMP_DIR, 'library'),
         PASSPORT_PATH=os.path.join(_MODULE_TMP_DIR, 'library', '.passport.json'),
         COLAB_STANDBY_ENABLED=False,
+        # Pick tests seed their own DB tiers; the operator's real
+        # model_providers.json pins must not leak in (since 2027-01-02 five
+        # bands carry @provider specs, which outrank every seeded row and
+        # are skipped by refresh_model_tiers).
+        MODEL_PROVIDER_OVERRIDES={'default': None, 'tiers': {}},
     )
     _MODULE_PATCHER.start()
     serve.init_db()

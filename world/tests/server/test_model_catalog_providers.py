@@ -651,6 +651,16 @@ class TierProviderPin(unittest.TestCase):
 
     def setUp(self):
         _clear()
+        # The pick fixtures assert on refreshed band rows; the operator's
+        # real model_providers.json pins (five @provider bands since the
+        # 2027-01-02 Z.AI leg) must not leak in -- refresh_model_tiers
+        # skips pinned bands, so seeded-band assertions would lose their
+        # subjects.
+        self._pins_patcher = unittest.mock.patch.object(
+            serve, 'MODEL_PROVIDER_OVERRIDES',
+            {'default': None, 'tiers': {}})
+        self._pins_patcher.start()
+        self.addCleanup(self._pins_patcher.stop)
 
     def _run_refresh(self, catalogs):
         # Bands pick only scored models (BAND_MIN_SCORE on intelligence_index),

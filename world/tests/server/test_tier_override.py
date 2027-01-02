@@ -40,6 +40,14 @@ def setUpModule():
         AGENTS_DIR=os.path.join(_MODULE_TMP_DIR, 'agents'),
         LIBRARY_DIR=os.path.join(_MODULE_TMP_DIR, 'library'),
         PASSPORT_PATH=os.path.join(_MODULE_TMP_DIR, 'library', '.passport.json'),
+        # The real operator config moved to five @provider band pins
+        # (2027-01-02 Z.AI leg); these tests exercise the LOCK, so they run
+        # against the operator config's historical shape: one deliberate
+        # bounty pin only (test_operator_provider_pin_beats_the_lock reads
+        # it), every other band unpinned.
+        MODEL_PROVIDER_OVERRIDES={'default': None, 'tiers': {
+            'bounty': {'model': 'deepseek/deepseek-v4.1-flash-1017'},
+        }},
     )
     _MODULE_PATCHER.start()
     serve.init_db()
@@ -69,10 +77,19 @@ class TierLockBase(unittest.TestCase):
         self._breaker_patch = unittest.mock.patch.object(
             serve, 'peek_model_circuit_broken', return_value=False)
         self._breaker_patch.start()
-        self._log_mock = unittest.mock.patch.object(serve, 'log_action').start()
+        self._log_patcher = unittest.mock.patch.object(serve, 'log_action')
+        self._log_mock = self._log_patcher.start()
 
     def tearDown(self):
-        unittest.mock.patch.stopall()
+        # Stop ONLY this test's patches: patch.stopall() here also killed the
+        # setUpModule patches after the first test, so every later test ran
+        # against the real .env and the real operator config (harmless while
+        # no band was pinned, silent breakage once the 2027-01-02 Z.AI pins
+        # landed). Same isolation bug the free-pool suite fixed in its own
+        # setUpModule comments.
+        self._env_patcher.stop()
+        self._breaker_patch.stop()
+        self._log_patcher.stop()
         serve._TIER_OVERRIDE_LOG_STATE.clear()
 
     def tier_row(self, band, slug):
