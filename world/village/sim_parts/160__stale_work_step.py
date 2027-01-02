@@ -30,7 +30,17 @@ def _credits_pause_blocks_assignment():
         import serve
         if not serve.credits_pause_active_any():
             return False
-        if serve._freepool_route_for_band('low') is not None:
+        # Capability check, not a routing query (2027-01-02 wedge, issue
+        # #174): the mode-gated call returns None under paid-first whenever
+        # the paid leg is healthy -- by design the picker must not route to
+        # the pool then. But THIS gate asks a different question: can the
+        # pool physically serve a low call right now if the paid leg fails?
+        # The mode-gated None switched the escape hatch off, so one latched
+        # provider pause (straitly, 2027-01-02 05:27) blocked ALL assignment
+        # for hours while ceremony lanes kept firing -- restarts papered over
+        # it. force=True skips the mode/ladder gates but still checks
+        # endpoint readiness, which is the capability this gate needs.
+        if serve._freepool_route_for_band('low', force=True) is not None:
             return False
         # 2026-12-18, village freeze postmortem: a per-provider 402 leg
         # (freepool-numes, bounty-scoped) latched 2026-12-16 21:20 while the

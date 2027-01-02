@@ -41,6 +41,26 @@ class CreditsPauseGateTests(unittest.TestCase):
     def test_free_route_available_never_holds(self):
         self.assertFalse(_gate(pause_any=True, route='@freepool:low:groq'))
 
+    def test_capability_check_ignores_the_mode_gate(self):
+        # The 2027-01-02 wedge (issue #174): under paid-first, the mode-gated
+        # route call returns None while the paid leg is healthy -- by design
+        # for ROUTING, but this gate needs CAPABILITY. The gate must call
+        # with force=True so a latched provider pause cannot block all
+        # assignment whenever paid-first is on and the pool is servable.
+        seen = {}
+        with mock.patch.object(serve, 'credits_pause_active_any',
+                               return_value=True), \
+                mock.patch.object(
+                    serve, '_freepool_route_for_band',
+                    side_effect=lambda band, force=False:
+                        seen.update(band=band, force=force)
+                        or '@freepool:low:groq'), \
+                mock.patch.object(serve, '_model_tier_slug',
+                                  return_value='@provider:low'):
+            self.assertFalse(sim._credits_pause_blocks_assignment())
+        self.assertTrue(seen.get('force'), 'gate must query capability '
+                        '(force=True), not the mode-gated route')
+
     def test_pinned_healthy_paid_dial_does_not_hold(self):
         # The regression: numes leg latched, free route None, but the
         # operator's per-band lock dials a healthy paid provider.
