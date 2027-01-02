@@ -2280,10 +2280,19 @@ def _call_openrouter_sync_reasoning_off(model, messages, max_tokens):
     """One-shot recovery used when a reasoning-tier model burns the whole
     token budget on hidden thinking and returns content:null. The cap rides
     along (DEV-564): a model that ignores the enabled flag still leaves half
-    the budget for the visible answer instead of starving again."""
+    the budget for the visible answer instead of starving again.
+
+    The caller's budget is roomed up first (operator audit 2027-01-02): the
+    live shape was a GLM 5.3 Flash deliverable call starving at its lane's
+    tight max_tokens, then the reasoning-off retry starving AGAIN at the
+    same budget -- reasoning-off helps only if the visible answer fits the
+    budget at all. Match the tool-loop lane's starve-retry arithmetic
+    (3x base + 1024) so the retry has real room to both think (half, capped)
+    and answer. Old max_tokens 300/800/1200 lanes retry at ~2000-4600."""
+    retry_budget = (int(max_tokens) if max_tokens else 1024) * 3 + 1024
     return _call_openrouter_once_sync(
-        model, messages, max_tokens,
-        reasoning_override={'enabled': False, 'max_tokens': max_tokens // 2})
+        model, messages, retry_budget,
+        reasoning_override={'enabled': False, 'max_tokens': retry_budget // 2})
 
 def _call_openrouter_sync(model, messages, max_tokens, best_of=1,
                           provider_name=None):
