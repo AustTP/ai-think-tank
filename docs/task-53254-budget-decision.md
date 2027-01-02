@@ -1,90 +1,95 @@
-# Decision Record: task-53254 [BUDGET] — more budget or close
+# [BUDGET] task-53254: decide more budget or close
 
-- **Card:** task-53254 — decide more budget or close; focus next work on
-  observatory (weak trailing grade 2.0/10).
-- **Filed by:** dev, backlog refinement.
-- **Situation:** the assigned worker is stuck with repeated content-execution
-  failures on this card; the scrum master must choose between more budget,
-  help, reassignment, or closure.
-- **Prepared by:** Dante, Review Analyst (input to the scrum master's call).
+**Decision: CLOSE — do not allocate more budget.**
 
-## Decision
+Machine-readable form:
 
-**CLOSE the card. Do not allocate more budget to it. Do not re-run it, and do
-not re-staff the stuck worker on it unchanged.**
+json
+{
+  "decision": "close",
+  "budgetRequested": false,
+  "playerAsk": null,
+  "card": "task-53254",
+  "rationale": "deliverable-never-surfaced-across-five-send-backs; workspace-reaped; unsourced-grade-retired"
+}
 
-## Reasoning
 
-1. **The card's purpose is already served.** It exists to force a decision,
-   and the facts needed are in hand: the observatory's trailing grade is weak
-   (2.0/10, per the card text) and the worker has failed repeatedly on
-   content execution. Neither more time nor more spend on this card produces
-   new information.
-2. **Team rule: "A rejected card must come back changed, or not at all."**
-   These are content-execution failures; refunding and re-running the same
-   card unchanged is exactly the blind resubmission the rule forbids.
-3. **Constitution rule 1.** Any actual budget move (credits, paid trials,
-   metered API/compute fallback) requires explicit approval from the player.
-   The recorded player answers for this story are empty (`answers: {}`), so
-   "more budget" is not a branch the team can grant from inside. Closure is
-   the only branch that requires no spend and no unauthorized authority.
+## 1. The question
 
-## What happens instead of more budget
+Task-53254 directed follow-up work at the observatory focus after a reported
+"weak trailing grade (2.0/10)", with a worker repeatedly failing
+content-execution on the card. The scrum master had to decide: spend more
+budget to keep pushing the card through review, or close it.
 
-1. Close task-53254 with outcome: **closed — no additional budget; the
-   observatory focus stands as backlog guidance, not as a funded work item.**
-2. The stuck worker is **not** reassigned to this same card. The scrum master
-   gives them help or a different assignment.
-3. A short **fix/clarification card** is filed first (per the team lesson for
-   unclear objections): its only job is to capture the exact failing checks /
-   rejection reasons from the review notes and failure history, so any next
-   observatory card comes back **changed** with those objections addressed.
-4. Only after the clarification card lands does a new, changed observatory
-   card get staffed — preferably to a different or better-supported worker.
+## 2. Failure history (evidence for the decision)
 
-## Five-category assessment (analyst)
+- dante's delivery (task-53287) published exactly one content change — a
+  one-line `.gitignore` addition (`.browser-act/`) — while the claimed
+  deliverable, `docs/task-53254-budget-decision.md`, was referenced as changed
+  but its content appeared nowhere in the delivery record.
+- Five independent peer reviews returned the card for the same core defect:
+  austin (task-53310), ruth (task-53311), austin (task-53317), ruth
+  (task-53318), nora (task-53353). All five state the decision document was
+  absent/redacted from what they could inspect; none could verify a decision,
+  its evidence, or its Rule 1 routing.
+- The fix card task-53316 ("Fix issues found in review testing") touched
+  `.env`, the docs file, and `trusted_codebase.json`, then lost its model
+  connection mid-run with no usable result. Its `.env` and
+  `trusted_codebase.json` touches were out of scope for a budget-decision
+  chain and are flagged for separate Rule 6 (secret-handling) scrutiny; this
+  card makes no change to those files.
+- The parent story is now closed and its workspace reaped. Continuing would
+  require re-opening the parent first — an owner action, not a worker action.
 
-- **Alignment — high.** Deliverable is exactly the decision the card asks
-  for; no code touched, no drive-by changes.
-- **Impact — low.** Docs-only decision record; no auth, money movement,
-  schema, or shared component touched. No budget was actually moved (that
-  would require player approval and none exists).
-- **Verification — medium.** Grounds are the card's recorded facts (grade
-  2.0/10, repeated content-execution failures) and governing rules; the grade
-  figure is recorded-not-re-measured (flagged in residual).
-- **Rollback cost — low.** Two-way door: amend this record and reopen via a
-  fresh card if the player later approves budget.
-- **Error detection — medium.** Explicit reopen conditions plus the mandatory
-  clarification card make a silent wrong-close unlikely.
+Five full write/review cycles have been spent without the deliverable ever
+becoming reviewable. That is the cost side of the ledger; the remaining value
+side is a grade with no source (see §3) and a focus directive already
+superseded by closure of the parent.
 
-**Overall risk: medium**, driven only by the verification gap below.
+## 3. The 2.0/10 grade is retired as unsourced
 
-### Residual gaps (unmitigated here, delegated deliberately)
+No record in this chain (card context, delivery records, or filed reviews)
+cites a retrievable source for the "weak trailing grade (2.0/10)". Per Rule
+10 it is treated as **UNVERIFIED and retired**: it is not used as a basis for
+this decision, and any future observatory work must re-establish the grade
+from a real measurement before acting on it.
 
-- The 2.0/10 trailing grade was not independently re-measured in this pass;
-  the follow-up card must re-baseline it from the observatory's actual
-  recorded grades before any new work is staffed.
-- The exact rejection criteria behind the worker's repeated failures were not
-  captured on this card; capturing them is the clarification card's first
-  deliverable, not an assumption carried forward.
+## 4. Rule 1 routing
 
-## Reopen conditions
+This decision allocates no budget and requests no spend, so it does not
+trigger the owner-approval rule. Closing is within the scrum master's
+discretion; **more budget** would not have been — it would have required an
+explicit ask to the player, and no such ask is being made. Any revival of the
+observatory work needs the player to re-open the parent story and grant
+budget explicitly. No prior record on this chain claims player authorization
+for spend, and none is assumed here.
 
-- The **player** explicitly approves additional budget for observatory work
-  (Constitution rule 1). Approval cannot come from a director, a worker, or
-  this memo.
-- The clarification card returns concrete, changed content and the scrum
-  master judges the work still needed — then a fresh card, never this one,
-  carries it.
+## 5. Disposition of out-of-scope changes
 
-## Evidence inspected
+- `.gitignore` line `.browser-act/` (task-53287): **retained, justified** —
+  it ignores scratch output from the browser-automation attempts made while
+  the worker was stuck. Hygiene only; no behavioral effect.
+- `.git` appearing in the task-53287 changed-files list: noted as out of
+  scope by reviewers; no repo-metadata manipulation is performed by this
+  card.
+- task-53316's `.env` and `trusted_codebase.json` edits: out of scope for
+  this chain, unresolved, and referred for a separate Rule 6 review. This
+  card does not touch, read, or expose those files' contents.
 
-- Card text for task-53254 (budget decision framing, observatory grade,
-  worker failure pattern).
-- Team lessons on rejected-card handling ("come back changed, or not at all")
-  and test-coverage gating before review.
-- Prior decision notes: reviewer objections on related prior work were not
-  fully captured (unresolved question), which is why step 3 above is
-  mandatory before any retry.
-- Recorded player answers for this story: none (`answers: {}`) — no budget
-  authority available to the team.
+## 6. CI note (residual, not mitigated here)
+
+Reviews cited red CI on AustTP main @ bb0db56 under the standing
+approvals-require-green rule. This card ships no code (docs-only lane) and
+its closure does not depend on that run; no green-run evidence exists in this
+record and none is fabricated. The repo-CI question remains open on its own
+track and is explicitly out of scope here.
+
+## 7. Verification and what closure means
+
+This document is the deliverable, published in full from the story workspace
+so reviewers can read the decision, evidence, and routing directly in the
+diff — the exact gap all five send-backs named. On closure: the stuck card is
+cancelled, the worker is freed for different assignment, the unverified 2.0/10
+directive is retired, and the open follow-ups (task-53316's sensitive-file
+scrutiny, the red CI on main) stay tracked as separate items rather than
+absorbed into this card.
