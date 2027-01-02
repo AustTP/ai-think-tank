@@ -373,17 +373,18 @@ class FreePoolPickerTests(unittest.TestCase):
                          '@freepool:low:gemini-x',
                          'yesterday-s RPD exhaustion must not block today')
 
-    def test_shipped_config_mode_is_free_first(self):
+    def test_shipped_config_mode_is_paid_first(self):
         # Guard the operator's standing decision in the shipped config: the
-        # village runs free-first (free models first within their published
-        # rate limits, paid credits as the overflow when the windows are
-        # spent). A config drift to 'paid-first' would burn credits on every
-        # call; 'budget-only' would park work while paid credits sit unused.
+        # village runs paid-first (2027-01-02 directive: the paid pick
+        # serves whenever it can dial; the pool only engages when the paid
+        # leg is blocked or via the paid-failure fallback). A config drift
+        # back to 'free-first' would burn free windows on every call while
+        # credits sit unused; 'budget-only' would park work too.
         import json as _json
         with open(os.path.join(os.path.dirname(serve.__file__),
                                'model_providers.json'), encoding='utf-8') as fh:
             pool = (_json.load(fh) or {}).get('free_pool') or {}
-        self.assertEqual(pool.get('mode'), 'free-first')
+        self.assertEqual(pool.get('mode'), 'paid-first')
         # Operator directive (2026-12-21, revised same day): free models are
         # band-bounded ONLY while free is being relied on (paid turned off,
         # or no funds). While paid is live with funds, NO band scope: any
