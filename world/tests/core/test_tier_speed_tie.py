@@ -27,7 +27,14 @@ _PATCHER = None
 def setUpModule():
     global _TMP, _PATCHER
     _TMP = tempfile.mkdtemp(prefix='think-tank-speed-tie-')
-    _PATCHER = unittest.mock.patch.object(serve, 'DB_PATH', os.path.join(_TMP, 'test.db'))
+    _PATCHER = unittest.mock.patch.dict(serve.__dict__, {
+        'DB_PATH': os.path.join(_TMP, 'test.db'),
+        # These tests seed their own tier rows; the operator's real
+        # model_providers.json pins must not leak in (since 2027-01-02 five
+        # bands carry @provider specs, which outrank every seeded row and
+        # are skipped by refresh_model_tiers).
+        'MODEL_PROVIDER_OVERRIDES': {'default': None, 'tiers': {}},
+    })
     _PATCHER.start()
     serve.init_db()
 

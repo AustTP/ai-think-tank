@@ -33,7 +33,14 @@ _PATCHER = None
 def setUpModule():
     global _TMP, _PATCHER
     _TMP = tempfile.mkdtemp(prefix='think-tank-provider-caps-')
-    _PATCHER = unittest.mock.patch.object(serve, 'DB_PATH', os.path.join(_TMP, 'test.db'))
+    _PATCHER = unittest.mock.patch.dict(serve.__dict__, {
+        'DB_PATH': os.path.join(_TMP, 'test.db'),
+        # Seeded tier tests must not see the operator's real
+        # model_providers.json pins (2027-01-02 Z.AI leg): pinned bands are
+        # skipped by refresh_model_tiers, which blanks the picks these
+        # tests assert on.
+        'MODEL_PROVIDER_OVERRIDES': {'default': None, 'tiers': {}},
+    })
     _PATCHER.start()
     serve.init_db()
 
