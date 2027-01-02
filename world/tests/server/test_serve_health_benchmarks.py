@@ -47,16 +47,6 @@ def setUpModule():
         LIBRARY_DIR=os.path.join(_MODULE_TMP_DIR, 'library'),
         PASSPORT_PATH=os.path.join(_MODULE_TMP_DIR, 'library', '.passport.json'),
         COLAB_STANDBY_ENABLED=False,
-        # Refresh-endpoint tests mock refresh_model_tiers itself; the
-        # operator's real model_providers.json pins must not leak in
-        # (since 2027-01-02 five bands carry @provider specs, and the
-        # pin view overwrites the mocked picks on the board).
-        MODEL_PROVIDER_OVERRIDES={'default': None, 'tiers': {
-            # test_pinned_band_serves_without_catalog exercises the pin
-            # mechanism itself and needs one pin present (same shape
-            # test_tier_override runs against).
-            'bounty': {'model': 'deepseek/deepseek-v4.1-flash-1017'},
-        }},
     )
     _MODULE_PATCHER.start()
     serve.init_db()
