@@ -111,6 +111,17 @@ def _resolve_model_tier(purpose, task_type=None, allow_high=False, decider=None,
                                 'task_type': task_type})
     if task_type in ('3d', '3d-modeling'):
         return _3d_tier_slug() or _coding_tier_slug() or _mid_tier_slug() or _low_tier_slug()
+    if task_type == 'spike' and not wants_best:
+        # Spend cap (operator audit 2027-01-02): a spike is exploratory,
+        # time-boxed digging with no committed deliverable, yet its JEV
+        # escalations landed on the mid band's $5/M leg -- one window saw
+        # the spike lane burn 55% of tank spend, with single calls at
+        # $0.31. Spikes now cap at the low band deterministically, like
+        # the latency lane: no JEV call, no mid/high escalation. A
+        # best_effort spike skips this cap and keeps its JEV say (the
+        # branch is gated on not wants_best). Degrade to sublow only if
+        # the low slug is missing so the lane never comes back None.
+        return _low_tier_slug() or _sublow_tier_slug() or _mid_tier_slug()
     if task_type in ('code', 'review', 'qa'):
         return _coding_tier_slug() or _mid_tier_slug() or _low_tier_slug()
     if task_type in ('bounty', 'bug-bounty'):

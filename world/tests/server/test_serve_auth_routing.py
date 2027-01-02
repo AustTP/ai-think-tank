@@ -277,6 +277,37 @@ class LatencyRouting(unittest.TestCase):
             self.assertEqual(serve._resolve_model_tier('live alert check', None), 'fast-model')
 
 
+class SpikeBandCap(unittest.TestCase):
+    def test_spike_never_reaches_mid_or_high_and_skips_jev(self):
+        # Operator spend cap (2027-01-02 audit): the spike lane rode JEV
+        # escalations onto the mid band and burned 55% of tank spend.
+        # Spikes are exploratory digging with no deliverable, so they cap
+        # at the low band deterministically -- JEV must never run for one.
+        with unittest.mock.patch.object(serve, '_low_tier_slug', return_value='low-model'), \
+             unittest.mock.patch.object(serve, '_mid_tier_slug',
+                                        side_effect=AssertionError('mid must not be read')), \
+             unittest.mock.patch.object(serve, '_tier_gate_decider',
+                                        side_effect=AssertionError('JEV must not run')):
+            self.assertEqual(serve._resolve_model_tier('dig into the forum growth question', 'spike'),
+                             'low-model')
+
+    def test_spike_degrades_to_sublow_when_low_slug_is_missing(self):
+        with unittest.mock.patch.object(serve, '_low_tier_slug', return_value=None), \
+             unittest.mock.patch.object(serve, '_sublow_tier_slug', return_value='sublow-model'):
+            self.assertEqual(serve._resolve_model_tier('routine spike', 'spike'), 'sublow-model')
+
+    def test_best_effort_spike_still_escalates(self):
+        # A deliberate best_effort request outranks the cap: the JEV gate
+        # above the spike branch keeps its say.
+        with unittest.mock.patch.object(serve, '_high_tier_slug', return_value='best-model'), \
+             unittest.mock.patch.object(serve, '_high_tier_budget_exceeded', return_value=False):
+            self.assertEqual(
+                serve._resolve_model_tier(
+                    'hard spike analysis', task_type='spike', best_effort=True,
+                    decider=lambda *a, **k: ('high', 0.99)),
+                'best-model')
+
+
 class BestCapabilityRouting(unittest.TestCase):
     def test_best_effort_uses_high_when_jev_approves(self):
         with unittest.mock.patch.object(serve, '_high_tier_slug', return_value='best-model'), \
