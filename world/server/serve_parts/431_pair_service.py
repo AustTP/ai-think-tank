@@ -26,7 +26,7 @@ _PAIR_AGENT_ID = os.environ.get('PAIR_AGENT_ID') or 'theo'
 _PAIR_COORDINATOR_ID = os.environ.get('PAIR_COORDINATOR_ID') or 'ruth'
 _PAIR_HISTORY_TURNS = 12          # messages of context sent to the model
 _PAIR_MAX_TEXT = 4000             # player message cap
-_PAIR_MAX_TOKENS = 800            # roomy conversational reply
+_PAIR_MAX_TOKENS = 1600           # roomy conversational reply (raised from 800: reasoning models starve 800 on hidden thinking, operator audit 2027-01-02)
 
 _PAIR_HANDOFF_RE = re.compile(r'^\s*HANDOFF:\s*(.+?)\s*$', re.MULTILINE)
 

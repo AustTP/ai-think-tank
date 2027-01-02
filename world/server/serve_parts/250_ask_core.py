@@ -68,7 +68,7 @@ def _ask_wants_live_registry_data(question):
     return bool(_LIVE_DATA_RE.search(str(question or '')))
 
 
-async def _ask_core(state, question, agent_id_hint=None, location=None, max_tokens=300, allow_admin_pin=False, allow_park=True, session_id=None, approved_tools=None, best_effort=False):
+async def _ask_core(state, question, agent_id_hint=None, location=None, max_tokens=600, allow_admin_pin=False, allow_park=True, session_id=None, approved_tools=None, best_effort=False):
     """The real logic behind /api/intent/ask, pulled out so a non-HTTP caller
     (the Telegram bridge) can invoke it directly -- no fake Request object,
     no self-loopback HTTP hop, no auth dance for an already-trusted in-process

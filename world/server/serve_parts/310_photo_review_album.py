@@ -714,10 +714,17 @@ async def chat(request: Request):
     # for a genuine file, not a fragment -- still per-request opt-in
     # (callers explicitly pass a higher max_tokens; the 150 default for
     # routine chat/handoff/pair-programming replies is untouched).
+    # The reasoning-off starve retry now rooms up (3x + 1024), but the
+    # FIRST call still starves on reasoning models: GLM 5.3 Flash burns
+    # 150 tokens on hidden thinking before writing a word (operator audit
+    # 2027-01-02: [chat-debug] empty-reply shapes on the coding lane).
+    # 400 keeps routine replies' cost profile while giving a reasoning
+    # model room to finish a short answer without the retry. Explicit
+    # caller budgets are untouched; the 4000 cap is untouched.
     try:
-        max_tokens = min(max(int(body.get('max_tokens', 150)), 1), CHAT_MAX_TOKENS_CAP)
+        max_tokens = min(max(int(body.get('max_tokens', 400)), 1), CHAT_MAX_TOKENS_CAP)
     except (TypeError, ValueError):
-        max_tokens = 150
+        max_tokens = 400
     # The Bank: attribute this call's cost to a service. Content executors
     # pass the product/room they're charging (task.get('productId')); the ask
     # lane and the player label themselves; an unlabelled call defaults to a
