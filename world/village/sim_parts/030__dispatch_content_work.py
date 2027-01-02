@@ -539,8 +539,16 @@ def _ci_premise_stale(title, state=None, force=False):
     superseded, so manufacturing the card is waste, not work. Never fires on
     force or when the operator sets state['_ciPremiseGateDisabled']. Review
     continuations (reviewOf/reissueOf) are NOT exempt here -- a reissued fix
-    of a superseded failure is exactly the churn this gate exists to stop."""
+    of a superseded failure is exactly the churn this gate exists to stop.
+    EXEMPT: the PR approval chain ('Review PR #...' cards minted by the
+    merge sweeper, 396) -- their job is to judge the PR, not to chase the
+    failure named in its title, and eating them strands the PR unapproved
+    forever (live 2027-01-01: PR #166's review card was minted and dropped
+    in the same second, the remint logic could not see a MISSING card as
+    dead, and the green PR sat parked for 6+ hours)."""
     low = str(title or '').lower()
+    if low.startswith('review pr #'):
+        return False
     if 'ci' not in low:
         return False
     if not any(w in low for w in ('fail', 'failing', 'failure', 'broken')):

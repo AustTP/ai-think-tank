@@ -132,6 +132,16 @@ class PremiseGate(unittest.TestCase):
             'Verify the fix passes local and CI validation'))
         self.assertFalse(sim._ci_premise_stale('Ship the report'))
 
+    def test_review_pr_cards_are_exempt(self):
+        # 2027-01-01 (live, PR #166): the merge sweeper's approval-chain
+        # cards judge the PR itself; eating them on a stale CI premise in
+        # the PR's TITLE stranded the green PR unapproved forever.
+        self.assertFalse(sim._ci_premise_stale(
+            'Review PR #166: Complete the step: GitHub AustTP -- CI run on '
+            'main @ 7b58904 finished: failure (ci)'))
+        self.assertFalse(sim._ci_premise_stale(
+            'Review PR #167: Fix issues found in review testing'))
+
     def test_force_bypasses(self):
         self.assertFalse(sim._ci_premise_stale(
             'Fix the failing CI step', force=True))
