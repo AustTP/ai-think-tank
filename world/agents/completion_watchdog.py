@@ -179,7 +179,21 @@ def step(state, now_ms=None, observe_only=True):
         if validation:
             task['deliveryState'], task['nextAction'] = validation
             continue
-        frozen = task.get('manualAttention') or (task.get('_peerGate') or {}).get('escalated') or status == 'blocked'
+        # A card the recovery machinery parked ITSELF (block() stamps
+        # manualAttention + escalated) must stay retryable: the retry branch
+        # below is the only actor that consumes nextAttemptAt, so the frozen
+        # guard would otherwise skip every recovery block forever -- the card
+        # neither retries nor (before the 24h TTL) terminalizes. Dead state,
+        # the 2027-01-02 dispatch-wedge core (issue #174): staffed fix cards
+        # froze for hours while new waves ran. Budget decisions, missing
+        # inputs, and formatting storms are re-checked INSIDE the retry
+        # branch, and attempts/TTL terminalize above, so re-admitting a
+        # self-parked card cannot loop unbounded.
+        self_parked = (status == 'blocked'
+                       and task.get('blockedReason') == 'completion_recovery')
+        frozen = (task.get('manualAttention')
+                  or (task.get('_peerGate') or {}).get('escalated')
+                  or status == 'blocked') and not self_parked
         task['deliveryState'] = ('blocked' if frozen else 'awaiting_review' if status == 'needs_review'
                                  else 'actively_working' if status in ('walking','working') or active
                                  else 'queued' if queued else 'stalled')
@@ -196,7 +210,9 @@ def step(state, now_ms=None, observe_only=True):
                 continue
         if not control['enabled'] or frozen or task.get('reviewOf') or task.get('investigationOf') or queued or active:
             continue
-        if status not in ('investigating', 'recovery_planned', 'repairing') and not (status == 'failed' and task.get('_peerRepairPending')):
+        if status not in ('investigating', 'recovery_planned', 'repairing') \
+                and not (status == 'failed' and task.get('_peerRepairPending')) \
+                and not self_parked:
             if status == 'failed' and not task.get('boardClearedAt'):
                 block(task, 'Choose a recovery action for the failed story. ' + str(task.get('failNote') or 'Inspect its execution evidence.'))
             continue
